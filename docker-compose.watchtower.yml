@@ -46,6 +46,11 @@ services:
       # exit 1) when ANY labelled container has a depends_on — at least one
       # does here. The default restart (dependency order, all at once) is the
       # behaviour we want; a crash-looping updater updates nothing.
+    labels:
+      # Own scope label only — never the enable label, or it would update itself.
+      # Without it a scoped instance counts as unscoped to its siblings, and an
+      # unscoped Watchtower on the same host would remove it.
+      - "com.centurylinklabs.watchtower.scope=${WATCHTOWER_SCOPE:-bilinear}"
 
   # All three app-tier services share the same image, so watchtower must
   # update them together. Labeling only `app` would recreate it (advancing
