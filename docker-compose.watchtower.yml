@@ -9,12 +9,13 @@
 #      having them deployed for you.
 services:
   watchtower:
-    # containrrr/watchtower was archived December 17, 2025 (last release
-    # v1.7.1, November 2023) — no security patches or registry API updates.
-    # nickfedor/watchtower is the most actively maintained API-compatible
-    # fork: regular releases, CI, and the same label/env-var interface.
-    # See: https://github.com/nicholas-fedor/watchtower
-    image: nickfedor/watchtower
+    # nickfedor/watchtower is the maintained fork of containrrr/watchtower
+    # (archived 2025-12-17; last release 1.7.1, Nov 2023) — same
+    # `com.centurylinklabs.watchtower.*` labels and WATCHTOWER_* variables, so
+    # the swap is drop-in. Exact tag only, never a floating tag: this container
+    # is root-equivalent on the host through docker.sock. See
+    # conventions/docker-deploy.md § Watchtower.
+    image: nickfedor/watchtower:1.24.2
     restart: unless-stopped
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock

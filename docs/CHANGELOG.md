@@ -17,6 +17,30 @@ Conventions elsewhere live in [`PATTERNS.md`](PATTERNS.md); open findings live i
 
 ---
 
+## Recently shipped (2026-11-28, Watchtower moved off the archived image)
+
+The opt-in auto-update overlay was running `containrrr/watchtower` from a floating
+tag — an image archived on 2025-12-17 whose last release is `1.7.1` from November
+2023, inside a container that holds `/var/run/docker.sock` and pulls and restarts
+our images. It now pins the maintained fork `nickfedor/watchtower:1.24.2`, the same
+fork and version as every other repo in the workspace.
+
+Why the fork rather than just a pin: the upstream gets no security patches and no
+registry-API updates, so "pinned to an abandoned project" is the worse of the two
+options, and the fork keeps the `com.centurylinklabs.watchtower.*` label namespace
+and the `WATCHTOWER_*` variables, so the swap is drop-in. Why an exact tag rather
+than `:latest`; why no `@sha256:` digest (the workspace audit is one `rg` across 23
+repos, and a per-repo digest stops it being one string — `vex-iq-assistant` had
+briefly tried the digest form); and why `WATCHTOWER_MONITOR_ONLY`, not removal, is
+still the way out of unattended deploys here.
+
+The workspace rule the change introduced is that a tag must be public on Docker Hub
+for ≥ 7 days before it is pinned. `1.24.2` was taken at the operator's explicit
+request three days after its push, so the rule starts with the next bump
+(Dependabot's `docker` ecosystem opens those PRs).
+
+---
+
 ## Recently shipped (2026-11-25, follow-up to the platform review — the flagged gaps, closed, plus what the adversarial pass found)
 
 Closed every gap listed after #167, each stream reviewed by an adversarial Opus pass.
