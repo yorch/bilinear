@@ -39,6 +39,17 @@ for ≥ 7 days before it is pinned. `1.24.2` was taken at the operator's explici
 request three days after its push, so the rule starts with the next bump
 (Dependabot's `docker` ecosystem opens those PRs).
 
+Follow-up the same day, after an adversarial pass: the overlay could not pull.
+Every image here is a private GHCR package, so an anonymous tag compare returns
+401 and Watchtower reported "no update" forever. It now bind-mounts the deploy
+host's `config.json` (long syntax, `create_host_path: false`, so a missing file
+fails `up` instead of Docker making a root-owned directory at the path). Every
+prod `up` also passes `--remove-orphans`, so the overlay can be retired — before,
+a container from an earlier `-f` chain kept running with the socket mounted and
+kept updating `app` after you stopped asking. `WATCHTOWER_ROLLING_RESTART` is
+banned workspace-wide now: `1.24.2` exits 1 at startup when any labelled
+container has a `depends_on`.
+
 ---
 
 ## Recently shipped (2026-11-25, follow-up to the platform review — the flagged gaps, closed, plus what the adversarial pass found)

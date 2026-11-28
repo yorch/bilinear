@@ -19,6 +19,20 @@ services:
     restart: unless-stopped
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
+      # The published image is a private registry package (anonymous pulls get
+      # 401), so Watchtower needs credentials to compare and pull tags — without
+      # them every poll silently finds nothing. Long syntax with
+      # create_host_path: false so a missing file fails `up` loudly instead of
+      # Docker creating a root-owned DIRECTORY at the path (which then breaks
+      # `docker login` for that user). `docker login ghcr.io` on the deploy host
+      # writes this file; override the path with DOCKER_CONFIG_JSON. A `credsStore`
+      # entry is not enough: the file must carry the `auths` block itself.
+      - type: bind
+        source: ${DOCKER_CONFIG_JSON:-${HOME}/.docker/config.json}
+        target: /config.json
+        read_only: true
+        bind:
+          create_host_path: false
     environment:
       WATCHTOWER_LABEL_ENABLE: "true"
       WATCHTOWER_SCOPE: ${WATCHTOWER_SCOPE:-bilinear}
@@ -27,6 +41,11 @@ services:
       # restart anything — see the migration warning above.
       WATCHTOWER_MONITOR_ONLY: ${WATCHTOWER_MONITOR_ONLY:-false}
       WATCHTOWER_POLL_INTERVAL: ${WATCHTOWER_POLL_INTERVAL:-300}
+      # No WATCHTOWER_ROLLING_RESTART here, deliberately: watchtower 1.24.2
+      # refuses to start ("Rolling restart compatibility validation failed",
+      # exit 1) when ANY labelled container has a depends_on — at least one
+      # does here. The default restart (dependency order, all at once) is the
+      # behaviour we want; a crash-looping updater updates nothing.
 
   # All three app-tier services share the same image, so watchtower must
   # update them together. Labeling only `app` would recreate it (advancing
