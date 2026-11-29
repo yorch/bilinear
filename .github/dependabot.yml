@@ -14,6 +14,12 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    ignore:
+      # The base image's Node major is the runtime major (`.node-version`,
+      # `engines.node`, `@types/node` all follow it); move them together by
+      # hand rather than letting a PR propose Node 27 for the image alone.
+      - dependency-name: node
+        update-types: [version-update:semver-major]
 
   - package-ecosystem: docker-compose
     directory: /

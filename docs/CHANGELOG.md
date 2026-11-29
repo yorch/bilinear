@@ -17,6 +17,39 @@ Conventions elsewhere live in [`PATTERNS.md`](PATTERNS.md); open findings live i
 
 ---
 
+## Recently shipped (2026-11-28, Node 26 runtime)
+
+`.node-version`, `engines.node` (`>=26`), and all four Dockerfile stages
+(`node:26-alpine`) now name Node 26, the same major as the workspace siblings
+that moved first. `@types/node` was already on the 26 line and goes from
+`26.6.6` to `26.6.11` (the newest 26.x, exact pin), so the types follow the
+runtime rather than lead it.
+
+The one break was in the image, not the code: `node:26` images ship neither
+`yarn` nor `corepack` (Node 25 unbundled Corepack, and the Yarn Classic launcher
+`node:24` carried is gone), so `yarn install` dies with `yarn: command not found`
+(as it did in the sibling repos).
+The three stages that run yarn (`deps`, `prod-deps`, `builder`) shim `yarn` to the
+release vendored at `.yarnrc.yml` `yarnPath`, repeating the line after each
+`.yarn` copy. That is the
+`tab-hoarder-vault` form, chosen over `npm install --global yarn@1.22.22`
+because it needs no network and no extra package. The runner gets no shim
+because it never runs yarn: `ws`/`yjs` start through
+`node ./node_modules/tsx/dist/cli.mjs`, and the entrypoint calls
+`./node_modules/.bin/prisma` directly.
+
+What was checked and did not need changing: Node 25+ defines a global
+`localStorage` that can shadow jsdom's in sibling repos, but here vitest 5's
+`populateGlobal` redefines every jsdom window key on `globalThis` (capturing
+Node's lazy getter as a descriptor, never invoking it). All 24 `localStorage`
+tests passed on Node 26 before any change, so there is no
+`--no-experimental-webstorage` flag, because it would be a no-op. CI already
+read `.node-version` and never ran `corepack enable`. Dependabot's `docker`
+ecosystem now ignores `node` semver-major, so the base image cannot be proposed
+as Node 27 ahead of `.node-version` and `@types/node`.
+
+---
+
 ## Recently shipped (2026-11-28, Watchtower moved off the archived image)
 
 The opt-in auto-update overlay was running `containrrr/watchtower` from a floating

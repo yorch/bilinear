@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "engines": {
-    "node": ">=24"
+    "node": ">=26"
   },
   "scripts": {
     "dev": "next dev",
@@ -123,7 +123,7 @@
     "@testing-library/jest-dom": "7.0.1",
     "@testing-library/react": "16.3.3",
     "@types/graphql-depth-limit": "1.1.6",
-    "@types/node": "26.6.6",
+    "@types/node": "26.6.11",
     "@types/nodemailer": "8.0.2",
     "@types/pg": "8.23.1",
     "@types/pino": "7.0.5",

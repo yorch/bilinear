@@ -1,11 +1,16 @@
 # syntax=docker/dockerfile:1
 
 # ---- deps stage ----
-FROM node:24-alpine AS deps
+FROM node:26-alpine AS deps
 WORKDIR /app
 
 COPY package.json yarn.lock .yarnrc.yml ./
 COPY .yarn .yarn
+# Node 26 images ship neither `yarn` nor `corepack` (Node 25 unbundled
+# Corepack, and `node:26` dropped the Yarn Classic launcher `node:24` carried).
+# Shim `yarn` to the release vendored at `.yarnrc.yml` `yarnPath` — no network,
+# no extra package. Repeated after each `.yarn` copy in the stages that run yarn.
+RUN printf '#!/bin/sh\nexec node %s "$@"\n' /app/.yarn/releases/yarn-*.cjs > /usr/local/bin/yarn && chmod +x /usr/local/bin/yarn
 
 # The root `postinstall` runs `prisma generate`, so the schema must be present
 # before install. Copying it here (rather than skipping build scripts) keeps
@@ -20,22 +25,26 @@ RUN yarn install --immutable
 # playwright, vitest, jsdom, typescript, biome and friends. Building that tree
 # separately lets the runner copy production deps only instead of overlaying the
 # builder's full install.
-FROM node:24-alpine AS prod-deps
+FROM node:26-alpine AS prod-deps
 WORKDIR /app
 
 COPY package.json yarn.lock .yarnrc.yml ./
 COPY .yarn .yarn
+# Same vendored-release `yarn` shim as the deps stage.
+RUN printf '#!/bin/sh\nexec node %s "$@"\n' /app/.yarn/releases/yarn-*.cjs > /usr/local/bin/yarn && chmod +x /usr/local/bin/yarn
 # `postinstall` runs `prisma generate`, so the schema must be present first.
 COPY prisma.config.ts ./
 COPY prisma ./prisma
 RUN yarn workspaces focus --production
 
 # ---- builder stage ----
-FROM node:24-alpine AS builder
+FROM node:26-alpine AS builder
 WORKDIR /app
 
 COPY --from=deps /app/node_modules ./node_modules
 COPY --from=deps /app/.yarn ./.yarn
+# Same vendored-release `yarn` shim as the deps stage.
+RUN printf '#!/bin/sh\nexec node %s "$@"\n' /app/.yarn/releases/yarn-*.cjs > /usr/local/bin/yarn && chmod +x /usr/local/bin/yarn
 COPY . .
 
 ENV NEXT_TELEMETRY_DISABLED=1
@@ -43,7 +52,7 @@ ENV NEXT_TELEMETRY_DISABLED=1
 RUN yarn build
 
 # ---- runner stage ----
-FROM node:24-alpine AS runner
+FROM node:26-alpine AS runner
 WORKDIR /app
 
 ARG APP_VERSION=unknown

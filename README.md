@@ -24,7 +24,7 @@ A Linear-style issue tracker built with Next.js 16, GraphQL, and PostgreSQL. See
 
 ## Prerequisites
 
-- Node.js 24+
+- Node.js 26+
 - Docker & Docker Compose (for local infrastructure via `yarn docker:infra:up`; both PostgreSQL and Redis are required)
 - [Just](https://just.systems/) (optional task runner for the Docker workflows below)
 

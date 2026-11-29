@@ -32,9 +32,9 @@ nothing because `psql -c` sends multiple statements as one batch, so
 
 ## Run the gates on the pinned Node
 
-`.node-version` pins **Node 24** and that is what CI uses. A sandbox or laptop
+`.node-version` pins **Node 26** and that is what CI uses. A sandbox or laptop
 on an older Node runs a different runtime, and the difference is not always
-cosmetic — Node 24's undici keeps `Request`/`Response` internals in private
+cosmetic — since Node 24, undici keeps `Request`/`Response` internals in private
 class fields, so a hand-built stand-in for one of them (`Object.create(request,
 …)`, a partial object literal) throws `Cannot read private member #state` there
 while passing happily on Node 22. Check `node --version` before trusting a green
