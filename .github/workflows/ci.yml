@@ -133,7 +133,9 @@ jobs:
 
       # These suites skip themselves unless their variable is set, and only
       # this job has a database. They create and delete their own throwaway
-      # organizations, so they are safe before seeding.
+      # organizations, so they are safe before seeding. One file at a time: the
+      # delta fence holds back rows while ANY transaction in the database is
+      # open, so a file reading the delta fails if another is mid-write.
       - name: Tests against real Postgres
         env:
           DUPLICATE_SUGGESTION_TEST_DB: ${{ env.DATABASE_URL }}
@@ -143,7 +145,7 @@ jobs:
           STALE_ISSUE_TEST_DB: ${{ env.DATABASE_URL }}
           TEAM_TEST_DB: ${{ env.DATABASE_URL }}
         run: >-
-          yarn vitest run
+          yarn vitest run --no-file-parallelism
           src/server/services/duplicate-suggestion.db.test.ts
           src/server/services/github-import.pool.test.ts
           src/server/services/issue-reminder.db.test.ts
