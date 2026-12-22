@@ -312,7 +312,7 @@ describe('AnalyticsService', () => {
 
       // Zero/negative durations (started and completed together) must not drag
       // the average to 0.0d; the client formatter filters them the same way.
-      const sql = (prisma.$queryRaw.mock.calls[0][0] as readonly string[]).join('?');
+      const { sql } = prisma.$queryRaw.mock.calls[0][0] as Prisma.Sql;
       expect(sql).toContain('completed_at > started_at');
 
       expect(result.totalIssues).toBe(15);

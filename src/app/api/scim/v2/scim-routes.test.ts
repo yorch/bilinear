@@ -29,7 +29,8 @@ function req(method: string, path = '', body?: unknown, auth: string | null = 'B
   });
 }
 const withId = (id: string) => ({ params: Promise.resolve({ id }) });
-const noId = { params: Promise.resolve({}) };
+/** Next hands a route without a dynamic segment `params: undefined`, not an empty object. */
+const noId = { params: undefined };
 const patch = (...Operations: unknown[]) => req('PATCH', '', { Operations });
 /** [action, model, modelId] of every SyncAction written. */
 const actions = () =>

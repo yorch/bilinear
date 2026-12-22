@@ -458,6 +458,18 @@ describe('WebhookService', () => {
       });
     });
 
+    it('leaves private columns of a nested user out of the payload', async () => {
+      prisma.webhook.findMany.mockResolvedValue([TEST_WEBHOOK]);
+      prisma.webhookDelivery.createMany.mockResolvedValue({ count: 1 });
+      vi.spyOn(service, 'processDelivery').mockResolvedValue();
+      await service.dispatchEvent(TEST_ORG.id, 'comment.created', {
+        author: { calendarFeedToken: 'feed-secret', id: 'ben', passwordHash: 'hash' },
+        id: 'c1',
+      });
+      const [row] = prisma.webhookDelivery.createMany.mock.calls[0][0].data;
+      expect(row.payload.data).toEqual({ author: { id: 'ben' }, id: 'c1' });
+    });
+
     it('leaves server-only columns out of the payload', async () => {
       prisma.webhook.findMany.mockResolvedValue([TEST_WEBHOOK]);
       prisma.webhookDelivery.createMany.mockResolvedValue({ count: 1 });

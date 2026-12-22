@@ -6,6 +6,7 @@ import {
   SYNC_ACTION_RETENTION_DAYS,
 } from '../../lib/sync-config';
 import { childLogger } from '../lib/logger';
+import { PRIVATE_USER_FIELDS, stripPrivateUserFields } from '../lib/private-user-fields';
 import { isUnrestricted, type SyncVisibility } from '../lib/sync-visibility';
 
 const log = childLogger({ module: 'sync' });
@@ -90,13 +91,7 @@ export type SyncActionType = 'I' | 'U' | 'D' | 'A';
  * copies of this list means a new sensitive column leaks from whichever one
  * the author forgot. Add a column here and both paths are covered.
  */
-export const USER_SYNC_OMIT = {
-  calendarFeedToken: true,
-  githubId: true,
-  googleId: true,
-  isPlatformAdmin: true,
-  passwordHash: true,
-} as const;
+export const USER_SYNC_OMIT = PRIVATE_USER_FIELDS;
 
 /**
  * A persisted SyncAction, augmented with its `xactId` — the writing
@@ -262,7 +257,8 @@ function payloadOf(row: SyncActionRow): Record<string, unknown> | null {
 }
 
 function mapRow(row: RawSyncActionRow): SyncActionRow {
-  return { ...row, xactId: BigInt(row.xactId) };
+  // On the way out too: rows stored before writes were stripped still hold them.
+  return { ...row, data: stripPrivateUserFields(row.data), xactId: BigInt(row.xactId) };
 }
 
 // Columns every SyncAction read/write returns, with xact_id rendered as text.
@@ -381,7 +377,7 @@ export class SyncService {
         ${modelName},
         ${modelId}::uuid,
         ${(() => {
-          const payload = stripSyncPayload(modelName, data);
+          const payload = stripPrivateUserFields(stripSyncPayload(modelName, data));
           return payload === null ? null : JSON.stringify(payload);
         })()}::jsonb
       )
