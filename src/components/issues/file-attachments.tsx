@@ -70,24 +70,24 @@ export function FileAttachments({ issueId }: FileAttachmentsProps) {
 
     setUploading(true);
     try {
-      const uploaded: Attachment[] = [];
       for (const file of files) {
         const form = new FormData();
         form.append('file', file);
         form.append('issueId', issueId);
-
-        const res = await fetch('/api/upload', { body: form, method: 'POST' });
-        if (!res.ok) {
-          const err = await res
-            .json()
-            .catch(() => ({ error: t('issueDetail.attachments.uploadFailed') }));
-          toast.error(err.error ?? t('issueDetail.attachments.uploadFailed'));
-          continue;
+        try {
+          const res = await fetch('/api/upload', { body: form, method: 'POST' });
+          if (!res.ok) {
+            const err = (await res.json().catch(() => null)) as { error?: string } | null;
+            toast.error(err?.error ?? t('issueDetail.attachments.uploadFailed'));
+            continue;
+          }
+          const uploaded = (await res.json()) as Attachment;
+          // Per file, so a later failure doesn't hide what already uploaded.
+          setAttachments(prev => [...prev, uploaded]);
+        } catch {
+          toast.error(t('issueDetail.attachments.uploadFailed'));
         }
-        const data = await res.json();
-        uploaded.push(data);
       }
-      setAttachments(prev => [...prev, ...uploaded]);
     } finally {
       setUploading(false);
     }

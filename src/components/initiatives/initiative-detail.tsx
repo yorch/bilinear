@@ -16,6 +16,7 @@ import { PageHeader } from '@/components/ui/page-header';
 import { SimpleSelect } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
 import { useDocumentTitle } from '@/hooks/use-document-title';
+import { useOrgRole } from '@/hooks/use-org-role';
 import { useTranslations } from '@/hooks/use-translations';
 import { toIssueUsers } from '@/lib/issue-mappers';
 import { cn, TOUCH_TARGET_SQUARE } from '@/lib/utils';
@@ -41,6 +42,7 @@ export const InitiativeDetail = observer(function InitiativeDetail({
   const t = useTranslations();
   const { initiativeStore, userStore } = useStore();
   const update = useInitiativeUpdate();
+  const { canWriteContent } = useOrgRole();
   const initiative = initiativeStore.findById(initiativeId);
   useDocumentTitle(initiative?.name);
 
@@ -101,89 +103,94 @@ export const InitiativeDetail = observer(function InitiativeDetail({
       />
       <div className="flex-1 overflow-y-auto">
         <div className="mx-auto max-w-3xl px-6 py-6">
-          <Input
-            aria-label={t('initiatives.page.namePlaceholder')}
-            className="text-base font-semibold"
-            onBlur={commitName}
-            onKeyDown={e => {
-              if (e.key === 'Enter') {
-                e.currentTarget.blur();
-              } else if (e.key === 'Escape') {
-                nameField.reset();
-                e.currentTarget.blur();
-              }
-            }}
-            {...nameField.inputProps}
-          />
-          <Textarea
-            aria-label={t('initiatives.detail.description')}
-            className="mt-3 min-h-24"
-            onBlur={() => {
-              if (
-                descriptionField.finish() &&
-                descriptionField.value !== (initiative.description ?? '')
-              ) {
-                void update(initiative.id, { description: descriptionField.value });
-              }
-            }}
-            placeholder={t('initiatives.detail.descriptionPlaceholder')}
-            {...descriptionField.inputProps}
-          />
-          <SectionCard className="mt-6" title={t('initiatives.detail.properties')}>
-            <div className={rowClass}>
-              <span className={labelClass}>{t('initiatives.detail.status')}</span>
-              <div className="col-span-2">
-                <SimpleSelect
-                  ariaLabel={t('initiatives.detail.status')}
-                  onChange={status => void update(initiative.id, { status })}
-                  options={STATUSES.map(s => ({ label: t(`initiatives.status.${s}`), value: s }))}
-                  value={initiative.status}
-                  variant="ghost"
-                />
+          {/* A disabled fieldset makes every editor inside it read-only. */}
+          <fieldset className="min-w-0" disabled={!canWriteContent}>
+            <Input
+              aria-label={t('initiatives.page.namePlaceholder')}
+              className="text-base font-semibold"
+              onBlur={commitName}
+              onKeyDown={e => {
+                if (e.key === 'Enter') {
+                  e.currentTarget.blur();
+                } else if (e.key === 'Escape') {
+                  nameField.reset();
+                  e.currentTarget.blur();
+                }
+              }}
+              {...nameField.inputProps}
+            />
+            <Textarea
+              aria-label={t('initiatives.detail.description')}
+              className="mt-3 min-h-24"
+              onBlur={() => {
+                if (
+                  descriptionField.finish() &&
+                  descriptionField.value !== (initiative.description ?? '')
+                ) {
+                  void update(initiative.id, { description: descriptionField.value });
+                }
+              }}
+              placeholder={t('initiatives.detail.descriptionPlaceholder')}
+              {...descriptionField.inputProps}
+            />
+            <SectionCard className="mt-6" title={t('initiatives.detail.properties')}>
+              <div className={rowClass}>
+                <span className={labelClass}>{t('initiatives.detail.status')}</span>
+                <div className="col-span-2">
+                  <SimpleSelect
+                    ariaLabel={t('initiatives.detail.status')}
+                    onChange={status => void update(initiative.id, { status })}
+                    options={STATUSES.map(s => ({ label: t(`initiatives.status.${s}`), value: s }))}
+                    value={initiative.status}
+                    variant="ghost"
+                  />
+                </div>
               </div>
-            </div>
-            <div className={rowClass}>
-              <span className={labelClass}>{t('initiatives.health.title')}</span>
-              <div className="col-span-2">
-                <InitiativeHealthBadge initiativeId={initiative.id} showReasons />
+              <div className={rowClass}>
+                <span className={labelClass}>{t('initiatives.health.title')}</span>
+                <div className="col-span-2">
+                  <InitiativeHealthBadge initiativeId={initiative.id} showReasons />
+                </div>
               </div>
-            </div>
-            <div className={rowClass}>
-              <span className={labelClass}>{t('initiatives.detail.owner')}</span>
-              <div className="col-span-2 flex items-center gap-1">
-                <AssigneeSelect
-                  onChange={ownerId => void update(initiative.id, { ownerId })}
-                  users={toIssueUsers(userStore.all.filter(u => u.active))}
-                  value={initiative.ownerId}
-                />
-                <span className="text-sm text-foreground-secondary">
-                  {owner?.displayName ?? t('initiatives.detail.noOwner')}
-                </span>
+              <div className={rowClass}>
+                <span className={labelClass}>{t('initiatives.detail.owner')}</span>
+                <div className="col-span-2 flex items-center gap-1">
+                  <AssigneeSelect
+                    onChange={ownerId => void update(initiative.id, { ownerId })}
+                    users={toIssueUsers(userStore.all.filter(u => u.active))}
+                    value={initiative.ownerId}
+                  />
+                  <span className="text-sm text-foreground-secondary">
+                    {owner?.displayName ?? t('initiatives.detail.noOwner')}
+                  </span>
+                </div>
               </div>
-            </div>
-            <div className={rowClass}>
-              <span className={labelClass}>{t('initiatives.detail.targetDate')}</span>
-              <div className="col-span-2">
-                <DueDatePicker
-                  label={t('properties.dueDate.setDate')}
-                  onChange={targetDate => void update(initiative.id, { targetDate })}
-                  value={initiative.targetDate}
-                />
+              <div className={rowClass}>
+                <span className={labelClass}>{t('initiatives.detail.targetDate')}</span>
+                <div className="col-span-2">
+                  <DueDatePicker
+                    label={t('properties.dueDate.setDate')}
+                    onChange={targetDate => void update(initiative.id, { targetDate })}
+                    value={initiative.targetDate}
+                  />
+                </div>
               </div>
-            </div>
-            <div className={rowClass}>
-              <span className={labelClass}>{t('initiatives.detail.parent')}</span>
-              <div className="col-span-2">
-                <SimpleSelect
-                  ariaLabel={t('initiatives.detail.parent')}
-                  onChange={parentId => void update(initiative.id, { parentId: parentId || null })}
-                  options={parentOptions}
-                  value={initiative.parentId ?? NO_PARENT}
-                  variant="ghost"
-                />
+              <div className={rowClass}>
+                <span className={labelClass}>{t('initiatives.detail.parent')}</span>
+                <div className="col-span-2">
+                  <SimpleSelect
+                    ariaLabel={t('initiatives.detail.parent')}
+                    onChange={parentId =>
+                      void update(initiative.id, { parentId: parentId || null })
+                    }
+                    options={parentOptions}
+                    value={initiative.parentId ?? NO_PARENT}
+                    variant="ghost"
+                  />
+                </div>
               </div>
-            </div>
-          </SectionCard>
+            </SectionCard>
+          </fieldset>
           <div className="mt-6">
             <InitiativeUpdatesSection
               initiativeId={initiative.id}

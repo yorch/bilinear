@@ -1519,14 +1519,9 @@ than the pooled row's (verify optimistic writes do not bump `updatedAt`
 locally first); thorough server fix — emit from inside the mutating
 transaction (`recordSyncAction(tx, …)`) instead of re-reading.
 
-### 8.3 A team flipped private leaves non-members' cached issues behind (sync)
+### 8.3 A team flipped private leaves non-members' cached issues behind (sync) — ✅ shipped (2026-12-22)
 
-`filterVisibleActions` rewrites the `Team` row to a delete for non-members,
-but the issues they cached before the flip stay until their next bootstrap.
-
-**First-touch:** on a `Team 'D'` for a team the client holds, drop that
-team's issues/cycles/states from the pools and Dexie (the same cascade the
-`Issue 'D'` arm now does), or emit a per-user re-bootstrap hint.
+A `Team 'D'` now cascades on the client to everything the team owned.
 
 ### 8.4 "Find X in org or throw NOT_FOUND" is copied 82 times (server)
 
@@ -1694,3 +1689,51 @@ any new ones explicitly. A test asserting the two key sets match would make this
 enforced rather than remembered, and is the better fix if this recurs.
 **Acceptance signal:** every field of the SDK's `DataCollection` type appears in
 the constant.
+
+---
+
+## 10. Left open by the 2026-12-22 full review
+
+What shipped is in `CHANGELOG.md` (2026-12-22). These were confirmed and
+deliberately not done.
+
+### 10.1 Sync and collaborative editing
+
+- A client that keeps an editor open across a Yjs server restart merges its old
+  document over an external write made meanwhile.
+- Yjs states stored before 2026-12-22 carry no hash, so the state wins once over
+  an outside edit, until it is next stored.
+- Switching workspace discards queued writes from every tab, but the warning
+  counts only the current tab's.
+- Making a private team public makes every client that lacked it reload in full
+  at the same moment.
+- Custom field writes are not queued offline.
+- Bulk SyncActions are inserted one by one inside the transaction.
+- Opposite auto-close cascades racing on the same parent/child pair can
+  deadlock; Postgres aborts one and that request fails.
+
+### 10.2 Sign-in
+
+- The SAML callback does not check that a response answers a request we sent
+  (login CSRF). Needs a request id kept across the redirect.
+- "Test SSO" shows a failed assertion as the callback's raw JSON error.
+- No script CSP: needs nonces plus an inventory of socket and embed origins.
+- An API key whose user belongs to several workspaces cannot edit the profile.
+
+### 10.3 SCIM
+
+- Only `name.formatted` is read; `givenName`/`familyName` are ignored.
+- `displayName eq` on Groups is case-sensitive.
+- A SCIM token (any admin can mint one) can remove an owner while another
+  remains, which an admin cannot do in the app. It cannot grant ownership.
+- SCIM can add an existing account of another workspace to its own without that
+  person's consent. The SSO session binding contains the impact.
+
+### 10.4 Product and UI
+
+- `/my-issues` mounts one list per team; keyboard order and Cmd+A are shared
+  between them through a module global.
+- `es.json` mixes "issue", "tarea" and "incidencia".
+- Durations and averages ignore the locale's decimal separator.
+- Documents of a deleted team disappear live but are listed again after a
+  reload; decide which is right.

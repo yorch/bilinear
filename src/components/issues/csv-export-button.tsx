@@ -4,6 +4,8 @@ import { Download } from 'lucide-react';
 import { priorityLabelKey } from '@/components/properties/priority-icon';
 import { useTranslations } from '@/hooks/use-translations';
 import { downloadCsv, rowsToCsv } from '@/lib/csv-export';
+import { csvSafeText } from '@/lib/csv-safe';
+import { getCycleDisplayName } from '@/lib/cycle-utils';
 import type { DBCustomFieldDefinition } from '@/lib/db';
 import { toast } from '@/lib/toast';
 import type { IssueLabel, IssueUser, WorkflowState } from '@/types/issues';
@@ -23,6 +25,18 @@ export interface CsvIssue {
   stateId: string;
   title: string;
   updatedAt?: string;
+}
+
+/**
+ * Titles, names and custom-field text are user-controlled, so any text cell can
+ * carry a spreadsheet formula. Arrays are joined first because only the start of
+ * the finished cell matters. Numbers and booleans pass through untouched.
+ */
+function toSafeCell(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return csvSafeText(value.join(', '));
+  }
+  return typeof value === 'string' ? csvSafeText(value) : value;
 }
 
 export function CsvExportButton({
@@ -88,7 +102,7 @@ export function CsvExportButton({
         issue.labels.map(l => l.name),
         issue.dueDate ?? '',
         issue.estimate ?? '',
-        cycle ? (cycle.name ?? t('cycles.defaultName', { number: cycle.number })) : '',
+        cycle ? getCycleDisplayName(cycle, t) : '',
         project?.name ?? '',
         issue.createdAt ?? '',
         issue.updatedAt ?? '',
@@ -111,7 +125,13 @@ export function CsvExportButton({
       return [...base, ...customCells];
     });
 
-    downloadCsv(stem, rowsToCsv(headers, rows));
+    downloadCsv(
+      stem,
+      rowsToCsv(
+        headers.map(csvSafeText),
+        rows.map(row => row.map(toSafeCell)),
+      ),
+    );
   };
 
   return (

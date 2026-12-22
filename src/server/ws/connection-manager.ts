@@ -4,16 +4,20 @@ import { dropForeignUserRows } from '@/server/services/sync.service';
 
 export interface ClientInfo {
   orgId: string;
+  /** From the ticket: may stay when the org enforces SSO. */
+  ssoExempt: boolean;
   userId: string;
   /**
    * What this socket may receive. `null` means unrestricted — the common
    * case, which takes the shared pre-serialised frame. A restricted scope
    * (guest somewhere, or locked out of a private team) has the batch filtered
-   * per socket before it is sent. Refreshed by the re-auth sweep so a
-   * membership change or a private flag flipped stops the stream within one
-   * sweep interval, the same window the sweep already gives revocation.
+   * per socket before it is sent. Refreshed before any batch that carries a
+   * team or team-membership change (see `OrgBroadcaster`), and by the re-auth
+   * sweep for changes that were not broadcast.
    */
   visibility: SyncVisibility | null;
+  /** When `visibility` was read, so a slower, older read cannot replace it. */
+  visibilityReadAt: number;
   ws: WebSocket;
 }
 
@@ -41,22 +45,37 @@ export const SLOW_CLIENT_CLOSE_CODE = 4002;
 export class ConnectionManager {
   private clients = new Map<string, Set<ClientInfo>>();
 
-  add(orgId: string, userId: string, ws: WebSocket, visibility: SyncVisibility | null = null) {
+  add(
+    orgId: string,
+    userId: string,
+    ws: WebSocket,
+    visibility: SyncVisibility | null = null,
+    ssoExempt = false,
+  ) {
     if (!this.clients.has(orgId)) {
       this.clients.set(orgId, new Set());
     }
     const info: ClientInfo = {
       orgId,
+      ssoExempt,
       userId,
       visibility: visibility && !isUnrestricted(visibility) ? visibility : null,
+      visibilityReadAt: 0,
       ws,
     };
     this.clients.get(orgId)?.add(info);
     return info;
   }
 
-  /** Replace a live socket's scope (re-auth sweep). Unrestricted collapses to `null`. */
-  setVisibility(info: ClientInfo, visibility: SyncVisibility): void {
+  /**
+   * Replace a live socket's scope with one read from the database at `readAt`.
+   * Unrestricted collapses to `null`.
+   */
+  setVisibility(info: ClientInfo, visibility: SyncVisibility, readAt = Date.now()): void {
+    if (readAt < info.visibilityReadAt) {
+      return;
+    }
+    info.visibilityReadAt = readAt;
     info.visibility = isUnrestricted(visibility) ? null : visibility;
   }
 
@@ -106,9 +125,9 @@ export class ConnectionManager {
    * the filtered result is computed once per distinct scope-holder (keyed by
    * user, since scope is a property of the user in the org, not of the tab)
    * and a batch that filters down to nothing sends no frame at all. The
-   * filter may hit the database, so restricted sends complete asynchronously
-   * and out of order with the unrestricted ones — harmless, because every
-   * client orders by the actions' own sync ids, not by arrival.
+   * filter may hit the database, so restricted sends complete later than the
+   * unrestricted ones. Clients apply live batches in arrival order, so a caller
+   * must await one batch before sending the org's next (`OrgBroadcaster` does).
    */
   broadcastActions<T>(orgId: string, actions: T[], filter: VisibilityFilter<T>): Promise<void> {
     const set = this.clients.get(orgId);
@@ -185,6 +204,11 @@ export class ConnectionManager {
       }
     }
     return all;
+  }
+
+  /** One org's connected clients. */
+  getForOrg(orgId: string): ClientInfo[] {
+    return [...(this.clients.get(orgId) ?? [])];
   }
 
   clientCount(orgId?: string): number {

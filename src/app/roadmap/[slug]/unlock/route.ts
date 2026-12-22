@@ -2,7 +2,6 @@ import { type NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/server/lib/prisma';
 import { getClientIp } from '@/server/lib/request-security';
 import {
-  isRoadmapOrgLive,
   isValidRoadmapSlug,
   MAX_ROADMAP_PASSWORD_LENGTH,
   ROADMAP_UNLOCK_TTL_SECONDS,
@@ -38,25 +37,16 @@ export async function POST(
 
   const form = await request.formData().catch(() => null);
   const password = form?.get('password');
-  const roadmap = await prisma.publicRoadmap.findUnique({
-    include: { organization: { select: { archivedAt: true, suspendedAt: true } } },
-    where: { slug },
-  });
+  const service = new RoadmapService(prisma);
+  const roadmap = await service.findLiveBySlug(slug);
 
-  if (
-    !roadmap?.enabled ||
-    !isRoadmapOrgLive(roadmap.organization) ||
-    !roadmap.passwordHash ||
-    typeof password !== 'string' ||
-    !password
-  ) {
+  if (!roadmap?.passwordHash || typeof password !== 'string' || !password) {
     return redirectTo(back);
   }
   if (password.length > MAX_ROADMAP_PASSWORD_LENGTH) {
     return redirectTo(`${back}?error=1`);
   }
 
-  const service = new RoadmapService(prisma);
   if (await service.isPasswordAttemptLimited(roadmap.id, getClientIp(request))) {
     return redirectTo(`${back}?error=rate`);
   }

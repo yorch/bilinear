@@ -26,8 +26,9 @@ vi.mock('@/server/services/saml.service', () => ({
     getConfig(...a: unknown[]) {
       return getConfig(...a);
     }
-    buildAuthnRequest() {
-      return 'https://idp.test/sso?SAMLRequest=x';
+    buildAuthnRequest(config: { idpSsoUrl: string }, _sp: string, _acs: string, relay: string) {
+      new URL(config.idpSsoUrl);
+      return `https://idp.test/sso?SAMLRequest=x&RelayState=${relay}`;
     }
   },
 }));
@@ -96,6 +97,30 @@ describe('GET /api/auth/saml/initiate', () => {
     );
     expect(r.status).toBe(302);
     expect(r.location).toContain('https://idp.test/sso');
+  });
+
+  it('carries the test flag to the callback only when asked', async () => {
+    const config = {
+      enabled: true,
+      idpCert: 'c',
+      idpEntityId: 'i',
+      idpSsoUrl: 'https://idp.test/sso',
+    };
+    const relay = async (qs: string) => {
+      const { location } = await outcome(qs, { id: 'o1' }, config);
+      const state = new URL(location as string).searchParams.get('RelayState') as string;
+      return JSON.parse(Buffer.from(state, 'base64url').toString());
+    };
+    expect(await relay('org=acme&test=1')).toMatchObject({ orgKey: 'acme', test: true });
+    expect(await relay('org=acme')).not.toHaveProperty('test');
+  });
+
+  it('treats an unusable stored IdP URL, and a suspended workspace, as unavailable', async () => {
+    const config = { enabled: true, idpSsoUrl: 'https://idp.test/sso' };
+    const broken = await outcome('org=acme', { id: 'o1' }, { ...config, idpSsoUrl: 'nope' });
+    expect(broken.location).toBe('https://app.test/login?sso=unavailable');
+    const suspended = await outcome('org=acme', { id: 'o1', suspendedAt: new Date() }, config);
+    expect(suspended.location).toBe('https://app.test/login?sso=unavailable');
   });
 
   it('rate-limits per IP', async () => {

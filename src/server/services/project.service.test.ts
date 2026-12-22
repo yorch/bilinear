@@ -34,6 +34,7 @@ describe('ProjectService', () => {
       prisma.project.create.mockResolvedValue(TEST_PROJECT);
       prisma.projectTeam.createMany.mockResolvedValue({ count: 1 });
       prisma.projectMember.createMany.mockResolvedValue({ count: 1 });
+      prisma.organizationMember.findMany.mockResolvedValue([{ userId: TEST_USER.id }]);
 
       const result = await service.create(TEST_ORG.id, TEST_USER.id, {
         memberIds: [TEST_USER.id],
@@ -95,6 +96,73 @@ describe('ProjectService', () => {
         }),
       ).rejects.toThrow(ProjectValidationError);
       expect(prisma.project.create).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('user references', () => {
+    const OUTSIDER = '00000000-0000-0000-0000-0000000000ee';
+
+    it('refuses a lead or member from outside the workspace on create', async () => {
+      prisma.organizationMember.findMany.mockResolvedValue([{ userId: TEST_USER.id }]);
+      await expect(
+        service.create(TEST_ORG.id, TEST_USER.id, {
+          leadId: TEST_USER.id,
+          memberIds: [TEST_USER.id, OUTSIDER],
+          name: 'P',
+          teamIds: [],
+        }),
+      ).rejects.toThrow(ProjectValidationError);
+      expect(prisma.organizationMember.findMany).toHaveBeenCalledWith({
+        select: { userId: true },
+        where: { organizationId: TEST_ORG.id, userId: { in: [TEST_USER.id, OUTSIDER] } },
+      });
+      expect(prisma.project.create).not.toHaveBeenCalled();
+    });
+
+    it('refuses a malformed id without querying, and an outside lead on update', async () => {
+      await expect(
+        service.create(TEST_ORG.id, TEST_USER.id, { leadId: 'nope', name: 'P', teamIds: [] }),
+      ).rejects.toThrow(ProjectValidationError);
+      expect(prisma.organizationMember.findMany).not.toHaveBeenCalled();
+
+      prisma.project.findUnique.mockResolvedValue(TEST_PROJECT);
+      prisma.organizationMember.findMany.mockResolvedValue([]);
+      await expect(service.update(TEST_PROJECT.id, { leadId: OUTSIDER })).rejects.toThrow(
+        ProjectValidationError,
+      );
+      expect(prisma.project.update).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('date range', () => {
+    it('refuses a target before the start on create', async () => {
+      await expect(
+        service.create(TEST_ORG.id, TEST_USER.id, {
+          name: 'P',
+          startDate: '2026-12-01',
+          targetDate: '2026-11-01',
+          teamIds: [],
+        }),
+      ).rejects.toThrow(ProjectValidationError);
+    });
+
+    it('checks a single new end against the stored other end', async () => {
+      prisma.project.findUnique.mockResolvedValue({
+        ...TEST_PROJECT,
+        startDate: null,
+        targetDate: new Date('2026-11-01'),
+      });
+      prisma.project.update.mockResolvedValue(TEST_PROJECT);
+
+      await expect(service.update(TEST_PROJECT.id, { startDate: '2026-12-01' })).rejects.toThrow(
+        ProjectValidationError,
+      );
+      expect(prisma.project.update).not.toHaveBeenCalled();
+
+      // Same day is fine, and clearing the other end in the same write lifts the limit.
+      await service.update(TEST_PROJECT.id, { startDate: '2026-11-01' });
+      await service.update(TEST_PROJECT.id, { startDate: '2026-12-01', targetDate: null });
+      expect(prisma.project.update).toHaveBeenCalledTimes(2);
     });
   });
 
@@ -438,11 +506,24 @@ describe('ProjectService', () => {
         userId: TEST_USER.id,
       });
 
-      expect(result).toEqual(update);
+      expect(result).toEqual({ project: TEST_PROJECT, update });
       expect(prisma.project.update).toHaveBeenCalledWith({
         data: { health: 'onTrack', healthUpdatedAt: expect.any(Date) },
         where: { id: TEST_PROJECT.id },
       });
+    });
+
+    it('leaves the project alone when no health was reported', async () => {
+      prisma.projectUpdate.create.mockResolvedValue({ health: '', id: 'u1' });
+      const result = await service.createProjectUpdate({
+        body: 'Note',
+        bodyData: {},
+        health: '',
+        projectId: TEST_PROJECT.id,
+        userId: TEST_USER.id,
+      });
+      expect(result.project).toBeNull();
+      expect(prisma.project.update).not.toHaveBeenCalled();
     });
 
     it('stamps editedAt on update', async () => {

@@ -1,4 +1,5 @@
 import { defineConfig, devices } from '@playwright/test';
+import { E2E_JWT_REFRESH_SECRET, E2E_JWT_SECRET } from './tests/fixtures/env';
 
 /**
  * Playwright E2E test configuration.
@@ -82,10 +83,8 @@ export default defineConfig({
       // with no output. stdout/stderr piping surfaces server logs in the CI log.
       command: 'NODE_ENV=test TEST_AUTH_CODE=000000 yarn next dev -H 127.0.0.1',
       env: {
-        JWT_REFRESH_SECRET:
-          process.env.JWT_REFRESH_SECRET ?? 'e2e-test-refresh-secret-for-testing-purposes-only-xyz',
-        JWT_SECRET:
-          process.env.JWT_SECRET ?? 'e2e-test-jwt-secret-for-testing-purposes-only-32chars',
+        JWT_REFRESH_SECRET: E2E_JWT_REFRESH_SECRET,
+        JWT_SECRET: E2E_JWT_SECRET,
         NODE_ENV: 'test',
         TEST_AUTH_CODE: '000000',
       },
@@ -101,8 +100,7 @@ export default defineConfig({
     {
       command: 'yarn ws:server',
       env: {
-        JWT_SECRET:
-          process.env.JWT_SECRET ?? 'e2e-test-jwt-secret-for-testing-purposes-only-32chars',
+        JWT_SECRET: E2E_JWT_SECRET,
         NODE_ENV: 'test',
         REDIS_URL: process.env.REDIS_URL ?? 'redis://localhost:6379',
       },

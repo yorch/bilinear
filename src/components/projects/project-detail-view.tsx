@@ -4,7 +4,7 @@ import { Archive, ArrowLeft, CircleDot, MoreHorizontal, Target, Trash2 } from 'l
 import { observer } from 'mobx-react-lite';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { type ReactNode, useMemo, useState } from 'react';
+import { type ReactNode, useState } from 'react';
 import { ProjectBurnupSection } from '@/components/analytics/project-burnup-section';
 import { ProgressSparkline } from '@/components/projects/progress-sparkline';
 import { ProjectDocumentsSection } from '@/components/projects/project-documents-section';
@@ -16,12 +16,16 @@ import { LoadError } from '@/components/shared/load-error';
 import { IssueStateDot, IssueTrailing } from '@/components/shared/planning-issue-parts';
 import { SectionCard } from '@/components/shared/section-card';
 import { SectionHeader } from '@/components/shared/section-header';
+import { SyncErrorState } from '@/components/shared/sync-error-state';
+import { Button } from '@/components/ui/button';
 import { EmptyState } from '@/components/ui/empty-state';
 import { PageHeader } from '@/components/ui/page-header';
 import { ProgressBar } from '@/components/ui/progress-bar';
 import { SimpleSelect } from '@/components/ui/select';
 import { POPOVER_ITEM_CLASS, SelectPopover } from '@/components/ui/select-popover';
+import { DetailPanelSkeleton } from '@/components/ui/skeleton';
 import { useDocumentTitle } from '@/hooks/use-document-title';
+import { useOrgRole } from '@/hooks/use-org-role';
 import { useRetryableFetch } from '@/hooks/use-retryable-fetch';
 import { useTranslations } from '@/hooks/use-translations';
 import { gqlMutate, gqlQuery } from '@/lib/graphql';
@@ -68,7 +72,8 @@ export const ProjectDetailView = observer(function ProjectDetailView({
 }: ProjectDetailViewProps) {
   const t = useTranslations();
   const router = useRouter();
-  const { projectStore, issueStore, userStore, workflowStateStore } = useStore();
+  const { projectStore, issueStore, userStore, workflowStateStore, syncStore } = useStore();
+  const { canWriteContent } = useOrgRole();
   const viewerId = userStore.currentUserId ?? '';
   const project = projectStore.findBySlugId(projectSlugId);
   const [pendingAction, setPendingAction] = useState<'archive' | 'delete' | null>(null);
@@ -78,18 +83,13 @@ export const ProjectDetailView = observer(function ProjectDetailView({
   // The issue *list* below stays store-derived on purpose: it renders the
   // issues this client actually holds, and each row links to one. The progress
   // *percentage* must not be derived from it — see `projectProgress` below.
-  // useMemo must be called before any early return (Rules of Hooks).
-  // pool.size is the MobX reactive dependency per repo convention.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: issueStore.pool.size is the intentional reactive trigger
-  const projectIssues = useMemo(
-    () =>
-      project
-        ? sortIssuesByState(issueStore.findByProjectId(project.id), id =>
-            workflowStateStore.findById(id),
-          )
-        : [],
-    [project?.id, issueStore.pool.size, workflowStateStore.pool.size],
-  );
+  // Not memoised: an in-place update (title, state, project) leaves `pool.size`
+  // unchanged, and `observer` tracks these reads.
+  const projectIssues = project
+    ? sortIssuesByState(issueStore.findByProjectId(project.id), id =>
+        workflowStateStore.findById(id),
+      )
+    : [];
 
   const projectId = project?.id;
   // Progress comes from the server. Dividing over `issueStore` divides over
@@ -112,7 +112,25 @@ export const ProjectDetailView = observer(function ProjectDetailView({
   );
 
   if (!project) {
-    return <EmptyState className="flex-1" title={t('projects.projectNotFound')} />;
+    // An empty pool means "not loaded" or "failed to load" before it can mean
+    // "no such project".
+    if (syncStore.status === 'idle' || syncStore.status === 'bootstrapping') {
+      return <DetailPanelSkeleton />;
+    }
+    if (syncStore.status === 'error') {
+      return <SyncErrorState message={t('projects.failedToLoad')} />;
+    }
+    return (
+      <EmptyState
+        action={
+          <Button asChild size="sm" variant="outline">
+            <Link href={`/${workspaceKey}/projects`}>{t('projects.backToProjects')}</Link>
+          </Button>
+        }
+        className="flex-1"
+        title={t('projects.projectNotFound')}
+      />
+    );
   }
 
   const status = PROJECT_STATUS_CONFIG[project.statusType] ?? PROJECT_STATUS_CONFIG.planned;
@@ -188,43 +206,45 @@ export const ProjectDetailView = observer(function ProjectDetailView({
         actions={
           <>
             {actions}
-            <SelectPopover
-              align="right"
-              panelClassName="min-w-[160px] py-1"
-              triggerChildren={<MoreHorizontal className="h-4 w-4" />}
-              triggerClassName={cn(
-                'flex h-7 w-7 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground-secondary',
-                TOUCH_TARGET_SQUARE,
-              )}
-              triggerTitle={t('projects.moreActions')}
-            >
-              {close => (
-                <>
-                  <button
-                    className={cn(POPOVER_ITEM_CLASS, 'text-foreground-secondary')}
-                    onClick={() => {
-                      close();
-                      setPendingAction('archive');
-                    }}
-                    type="button"
-                  >
-                    <Archive className="h-3.5 w-3.5" />
-                    {t('projects.archive')}
-                  </button>
-                  <button
-                    className={cn(POPOVER_ITEM_CLASS, 'text-danger-subtle-foreground')}
-                    onClick={() => {
-                      close();
-                      setPendingAction('delete');
-                    }}
-                    type="button"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                    {t('common.delete')}
-                  </button>
-                </>
-              )}
-            </SelectPopover>
+            {canWriteContent && (
+              <SelectPopover
+                align="right"
+                panelClassName="min-w-[160px] py-1"
+                triggerChildren={<MoreHorizontal className="h-4 w-4" />}
+                triggerClassName={cn(
+                  'flex h-7 w-7 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground-secondary',
+                  TOUCH_TARGET_SQUARE,
+                )}
+                triggerTitle={t('projects.moreActions')}
+              >
+                {close => (
+                  <>
+                    <button
+                      className={cn(POPOVER_ITEM_CLASS, 'text-foreground-secondary')}
+                      onClick={() => {
+                        close();
+                        setPendingAction('archive');
+                      }}
+                      type="button"
+                    >
+                      <Archive className="h-3.5 w-3.5" />
+                      {t('projects.archive')}
+                    </button>
+                    <button
+                      className={cn(POPOVER_ITEM_CLASS, 'text-danger-subtle-foreground')}
+                      onClick={() => {
+                        close();
+                        setPendingAction('delete');
+                      }}
+                      type="button"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      {t('common.delete')}
+                    </button>
+                  </>
+                )}
+              </SelectPopover>
+            )}
           </>
         }
         leading={
@@ -255,7 +275,10 @@ export const ProjectDetailView = observer(function ProjectDetailView({
 
       <div className="flex-1 overflow-y-auto">
         <div className="mx-auto max-w-4xl px-6 py-6">
-          <div className="flex flex-wrap items-center gap-4 text-sm">
+          <fieldset
+            className="flex min-w-0 flex-wrap items-center gap-4 text-sm"
+            disabled={!canWriteContent}
+          >
             <div className="flex items-center gap-2">
               <CircleDot className={cn('h-4 w-4', status.color)} />
               <SimpleSelect
@@ -289,7 +312,7 @@ export const ProjectDetailView = observer(function ProjectDetailView({
                 ))}
               </fieldset>
             </div>
-          </div>
+          </fieldset>
           <SectionCard className="mt-6" title={t('projects.progress')}>
             <div className="flex items-center justify-between">
               <span className="text-xs tabular-nums text-muted-foreground">

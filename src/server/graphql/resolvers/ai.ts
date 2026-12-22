@@ -1,9 +1,15 @@
 import { GraphQLError } from 'graphql';
 import { visibleEntityIds } from '../../lib/entity-visibility';
 import { requireAuth, requireIssueAccessNotGuestOrOwn } from '../../middleware/auth';
-import { AiDisabledError, AiRequestError } from '../../services/ai.service';
 import type { GraphQLContext } from '../context';
 import { getRequestVisibility } from '../request-visibility';
+import { mapServiceError } from '../types/errors';
+
+const AI_ERRORS = {
+  BAD_USER_INPUT: ['AiRequestError'],
+  FORBIDDEN: ['AiDisabledError'],
+  RATELIMITED: ['AiRateLimitedError'],
+} as const;
 
 /** The issue, after org + team/guest access checks; NOT_FOUND hides cross-org ids. */
 async function requireAccessibleIssue(
@@ -17,16 +23,6 @@ async function requireAccessibleIssue(
   await requireIssueAccessNotGuestOrOwn(ctx.prisma, issue, ctx.userId, ctx.orgId);
 }
 
-function mapAiError(err: unknown): never {
-  if (err instanceof AiDisabledError) {
-    throw new GraphQLError(err.message, { extensions: { code: 'FORBIDDEN' } });
-  }
-  if (err instanceof AiRequestError) {
-    throw new GraphQLError(err.message, { extensions: { code: 'BAD_USER_INPUT' } });
-  }
-  throw err;
-}
-
 export const aiResolvers = {
   Mutation: {
     aiFindDuplicateIssues: async (
@@ -38,6 +34,7 @@ export const aiResolvers = {
       await requireAccessibleIssue(ctx, issueId);
       try {
         await ctx.services.ai.assertEnabled(ctx.orgId);
+        await ctx.services.ai.consumeAllowance(ctx.orgId, ctx.userId);
         const found = await ctx.services.ai.findDuplicates(ctx.orgId, issueId);
         // Candidates come from an org-wide search; drop any the caller cannot see.
         const vis = await getRequestVisibility(ctx);
@@ -51,7 +48,7 @@ export const aiResolvers = {
         const duplicates = found.filter(d => visible.has(d.id));
         return { duplicates, success: true };
       } catch (err) {
-        mapAiError(err);
+        mapServiceError(err, AI_ERRORS);
       }
     },
 
@@ -63,10 +60,11 @@ export const aiResolvers = {
       requireAuth(ctx);
       try {
         await ctx.services.ai.assertEnabled(ctx.orgId);
+        await ctx.services.ai.consumeAllowance(ctx.orgId, ctx.userId);
         const title = await ctx.services.ai.suggestTitle(description);
         return { success: true, title };
       } catch (err) {
-        mapAiError(err);
+        mapServiceError(err, AI_ERRORS);
       }
     },
 
@@ -79,10 +77,11 @@ export const aiResolvers = {
       await requireAccessibleIssue(ctx, issueId);
       try {
         await ctx.services.ai.assertEnabled(ctx.orgId);
+        await ctx.services.ai.consumeAllowance(ctx.orgId, ctx.userId);
         const summary = await ctx.services.ai.summarizeIssue(ctx.orgId, issueId);
         return { success: true, summary };
       } catch (err) {
-        mapAiError(err);
+        mapServiceError(err, AI_ERRORS);
       }
     },
   },

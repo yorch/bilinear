@@ -23,6 +23,7 @@ vi.mock('@/lib/graphql', () => ({ gql: vi.fn(), gqlMutate: vi.fn() }));
 vi.mock('@/lib/toast', () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
 
 const { NotificationInbox } = await import('./notification-inbox');
+const { gqlMutate } = await import('@/lib/graphql');
 
 const ME = 'user-me';
 const OTHER_USER = 'user-other';
@@ -237,5 +238,29 @@ describe('NotificationInbox lanes', () => {
     });
     expect(count('priority')).toBe('1');
     expect(count('other')).toBe('1');
+  });
+});
+
+describe('NotificationInbox snoozed tab', () => {
+  const openSnoozed = () =>
+    act(async () => {
+      fireEvent.click(screen.getByRole('tab', { name: 'notifications.tabs.snoozed' }));
+    });
+
+  it('does not claim nothing is snoozed while the rows are still loading', async () => {
+    seed([]);
+    vi.mocked(gqlMutate).mockReturnValue(new Promise(() => {}) as never);
+    render(<NotificationInbox />);
+    await openSnoozed();
+    expect(screen.queryByText('notifications.emptyState.snoozedTitle')).toBeNull();
+  });
+
+  it('shows a retry, not the empty state, when the read fails', async () => {
+    seed([]);
+    vi.mocked(gqlMutate).mockRejectedValue(new Error('offline'));
+    render(<NotificationInbox />);
+    await openSnoozed();
+    expect(screen.getByRole('button', { name: 'common.retry' })).toBeInTheDocument();
+    expect(screen.queryByText('notifications.emptyState.snoozedTitle')).toBeNull();
   });
 });

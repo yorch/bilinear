@@ -14,11 +14,13 @@ import { Input } from '@/components/ui/input';
 import { POPOVER_ITEM_CLASS, SelectPopover } from '@/components/ui/select-popover';
 import { RowsSkeleton } from '@/components/ui/skeleton';
 import { Textarea } from '@/components/ui/textarea';
+import { useOrgRole } from '@/hooks/use-org-role';
 import { useRetryableFetch } from '@/hooks/use-retryable-fetch';
 import { useTranslations } from '@/hooks/use-translations';
 import type { DBProject } from '@/lib/db';
 import { gqlMutate, gqlQuery } from '@/lib/graphql';
 import { toIssueUsers } from '@/lib/issue-mappers';
+import { toDateOnly } from '@/lib/project-dates';
 import { toast } from '@/lib/toast';
 import { cn, TOUCH_TARGET } from '@/lib/utils';
 import { useStore } from '@/providers/store-provider';
@@ -73,6 +75,7 @@ export const ProjectPropertiesPanel = observer(function ProjectPropertiesPanel({
 }: ProjectPropertiesPanelProps) {
   const t = useTranslations();
   const { teamStore, userStore } = useStore();
+  const { canWriteContent } = useOrgRole();
 
   const [editingName, setEditingName] = useState(false);
   const [draftName, setDraftName] = useState(project.name);
@@ -141,7 +144,8 @@ export const ProjectPropertiesPanel = observer(function ProjectPropertiesPanel({
   const labelClass = 'pt-1 text-xs font-medium text-muted-foreground';
 
   return (
-    <div className="flex flex-col gap-4">
+    // A disabled fieldset disables every picker inside it for read-only viewers.
+    <fieldset className="flex min-w-0 flex-col gap-4" disabled={!canWriteContent}>
       {/* Name */}
       <div className={rowClass}>
         <span className={labelClass}>{t('projects.name')}</span>
@@ -173,20 +177,22 @@ export const ProjectPropertiesPanel = observer(function ProjectPropertiesPanel({
           ) : (
             <>
               <span className="text-sm text-foreground">{project.name}</span>
-              <button
-                aria-label={t('common.edit')}
-                className={cn(
-                  'rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground-secondary',
-                  TOUCH_TARGET,
-                )}
-                onClick={() => {
-                  setDraftName(project.name);
-                  setEditingName(true);
-                }}
-                type="button"
-              >
-                <Pencil className="h-3.5 w-3.5" />
-              </button>
+              {canWriteContent && (
+                <button
+                  aria-label={t('common.edit')}
+                  className={cn(
+                    'rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground-secondary',
+                    TOUCH_TARGET,
+                  )}
+                  onClick={() => {
+                    setDraftName(project.name);
+                    setEditingName(true);
+                  }}
+                  type="button"
+                >
+                  <Pencil className="h-3.5 w-3.5" />
+                </button>
+              )}
             </>
           )}
         </div>
@@ -196,7 +202,11 @@ export const ProjectPropertiesPanel = observer(function ProjectPropertiesPanel({
       <div className={rowClass}>
         <span className={labelClass}>{t('projects.description')}</span>
         <div className="col-span-2">
-          {editingDescription ? (
+          {!canWriteContent ? (
+            <span className="whitespace-pre-wrap text-sm text-foreground-secondary">
+              {project.description || '—'}
+            </span>
+          ) : editingDescription ? (
             <div className="flex flex-col gap-2">
               <Textarea
                 aria-label={t('projects.description')}
@@ -283,6 +293,7 @@ export const ProjectPropertiesPanel = observer(function ProjectPropertiesPanel({
         <div className="col-span-2">
           <DueDatePicker
             label={t('properties.dueDate.setDate')}
+            max={toDateOnly(project.targetDate) ?? undefined}
             onChange={startDate => void update({ startDate })}
             tone="neutral"
             value={project.startDate}
@@ -294,6 +305,7 @@ export const ProjectPropertiesPanel = observer(function ProjectPropertiesPanel({
         <div className="col-span-2">
           <DueDatePicker
             label={t('properties.dueDate.setDate')}
+            min={toDateOnly(project.startDate) ?? undefined}
             onChange={targetDate => void update({ targetDate })}
             value={project.targetDate}
           />
@@ -317,19 +329,21 @@ export const ProjectPropertiesPanel = observer(function ProjectPropertiesPanel({
               {membership.teams.map(team => (
                 <Badge key={team.id} tone="outline">
                   {team.name}
-                  <button
-                    aria-label={t('projects.removeTeam', { name: team.name })}
-                    className="rounded-full text-muted-foreground hover:text-foreground"
-                    onClick={() =>
-                      void changeMembership(PROJECT_REMOVE_TEAM_MUTATION, { teamId: team.id })
-                    }
-                    type="button"
-                  >
-                    <X className="h-3 w-3" />
-                  </button>
+                  {canWriteContent && (
+                    <button
+                      aria-label={t('projects.removeTeam', { name: team.name })}
+                      className="rounded-full text-muted-foreground hover:text-foreground"
+                      onClick={() =>
+                        void changeMembership(PROJECT_REMOVE_TEAM_MUTATION, { teamId: team.id })
+                      }
+                      type="button"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  )}
                 </Badge>
               ))}
-              {addableTeams.length > 0 && (
+              {canWriteContent && addableTeams.length > 0 && (
                 <SelectPopover
                   panelClassName="min-w-[180px] py-1"
                   triggerChildren={
@@ -368,19 +382,21 @@ export const ProjectPropertiesPanel = observer(function ProjectPropertiesPanel({
               {membership.members.map(member => (
                 <Badge key={member.id} tone="muted">
                   {member.displayName}
-                  <button
-                    aria-label={t('projects.removeMember', { name: member.displayName })}
-                    className="rounded-full text-muted-foreground hover:text-foreground"
-                    onClick={() =>
-                      void changeMembership(PROJECT_REMOVE_MEMBER_MUTATION, { userId: member.id })
-                    }
-                    type="button"
-                  >
-                    <X className="h-3 w-3" />
-                  </button>
+                  {canWriteContent && (
+                    <button
+                      aria-label={t('projects.removeMember', { name: member.displayName })}
+                      className="rounded-full text-muted-foreground hover:text-foreground"
+                      onClick={() =>
+                        void changeMembership(PROJECT_REMOVE_MEMBER_MUTATION, { userId: member.id })
+                      }
+                      type="button"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  )}
                 </Badge>
               ))}
-              {addableUsers.length > 0 && (
+              {canWriteContent && addableUsers.length > 0 && (
                 <SelectPopover
                   panelClassName="max-h-64 min-w-[200px] overflow-y-auto py-1"
                   triggerChildren={
@@ -414,6 +430,6 @@ export const ProjectPropertiesPanel = observer(function ProjectPropertiesPanel({
           </div>
         </>
       )}
-    </div>
+    </fieldset>
   );
 });

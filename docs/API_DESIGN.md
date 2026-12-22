@@ -16,12 +16,12 @@ code. A section at the end lists planned-but-unshipped surface.
 | Aspect          | Implementation                                                                                                                                                                      |
 | --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | GraphQL         | `POST /api/graphql` (Apollo Server v4 on a Next.js route handler)                                                                                                                   |
-| Auth            | HTTP-only cookie pair (`access_token`, `refresh_token`) set by auth mutations. The WebSocket reads `access_token` from the query string.                                            |
-| Session cookies | `POST /api/auth/session` installs the cookie pair from a GraphQL auth result; `GET` returns the current access token (for the WS handshake); `DELETE` clears both cookies (logout). |
+| Auth            | HTTP-only cookie pair (`access_token`, `refresh_token`) set by auth mutations. `POST /api/auth/refresh` rotates the pair; `GET` does the same for a page load. The WebSocket takes a ticket.                                            |
+| Session cookies | `POST /api/auth/session` installs the cookie pair from a GraphQL auth result; `DELETE` clears both cookies (logout). |
 | Pagination      | Relay-style `Connection` / `Edge` / `PageInfo` on `IssueConnection`, `IssueLabelConnection`, `ProjectConnection` only. All other list queries return plain `[T!]!`.                 |
 | Sync bootstrap  | `GET /api/sync/bootstrap` (REST) — returns all entities the signed-in user can see, plus the current `lastSyncId`.                                                                  |
 | Sync delta      | `GET /api/sync/delta?lastSyncId=<n>` (REST) — catches up missed SyncActions.                                                                                                        |
-| Real-time push  | `ws://<host>:3001?token=<accessToken>` — server pushes `SyncAction` events; clients do **not** subscribe via GraphQL.                                                               |
+| Real-time push  | `ws://<host>:3001?token=<ticket>` (60s ticket from `GET /api/auth/ws-ticket`) — server pushes `SyncAction` events; clients do **not** subscribe via GraphQL.                                                               |
 | File upload     | `POST /api/upload` (multipart) — returns a `File` record; served via `/api/uploads/<key>`.                                                                                          |
 | Rate limit      | Enforced at middleware level on `/api/graphql` and `/api/auth/*`. See §12.                                                                                                          |
 
@@ -755,6 +755,7 @@ type Query {
   # Teams
   team(id: ID!): Team!
   teams: [Team!]!
+  viewerTeamMemberships: [TeamMembership!]! # the caller's own, in the active org
 
   # Issues
   issue(id: ID!): Issue!
@@ -873,7 +874,7 @@ projectCreate, projectUpdate, projectArchive, projectDelete
 projectAddTeam, projectRemoveTeam, projectAddMember, projectRemoveMember
 projectMilestoneCreate, projectMilestoneUpdate, projectMilestoneDelete
 projectUpdateCreate, projectUpdateUpdate, projectUpdateDelete
-projectSetRoadmapVisible        # toggles public roadmap exposure
+projectSetRoadmapVisible        # toggles public roadmap exposure (org owner/admin only)
 
 cycleCreate, cycleUpdate, cycleArchive, cycleDelete
 cycleAddIssue, cycleRemoveIssue, cycleRollover
@@ -1057,7 +1058,9 @@ input IssueUpdateInput {
   priority: Int
   estimate: Float
   dueDate: Date
-  labelIds: [String!]
+  labelIds: [String!]           # replaces the whole set
+  addLabelIds: [ID!]            # adds; ignored when labelIds is given
+  removeLabelIds: [ID!]
   parentId: String
   sortOrder: Float
   prioritySortOrder: Float

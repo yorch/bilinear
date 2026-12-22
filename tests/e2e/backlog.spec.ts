@@ -22,6 +22,9 @@ test.describe('Backlog', () => {
   });
 
   test('renders without runtime error', async ({ page }) => {
+    // Wait for the list first: before it loads there is no error copy either,
+    // so the absence checks below would pass on a blank page.
+    await expect(page.getByText('ENG-7', { exact: true })).toBeVisible({ timeout: 10_000 });
     // Assert that a Next.js error overlay isn't shown rather than tying the
     // test to specific copy that may evolve.
     await expect(page.locator('text=Application error')).toHaveCount(0);

@@ -15,6 +15,12 @@ export interface IssueTemplateUpdateInput {
   templateData?: object;
 }
 
+export interface IssueTemplateWriteResult {
+  template: IssueTemplate;
+  /** Siblings that lost `isDefault` to this write; each needs its own SyncAction. */
+  undefaulted: IssueTemplate[];
+}
+
 export class IssueTemplateNotFoundError extends Error {
   constructor() {
     super('Issue template not found');
@@ -25,19 +31,16 @@ export class IssueTemplateNotFoundError extends Error {
 export class IssueTemplateService {
   constructor(private prisma: PrismaClient) {}
 
-  async create(input: IssueTemplateCreateInput, creatorId: string): Promise<IssueTemplate> {
+  async create(
+    input: IssueTemplateCreateInput,
+    creatorId: string,
+  ): Promise<IssueTemplateWriteResult> {
     const { teamId, name, description, templateData, isDefault } = input;
 
     return this.prisma.$transaction(async tx => {
-      if (isDefault) {
-        // Unset isDefault on all other templates for this team
-        await tx.issueTemplate.updateMany({
-          data: { isDefault: false },
-          where: { archivedAt: null, isDefault: true, teamId },
-        });
-      }
+      const undefaulted = isDefault ? await this.clearDefaults(tx, teamId) : [];
 
-      return tx.issueTemplate.create({
+      const template = await tx.issueTemplate.create({
         data: {
           creatorId,
           description: description ?? null,
@@ -47,10 +50,33 @@ export class IssueTemplateService {
           templateData: templateData ?? {},
         },
       });
+      return { template, undefaulted };
     });
   }
 
-  async update(id: string, input: IssueTemplateUpdateInput): Promise<IssueTemplate> {
+  /** Clear `isDefault` on the team's other templates, returning the changed rows. */
+  private async clearDefaults(
+    tx: Pick<PrismaClient, 'issueTemplate'>,
+    teamId: string,
+    exceptId?: string,
+  ): Promise<IssueTemplate[]> {
+    const current = await tx.issueTemplate.findMany({
+      select: { id: true },
+      where: {
+        archivedAt: null,
+        isDefault: true,
+        teamId,
+        ...(exceptId ? { id: { not: exceptId } } : {}),
+      },
+    });
+    const cleared: IssueTemplate[] = [];
+    for (const { id } of current) {
+      cleared.push(await tx.issueTemplate.update({ data: { isDefault: false }, where: { id } }));
+    }
+    return cleared;
+  }
+
+  async update(id: string, input: IssueTemplateUpdateInput): Promise<IssueTemplateWriteResult> {
     const existing = await this.prisma.issueTemplate.findUnique({
       where: { id },
     });
@@ -75,22 +101,14 @@ export class IssueTemplateService {
 
     if (data.isDefault === true) {
       return this.prisma.$transaction(async tx => {
-        // Unset isDefault on all other templates for this team
-        await tx.issueTemplate.updateMany({
-          data: { isDefault: false },
-          where: {
-            archivedAt: null,
-            id: { not: id },
-            isDefault: true,
-            teamId: existing.teamId,
-          },
-        });
-
-        return tx.issueTemplate.update({ data, where: { id } });
+        const undefaulted = await this.clearDefaults(tx, existing.teamId, id);
+        const template = await tx.issueTemplate.update({ data, where: { id } });
+        return { template, undefaulted };
       });
     }
 
-    return this.prisma.issueTemplate.update({ data, where: { id } });
+    const template = await this.prisma.issueTemplate.update({ data, where: { id } });
+    return { template, undefaulted: [] };
   }
 
   async archive(id: string): Promise<IssueTemplate> {

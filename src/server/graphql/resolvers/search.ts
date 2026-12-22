@@ -1,3 +1,5 @@
+import { MAX_LIST_LIMIT } from '../../lib/limits';
+import { clampLimit } from '../../lib/pagination';
 import { getGuestTeamIds, requireAuth } from '../../middleware/auth';
 import type { GraphQLContext } from '../context';
 
@@ -10,10 +12,11 @@ export const searchResolvers = {
     ) => {
       requireAuth(ctx);
 
-      const { query, first = 20, includeArchived = false } = args;
+      const { query, includeArchived = false } = args;
+      const first = clampLimit(args.first, MAX_LIST_LIMIT, 20);
 
-      // Scope results to the caller's visible teams (+ guest creator/
-      // assignee restriction on guest teams) — same rule as the top-level
+      // Scope results to the teams the caller belongs to (+ guest creator/
+      // assignee restriction on guest teams) — deliberately members-only, same rule as the top-level
       // `issues` query. Without this, search only filtered on org, so a
       // guest or non-member of a private team could search up full issue
       // rows from teams they can't otherwise see at all.

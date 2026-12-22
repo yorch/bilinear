@@ -182,6 +182,7 @@ export const typeDefs = `
 
   type TeamMembership {
     id: ID!
+    teamId: ID!
     team: Team!
     user: User!
     owner: Boolean!
@@ -359,7 +360,12 @@ export const typeDefs = `
     estimate: Float
     startDate: Date
     dueDate: Date
+    "Replace the whole label set."
     labelIds: [ID!]
+    "Add to the current labels (union). Ignored when labelIds is given."
+    addLabelIds: [ID!]
+    "Remove from the current labels. Ignored when labelIds is given."
+    removeLabelIds: [ID!]
     parentId: ID
     sortOrder: Float
     prioritySortOrder: Float
@@ -1923,6 +1929,8 @@ export const typeDefs = `
     membership in it was revoked) can still see and reach the others.
     """
     viewerOrganizations: [ViewerOrganization!]!
+    """The viewer's own memberships in the current organization's teams."""
+    viewerTeamMemberships: [TeamMembership!]!
     """Outstanding invitations for the current organization (owner/admin only)."""
     organizationInvites: [OrganizationInvite!]!
     team(id: ID!): Team!

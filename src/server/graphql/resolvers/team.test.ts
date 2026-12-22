@@ -103,6 +103,17 @@ describe('teamResolvers', () => {
     });
   });
 
+  describe('Query.viewerTeamMemberships', () => {
+    it("reads only the caller's memberships, in the active organization", async () => {
+      ctx.prisma.teamMembership.findMany.mockResolvedValue([TEST_TEAM_MEMBERSHIP]);
+      const result = await teamResolvers.Query.viewerTeamMemberships(null, {}, ctx as never);
+      expect(result).toEqual([TEST_TEAM_MEMBERSHIP]);
+      expect(ctx.prisma.teamMembership.findMany).toHaveBeenCalledWith({
+        where: { team: { archivedAt: null, organizationId: TEST_ORG.id }, userId: TEST_USER.id },
+      });
+    });
+  });
+
   describe('Mutation.teamCreate', () => {
     it('creates a team when user is admin', async () => {
       ctx.orgRole = 'admin';
@@ -242,6 +253,54 @@ describe('teamResolvers', () => {
       // requireTeamOwner/requireTeamMemberNotGuest must not even be
       // consulted — org-admin status alone is sufficient.
       expect(ctx.prisma.teamMembership.findUnique).not.toHaveBeenCalled();
+    });
+
+    it('broadcasts the triage state that turning triage on created', async () => {
+      ctx.prisma.team.findUnique.mockResolvedValue(TEST_TEAM);
+      ctx.orgRole = 'admin';
+      ctx.prisma.team.update.mockResolvedValue({ ...TEST_TEAM, triageEnabled: true });
+      const state = { archivedAt: null, id: 'ws-triage', type: 'triage' };
+      ctx.prisma.workflowState.findMany.mockResolvedValue([]);
+      ctx.prisma.workflowState.create.mockResolvedValue(state);
+      const createSyncAction = vi.spyOn(ctx.services.sync, 'createSyncAction');
+
+      await teamResolvers.Mutation.teamUpdate(
+        null,
+        { id: TEST_TEAM.id, input: { triageEnabled: true } },
+        ctx as never,
+      );
+
+      expect(createSyncAction).toHaveBeenCalledWith(
+        TEST_ORG.id,
+        'I',
+        'WorkflowState',
+        'ws-triage',
+        state,
+      );
+    });
+
+    it('refuses a private parent the caller cannot see exactly like a missing one', async () => {
+      ctx.orgRole = 'member';
+      const hidden = { ...TEST_TEAM, id: 'hidden', private: true };
+      ctx.prisma.team.findUnique.mockImplementation(({ where }) =>
+        Promise.resolve(where.id === 'hidden' ? hidden : where.id === 'gone' ? null : TEST_TEAM),
+      );
+      ctx.prisma.teamMembership.findUnique.mockResolvedValue(TEST_TEAM_MEMBERSHIP);
+      ctx.prisma.team.findMany.mockResolvedValue([
+        { id: 'hidden', memberships: [], organizationId: TEST_ORG.id },
+      ]);
+      ctx.prisma.teamMemberRole.findMany.mockResolvedValue([]);
+
+      const attempt = (parentId: string) =>
+        teamResolvers.Mutation.teamUpdate(
+          null,
+          { id: TEST_TEAM.id, input: { parentId } },
+          ctx as never,
+        ).catch((e: GraphQLError) => [e.message, e.extensions?.code]);
+      const refused = await attempt('hidden');
+      expect(refused).toEqual(['parentId must be a team in this workspace', 'BAD_USER_INPUT']);
+      expect(await attempt('gone')).toEqual(refused);
+      expect(ctx.prisma.team.update).not.toHaveBeenCalled();
     });
 
     it('pre-populates upcoming cycles when cyclesEnabled flips on', async () => {
@@ -425,6 +484,53 @@ describe('teamResolvers', () => {
       const result = await teamResolvers.Team.parent(TEST_TEAM as never, {}, ctx as never);
 
       expect(result).toBeNull();
+    });
+
+    it.each([
+      [
+        'a private team the caller is not in',
+        { private: true },
+        [{ id: 'other', memberships: [], organizationId: TEST_ORG.id }],
+      ],
+      ['a team of another workspace', { organizationId: 'other-org' }, []],
+    ])('hides %s behind parent and children', async (_label, overrides, privateTeams) => {
+      ctx.orgRole = 'member';
+      const other = { ...TEST_TEAM, id: 'other', ...overrides };
+      ctx.prisma.team.findUnique.mockResolvedValue(other);
+      ctx.prisma.team.findMany.mockImplementation(({ where }) =>
+        Promise.resolve(where.private ? privateTeams : [other]),
+      );
+      ctx.prisma.teamMemberRole.findMany.mockResolvedValue([]);
+
+      expect(
+        await teamResolvers.Team.parent(
+          { ...TEST_TEAM, parentId: 'other' } as never,
+          {},
+          ctx as never,
+        ),
+      ).toBeNull();
+      expect(await teamResolvers.Team.children(TEST_TEAM as never, {}, ctx as never)).toEqual([]);
+    });
+
+    it('shows a public parent and child to any member', async () => {
+      ctx.orgRole = 'member';
+      const other = { ...TEST_TEAM, id: 'other' };
+      ctx.prisma.team.findUnique.mockResolvedValue(other);
+      ctx.prisma.team.findMany.mockImplementation(({ where }) =>
+        Promise.resolve(where.private ? [] : [other]),
+      );
+      ctx.prisma.teamMemberRole.findMany.mockResolvedValue([]);
+
+      expect(
+        await teamResolvers.Team.parent(
+          { ...TEST_TEAM, parentId: 'other' } as never,
+          {},
+          ctx as never,
+        ),
+      ).toEqual(other);
+      expect(await teamResolvers.Team.children(TEST_TEAM as never, {}, ctx as never)).toEqual([
+        other,
+      ]);
     });
 
     it('resolves children teams', async () => {

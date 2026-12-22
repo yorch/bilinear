@@ -9,6 +9,7 @@ import { CreateUpdateForm, EditUpdateForm } from '@/components/shared/update-for
 import { Badge } from '@/components/ui/badge';
 import { UserAvatar } from '@/components/ui/user-avatar';
 import { useFormatters } from '@/hooks/use-formatters';
+import { useOrgRole } from '@/hooks/use-org-role';
 import { useTranslations } from '@/hooks/use-translations';
 import { gql } from '@/lib/graphql';
 import { PROJECT_HEALTH_CONFIG, PROJECT_HEALTH_LABEL_KEYS } from '@/lib/project-constants';
@@ -29,6 +30,7 @@ export const ProjectUpdatesSection = observer(function ProjectUpdatesSection({
   const { formatRelativeTime } = useFormatters();
   const { projectStore, userStore } = useStore();
   const updates = projectStore.getUpdates(projectId);
+  const { canWriteContent } = useOrgRole();
 
   const [creating, setCreating] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -47,6 +49,7 @@ export const ProjectUpdatesSection = observer(function ProjectUpdatesSection({
     <div className="mt-6">
       <SectionHeader
         action={
+          canWriteContent &&
           !creating &&
           !editingId && <SectionAddButton label={t('projects.addUpdate')} onClick={openCreate} />
         }
@@ -84,7 +87,7 @@ export const ProjectUpdatesSection = observer(function ProjectUpdatesSection({
         <div className="mt-3 flex flex-col gap-3">
           {updates.map(update => {
             const author = userStore.findById(update.userId);
-            const isOwner = update.userId === viewerId;
+            const isOwner = canWriteContent && update.userId === viewerId;
             const health = update.health ? PROJECT_HEALTH_CONFIG[update.health] : null;
 
             if (editingId === update.id) {

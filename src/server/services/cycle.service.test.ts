@@ -412,7 +412,7 @@ describe('CycleService', () => {
   });
 
   describe('processDueRollovers', () => {
-    const DUE = { id: TEST_CYCLE.id, organizationId: TEST_ORG.id };
+    const DUE = { id: TEST_CYCLE.id, organizationId: TEST_ORG.id, teamId: TEST_TEAM.id };
     const ISSUE_ID = '00000000-0000-0000-0000-000000000400';
 
     it('rolls over every due cycle and emits Cycle + Issue SyncActions itself', async () => {
@@ -422,7 +422,10 @@ describe('CycleService', () => {
         .spyOn(service, 'rollover')
         .mockResolvedValue({ movedCount: 1, movedIssueIds: [ISSUE_ID], nextCycleId: 'next' });
       prisma.cycle.findMany.mockResolvedValue([DUE]);
-      prisma.cycle.findUnique.mockResolvedValue(TEST_CYCLE);
+      const next = { ...TEST_CYCLE, carryoverCount: 1, id: 'next' };
+      prisma.cycle.findUnique.mockImplementation(({ where }) =>
+        Promise.resolve(where.id === 'next' ? next : TEST_CYCLE),
+      );
       prisma.issue.findMany.mockResolvedValue([{ id: ISSUE_ID, title: 'moved' }]);
 
       const results = await service.processDueRollovers();
@@ -443,7 +446,47 @@ describe('CycleService', () => {
         id: ISSUE_ID,
         title: 'moved',
       });
-      expect(sync.createSyncAction).toHaveBeenCalledTimes(2);
+      // The receiving cycle's carryoverCount changed too.
+      expect(sync.createSyncAction).toHaveBeenCalledWith(TEST_ORG.id, 'U', 'Cycle', 'next', next);
+      expect(sync.createSyncAction).toHaveBeenCalledTimes(3);
+    });
+
+    it('tops up each due team once, before rolling over, and broadcasts the new cycles', async () => {
+      const sync = { createSyncAction: vi.fn().mockResolvedValue({ id: BigInt(1) }) };
+      service = new CycleService(prisma as never, undefined, { sync });
+      const topUp = vi
+        .spyOn(service, 'autoCreateUpcomingCycles')
+        .mockResolvedValue([{ ...TEST_CYCLE, id: 'fresh' }] as never);
+      const rollover = vi
+        .spyOn(service, 'rollover')
+        .mockResolvedValue({ movedCount: 0, movedIssueIds: [], nextCycleId: 'fresh' });
+      prisma.cycle.findMany.mockResolvedValue([DUE, { ...DUE, id: 'c-2' }]);
+      prisma.cycle.findUnique.mockResolvedValue(TEST_CYCLE);
+
+      await service.processDueRollovers();
+
+      expect(topUp).toHaveBeenCalledTimes(1);
+      expect(topUp).toHaveBeenCalledWith(TEST_ORG.id, TEST_TEAM.id);
+      expect(topUp.mock.invocationCallOrder[0]).toBeLessThan(rollover.mock.invocationCallOrder[0]);
+      expect(sync.createSyncAction).toHaveBeenCalledWith(
+        TEST_ORG.id,
+        'I',
+        'Cycle',
+        'fresh',
+        expect.objectContaining({ id: 'fresh' }),
+      );
+    });
+
+    it('still rolls over when the top-up fails', async () => {
+      vi.spyOn(service, 'autoCreateUpcomingCycles').mockRejectedValue(new Error('boom'));
+      const rollover = vi
+        .spyOn(service, 'rollover')
+        .mockResolvedValue({ movedCount: 0, movedIssueIds: [], nextCycleId: null });
+      prisma.cycle.findMany.mockResolvedValue([DUE]);
+
+      await service.processDueRollovers();
+
+      expect(rollover).toHaveBeenCalledTimes(1);
     });
 
     it('skips a cycle whose rollover fails and still processes the rest', async () => {
@@ -513,17 +556,19 @@ describe('CycleService', () => {
       // never gets a `completedAt` stamp.
       await service.getProgressBatch(['c1']);
 
+      // Auto-archived issues still count: tidying up must not rewrite history.
+      const COUNTED = [{ archivedAt: null }, { autoArchivedAt: { not: null } }];
       expect(issueGroupBy).toHaveBeenNthCalledWith(1, {
         _count: true,
         by: ['cycleId'],
-        where: { archivedAt: null, cycleId: { in: ['c1'] }, trashed: false },
+        where: { cycleId: { in: ['c1'] }, OR: COUNTED, trashed: false },
       });
       expect(issueGroupBy).toHaveBeenNthCalledWith(2, {
         _count: true,
         by: ['cycleId'],
         where: {
-          archivedAt: null,
           cycleId: { in: ['c1'] },
+          OR: COUNTED,
           state: { type: { in: ['completed', 'canceled'] } },
           trashed: false,
         },
@@ -547,7 +592,8 @@ describe('CycleService', () => {
       const cycle1 = { ...TEST_CYCLE, id: 'c1', number: 1 };
       const cycle2 = { ...TEST_CYCLE, id: 'c2', number: 2 };
       const cycle3 = { ...TEST_CYCLE, id: 'c3', number: 3 };
-      prisma.cycle.findMany.mockResolvedValue([cycle1, cycle2, cycle3]);
+      // The query is newest-first so `take` keeps the latest ones.
+      prisma.cycle.findMany.mockResolvedValue([cycle3, cycle2, cycle1]);
       // One aggregate over all cycles in the window, not a findMany per
       // cycle. c3 has no completed issues so it gets no group at all.
       prisma.issue.groupBy.mockResolvedValue([
@@ -561,11 +607,14 @@ describe('CycleService', () => {
       expect(prisma.issue.groupBy).toHaveBeenCalledWith(
         expect.objectContaining({
           by: ['cycleId'],
-          where: expect.objectContaining({ cycleId: { in: ['c1', 'c2', 'c3'] } }),
+          where: expect.objectContaining({
+            cycleId: { in: expect.arrayContaining(['c1', 'c2', 'c3']) },
+          }),
         }),
       );
       expect(prisma.issue.findMany).not.toHaveBeenCalled();
-      expect(result.averageIssues).toBeCloseTo(10 / 3);
+      expect(result.averageIssues).toBe(3.3);
+      // Oldest first: the chart plots left to right.
       expect(result.cycles).toEqual([
         { completedIssues: 4, completedPoints: 4, cycleId: 'c1', cycleNumber: 1 },
         { completedIssues: 6, completedPoints: 8, cycleId: 'c2', cycleNumber: 2 },
@@ -629,6 +678,23 @@ describe('CycleService', () => {
       expect(day1?.remaining).toBe(1);
       expect(day1?.scope).toBe(2);
     });
+  });
+
+  it('getBurndown: a canceled issue leaves remaining without counting as completed', async () => {
+    prisma.cycle.findUnique.mockResolvedValue({
+      ...TEST_CYCLE,
+      endsAt: new Date('2026-03-03T00:00:00Z'),
+      startsAt: new Date('2026-03-01T00:00:00Z'),
+    });
+    prisma.issue.findMany.mockResolvedValue([
+      { addedToCycleAt: null, canceledAt: null, completedAt: new Date('2026-03-01T12:00:00Z') },
+      { addedToCycleAt: null, canceledAt: new Date('2026-03-02T12:00:00Z'), completedAt: null },
+    ]);
+
+    const points = await service.getBurndown(TEST_CYCLE.id);
+
+    expect(points[0]).toMatchObject({ completed: 1, remaining: 1, scope: 2 });
+    expect(points[1]).toMatchObject({ completed: 1, remaining: 0, scope: 2 });
   });
 
   describe('getBurndown scope creep', () => {
@@ -757,7 +823,8 @@ describe('CycleService', () => {
     });
 
     it('starts after the latest cycle even when it is archived (so restore cannot be blocked)', async () => {
-      prisma.team.findUnique.mockResolvedValue(CYCLES_TEAM);
+      // 2031-01-15 is a Wednesday.
+      prisma.team.findUnique.mockResolvedValue({ ...CYCLES_TEAM, cycleStartDay: 3 });
       prisma.cycle.findFirst
         .mockResolvedValueOnce({
           ...TEST_CYCLE,
@@ -776,6 +843,60 @@ describe('CycleService', () => {
       expect(prisma.cycle.findFirst).toHaveBeenCalledWith({
         orderBy: { endsAt: 'desc' },
         where: { teamId: TEST_TEAM.id },
+      });
+    });
+
+    describe('following on from the latest cycle', () => {
+      // A Monday.
+      const NOW = new Date('2026-09-07T10:00:00Z');
+
+      async function generate(team: Partial<typeof CYCLES_TEAM>, latestEndsAt: string) {
+        vi.useFakeTimers({ now: NOW });
+        try {
+          prisma.team.findUnique.mockResolvedValue({ ...CYCLES_TEAM, ...team });
+          prisma.cycle.findFirst
+            .mockResolvedValueOnce({ ...TEST_CYCLE, endsAt: new Date(latestEndsAt) })
+            .mockResolvedValue(null);
+          prisma.cycle.findMany.mockResolvedValue([]);
+          prisma.cycle.create.mockImplementation(({ data }) =>
+            Promise.resolve({ ...TEST_CYCLE, ...data }),
+          );
+          const created = await service.autoCreateUpcomingCycles(TEST_ORG.id, TEST_TEAM.id, 2);
+          return created.map(c => [
+            c.startsAt.toISOString().slice(0, 10),
+            c.endsAt.toISOString().slice(0, 10),
+          ]);
+        } finally {
+          vi.useRealTimers();
+        }
+      }
+
+      it('leaves the cooldown gap in weeks', async () => {
+        expect(await generate({ cycleCooldownTime: 1 }, '2026-09-14T00:00:00Z')).toEqual([
+          ['2026-09-21', '2026-10-05'],
+          ['2026-10-12', '2026-10-26'],
+        ]);
+      });
+
+      it('starts over from today when the latest cycle is long past', async () => {
+        expect(await generate({}, '2025-09-01T00:00:00Z')).toEqual([
+          ['2026-09-07', '2026-09-21'],
+          ['2026-09-21', '2026-10-05'],
+        ]);
+      });
+
+      it('stays contiguous when the latest cycle has only just ended', async () => {
+        expect((await generate({}, '2026-08-31T00:00:00Z'))[0]).toEqual([
+          '2026-08-31',
+          '2026-09-14',
+        ]);
+      });
+
+      it('moves new cycles onto a changed start day', async () => {
+        expect((await generate({ cycleStartDay: 0 }, '2026-09-14T00:00:00Z'))[0]).toEqual([
+          '2026-09-20',
+          '2026-10-04',
+        ]);
       });
     });
 

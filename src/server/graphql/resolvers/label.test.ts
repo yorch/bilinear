@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { testAuthGuard } from '../../../test/auth-guard-helper';
 import { createMockContext, type MockGraphQLContext } from '../../../test/context-mock';
-import { TEST_LABEL, TEST_TEAM } from '../../../test/fixtures';
+import { TEST_LABEL, TEST_ORG, TEST_TEAM, TEST_TEAM_MEMBERSHIP } from '../../../test/fixtures';
 import {
   LabelGroupCapacityError,
   LabelGroupDepthError,
@@ -187,6 +187,60 @@ describe('labelResolvers', () => {
         ctx,
         'BAD_USER_INPUT',
       );
+    });
+  });
+
+  it('refuses team label writes to a team guest', async () => {
+    ctx.prisma.issueLabel.findUnique.mockResolvedValue({ ...TEST_LABEL, teamId: TEST_TEAM.id });
+    ctx.prisma.teamMembership.findUnique.mockResolvedValue(TEST_TEAM_MEMBERSHIP);
+    ctx.prisma.teamMemberRole.findUnique.mockResolvedValue({ role: 'guest' });
+    const { issueLabelArchive, issueLabelCreate, issueLabelUpdate } = labelResolvers.Mutation;
+
+    await testAuthGuard(issueLabelArchive, { id: TEST_LABEL.id }, ctx, 'FORBIDDEN');
+    await testAuthGuard(issueLabelUpdate, { id: TEST_LABEL.id, input: {} }, ctx, 'FORBIDDEN');
+    await testAuthGuard(
+      issueLabelCreate,
+      { input: { color: '#000', name: 'X', teamId: TEST_TEAM.id } },
+      ctx,
+      'FORBIDDEN',
+    );
+  });
+
+  describe("a private team's labels", () => {
+    beforeEach(() => {
+      ctx.orgRole = 'member';
+      ctx.prisma.team.findMany.mockResolvedValue([
+        { id: 'private-team', memberships: [], organizationId: TEST_ORG.id },
+      ]);
+      ctx.prisma.teamMemberRole.findMany.mockResolvedValue([]);
+      ctx.prisma.issueLabel.findMany.mockResolvedValue([]);
+    });
+
+    const requestedScope = async () => {
+      await labelResolvers.Query.labels(null, { teamId: 'private-team' }, ctx as never);
+      const { where } = ctx.prisma.issueLabel.findMany.mock.calls[0][0];
+      return where.OR ?? where.teamId;
+    };
+
+    it('are left out for someone outside the team', async () => {
+      expect(await requestedScope()).toBeNull();
+    });
+
+    it('are returned to an org admin', async () => {
+      ctx.orgRole = 'admin';
+      expect(await requestedScope()).toEqual([{ teamId: null }, { teamId: 'private-team' }]);
+    });
+
+    it('do not surface through a workspace group', async () => {
+      const open = { ...TEST_LABEL, id: 'open', parentId: 'group', teamId: null };
+      const secret = { ...TEST_LABEL, id: 'secret', parentId: 'group', teamId: 'private-team' };
+      ctx.prisma.issueLabel.findMany.mockResolvedValue([open, secret]);
+      const children = await labelResolvers.IssueLabel.children(
+        { ...TEST_LABEL, id: 'group' } as never,
+        {},
+        ctx as never,
+      );
+      expect(children).toEqual([open]);
     });
   });
 

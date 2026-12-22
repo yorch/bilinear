@@ -1,6 +1,11 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ColorSwatchPicker, ENTITY_SWATCH_VARS } from './color-swatch-picker';
+import { ColorSwatchPicker } from './color-swatch-picker';
+
+vi.mock('@/hooks/use-translations', () => ({
+  useTranslations: () => (key: string, params?: Record<string, string | number>) =>
+    key === 'common.colorSwatch' ? `Color ${params?.number}` : key,
+}));
 
 const realGetComputedStyle = window.getComputedStyle;
 
@@ -31,7 +36,7 @@ describe('ColorSwatchPicker', () => {
     const onChange = vi.fn();
     render(<ColorSwatchPicker aria-label="Team color" onChange={onChange} value="" />);
 
-    fireEvent.click(screen.getByRole('button', { name: ENTITY_SWATCH_VARS[0] as string }));
+    fireEvent.click(screen.getByRole('button', { name: 'Color 1' }));
 
     expect(onChange).toHaveBeenCalledWith('rgb(99, 102, 241)');
   });
@@ -43,7 +48,7 @@ describe('ColorSwatchPicker', () => {
     const onChange = vi.fn();
     render(<ColorSwatchPicker aria-label="Team color" onChange={onChange} value="" />);
 
-    const swatch = screen.getByRole('button', { name: ENTITY_SWATCH_VARS[0] as string });
+    const swatch = screen.getByRole('button', { name: 'Color 1' });
     expect(swatch).toBeDisabled();
 
     fireEvent.click(swatch);

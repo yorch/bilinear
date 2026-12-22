@@ -61,4 +61,25 @@ describe('analytics resolvers', () => {
       '"teamId":{"notIn":["priv-hr"]}',
     );
   });
+
+  it('refuses a team guest on every team-wide metric', async () => {
+    const ctx = setup();
+    ctx.prisma.teamMembership.findUnique.mockResolvedValue({ team: { organizationId: ctx.orgId } });
+    ctx.prisma.teamMemberRole.findUnique.mockResolvedValue({ role: 'guest' });
+    ctx.prisma.cycle.findFirst.mockResolvedValue({ id: 'c1', teamId: 't1' });
+    const input = { teamId: 't1' };
+    for (const query of [
+      q.analyticsCycleTimeHistogram,
+      q.analyticsCycleVelocityTrend,
+      q.analyticsLeadTimeHistogram,
+      q.analyticsTeamHealth,
+      q.analyticsThroughputByWeek,
+      q.analyticsTimeInState,
+    ]) {
+      expect(await code(query({}, { input }, ctx as never))).toBe('FORBIDDEN');
+    }
+    expect(await code(q.analyticsCycleScopeMetrics({}, { cycleId: 'c1' }, ctx as never))).toBe(
+      'FORBIDDEN',
+    );
+  });
 });

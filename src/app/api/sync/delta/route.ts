@@ -6,7 +6,12 @@ import { redis } from '@/server/lib/redis';
 import { bindRequestContext, withRequestContext } from '@/server/lib/request-context';
 import { getSyncVisibility } from '@/server/lib/sync-visibility';
 import { requireAuthContext } from '@/server/middleware/auth';
-import { parseCursor, SyncService, serializeSyncAction } from '@/server/services/sync.service';
+import {
+  DELTA_PAGE_SIZE,
+  parseCursor,
+  SyncService,
+  serializeSyncAction,
+} from '@/server/services/sync.service';
 
 /**
  * GET /api/sync/delta?lastSyncId=<cursor>&toSyncId=<cursor>
@@ -49,7 +54,7 @@ async function handleGet(req: NextRequest) {
       orgId,
       fromCursor,
       toCursor,
-      undefined,
+      DELTA_PAGE_SIZE,
       visibility,
     );
     return NextResponse.json(

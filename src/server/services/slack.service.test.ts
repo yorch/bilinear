@@ -44,8 +44,16 @@ describe('SlackService.handleSlashCommand', () => {
   let prisma: MockPrismaClient;
   let issueService: { create: ReturnType<typeof vi.fn> };
   let svc: SlackService;
+  const deps = {
+    automation: { evaluateForIssue: vi.fn() },
+    sync: { publish: vi.fn(), recordSyncAction: vi.fn() },
+    webhook: { dispatchEvent: vi.fn() },
+  };
 
   beforeEach(() => {
+    vi.resetAllMocks();
+    deps.automation.evaluateForIssue.mockResolvedValue(undefined);
+    deps.webhook.dispatchEvent.mockResolvedValue(undefined);
     prisma = createMockPrisma();
     issueService = { create: vi.fn() };
     svc = new SlackService(prisma as never, issueService as never);
@@ -67,20 +75,79 @@ describe('SlackService.handleSlashCommand', () => {
     });
     issueService.create.mockResolvedValue({ identifier: 'ENG-9', title: 'Fix it' });
 
-    const res = await svc.handleSlashCommand(payload('Fix it'));
+    const res = await svc.handleSlashCommand(payload('Fix it'), deps);
 
     expect(issueService.create).toHaveBeenCalledWith(
       TEST_ORG.id,
       TEST_USER.id,
       expect.objectContaining({ teamId: TEST_TEAM.id, title: 'Fix it' }),
+      expect.any(Function),
     );
     expect(res.response_type).toBe('in_channel');
     expect(res.text).toContain('ENG-9');
   });
 
+  it('announces the issue: SyncAction inside the create, then publish, webhook and automation', async () => {
+    prisma.slackIntegration.findUnique.mockResolvedValue({
+      createdById: TEST_USER.id,
+      defaultTeamId: TEST_TEAM.id,
+      organizationId: TEST_ORG.id,
+    });
+    const created = { id: 'issue-1', identifier: 'ENG-9', teamId: TEST_TEAM.id, title: 'Fix it' };
+    const tx = {};
+    let publishedBeforeCommit = true;
+    issueService.create.mockImplementation(async (_org, _user, _input, txHook) => {
+      await txHook(tx, created);
+      publishedBeforeCommit = deps.sync.publish.mock.calls.length > 0;
+      return created;
+    });
+    const recorded = { id: BigInt(1) };
+    deps.sync.recordSyncAction.mockResolvedValue(recorded);
+
+    await svc.handleSlashCommand(payload('Fix it'), deps);
+
+    expect(deps.sync.recordSyncAction.mock.calls).toEqual([
+      [tx, TEST_ORG.id, 'I', 'Issue', 'issue-1', created],
+    ]);
+    expect(publishedBeforeCommit).toBe(false);
+    expect(deps.sync.publish).toHaveBeenCalledWith(recorded);
+    expect(deps.webhook.dispatchEvent).toHaveBeenCalledWith(
+      TEST_ORG.id,
+      'issue.created',
+      created,
+      TEST_TEAM.id,
+    );
+    expect(deps.automation.evaluateForIssue).toHaveBeenCalledWith(
+      TEST_ORG.id,
+      { issue: created, type: 'issue_created' },
+      TEST_USER.id,
+    );
+  });
+
+  it('does not file into an archived default team', async () => {
+    prisma.slackIntegration.findUnique.mockResolvedValue({
+      createdById: TEST_USER.id,
+      defaultTeam: { archivedAt: new Date() },
+      defaultTeamId: TEST_TEAM.id,
+      organizationId: TEST_ORG.id,
+    });
+    const res = await svc.handleSlashCommand(payload('hi'), deps);
+    expect(res.text).toMatch(/default team/i);
+    expect(issueService.create).not.toHaveBeenCalled();
+  });
+
+  it('only routes to an org that is neither suspended nor archived', async () => {
+    prisma.slackIntegration.findUnique.mockResolvedValue(null);
+    await svc.handleSlashCommand(payload('hi'), deps);
+    expect(prisma.slackIntegration.findUnique.mock.calls[0][0].where).toEqual({
+      organization: { archivedAt: null, suspendedAt: null },
+      slackTeamId: 'T-slack',
+    });
+  });
+
   it('returns an error when the workspace is not connected', async () => {
     prisma.slackIntegration.findUnique.mockResolvedValue(null);
-    const res = await svc.handleSlashCommand(payload('hi'));
+    const res = await svc.handleSlashCommand(payload('hi'), deps);
     expect(res.response_type).toBe('ephemeral');
     expect(issueService.create).not.toHaveBeenCalled();
   });
@@ -92,7 +159,7 @@ describe('SlackService.handleSlashCommand', () => {
       organizationId: TEST_ORG.id,
       slackTeamId: 'T-slack',
     });
-    const res = await svc.handleSlashCommand(payload('hi'));
+    const res = await svc.handleSlashCommand(payload('hi'), deps);
     expect(res.text).toMatch(/default team/i);
     expect(issueService.create).not.toHaveBeenCalled();
   });
@@ -104,7 +171,7 @@ describe('SlackService.handleSlashCommand', () => {
       organizationId: TEST_ORG.id,
       slackTeamId: 'T-slack',
     });
-    const res = await svc.handleSlashCommand(payload('   '));
+    const res = await svc.handleSlashCommand(payload('   '), deps);
     expect(res.text).toMatch(/Usage/);
     expect(issueService.create).not.toHaveBeenCalled();
   });

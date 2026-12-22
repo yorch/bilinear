@@ -1,6 +1,7 @@
 import { GraphQLError } from 'graphql';
 import { getSyncVisibility } from '../../lib/sync-visibility';
-import { requireAuth, requireOrgRole, requireTeamMember } from '../../middleware/auth';
+import { UUID_RE } from '../../lib/uuid';
+import { requireAuth, requireOrgRole, requireTeamMemberNotGuest } from '../../middleware/auth';
 import {
   type AnalyticsRange,
   InsightsInputError,
@@ -28,15 +29,15 @@ async function buildFilter(
       extensions: { code: 'BAD_USER_INPUT' },
     });
   }
-  await requireTeamMember(ctx.prisma, teamId, ctx.userId, ctx.orgId);
+  // Not guests: these aggregate every issue of the team, while a guest may
+  // only see their own.
+  await requireTeamMemberNotGuest(ctx.prisma, teamId, ctx.userId, ctx.orgId);
   return {
     orgId: ctx.orgId,
     range: { from: input?.from ?? null, to: input?.to ?? null },
     teamId,
   };
 }
-
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** A malformed id is the caller's mistake (400), not a database error (500). */
 function requireUuid(value: string, what: string): void {
@@ -66,7 +67,7 @@ export const analyticsResolvers = {
       if (!cycle) {
         throw new GraphQLError('Cycle not found', { extensions: { code: 'NOT_FOUND' } });
       }
-      await requireTeamMember(ctx.prisma, cycle.teamId, ctx.userId, ctx.orgId);
+      await requireTeamMemberNotGuest(ctx.prisma, cycle.teamId, ctx.userId, ctx.orgId);
       return ctx.services.analytics.cycleScopeAndCarryover(cycleId);
     },
     analyticsCycleTimeHistogram: async (

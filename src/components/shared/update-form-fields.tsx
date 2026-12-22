@@ -1,5 +1,6 @@
 'use client';
 
+import { Textarea } from '@/components/ui/textarea';
 import { useTranslations } from '@/hooks/use-translations';
 import {
   PROJECT_HEALTH_LABEL_KEYS,
@@ -34,6 +35,7 @@ export function UpdateFormFields({
         </span>
         {showNone && (
           <button
+            aria-pressed={health === ''}
             className={cn(
               'rounded px-2 py-0.5 text-xs font-medium transition-colors',
               health === ''
@@ -48,6 +50,7 @@ export function UpdateFormFields({
         )}
         {PROJECT_HEALTH_OPTIONS.map(h => (
           <button
+            aria-pressed={health === h.value}
             className={cn(
               'rounded px-2 py-0.5 text-xs font-medium transition-colors',
               health === h.value
@@ -62,10 +65,11 @@ export function UpdateFormFields({
           </button>
         ))}
       </div>
-      <textarea
-        className="w-full resize-none rounded border border-border bg-transparent px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground outline-none focus:border-brand focus:ring-1 focus:ring-brand"
+      <Textarea
+        aria-label={t('properties.updateForm.bodyLabel')}
+        className="resize-none"
         onChange={e => onBodyChange(e.target.value)}
-        placeholder={placeholder}
+        placeholder={placeholder ?? t('properties.updateForm.bodyPlaceholder')}
         rows={4}
         value={body}
       />

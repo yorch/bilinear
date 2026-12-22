@@ -5,6 +5,7 @@ import { env } from '../lib/env';
 import {
   ACCESS_TOKEN_EXPIRY_SECONDS,
   REFRESH_TOKEN_DAYS,
+  type RefreshTokenPayload,
   signAccessToken,
   signOAuthState,
   signRefreshToken,
@@ -251,7 +252,7 @@ export class AuthService {
   }
 
   async refreshTokens(rawRefreshToken: string): Promise<AuthPayload> {
-    let payload: { userId: string; tokenId: string };
+    let payload: RefreshTokenPayload;
     try {
       payload = await verifyRefreshToken(rawRefreshToken);
     } catch {
@@ -308,13 +309,6 @@ export class AuthService {
       throw new InvalidTokenError();
     }
 
-    // Revoke old refresh token (with grace period to handle concurrent requests)
-    const graceEnd = new Date(now.getTime() + REFRESH_GRACE_PERIOD_MINUTES * 60 * 1000);
-    await this.prisma.authToken.update({
-      data: { lastUsedAt: now, revokedAt: graceEnd },
-      where: { id: token.id },
-    });
-
     // Carry the session's org across the rotation. Passing `undefined` here
     // fell back to the user's oldest usable membership, so for a multi-org
     // account every refresh (at least daily, whenever the 24h access token
@@ -326,20 +320,47 @@ export class AuthService {
     // or the org suspended since the session started. When it no longer
     // holds, fall through to the default-org selection instead of minting a
     // token for a workspace the user can't enter.
-    const storedOrgId = token.organizationId;
+    //
+    // Two cases are refused instead, before the token is spent: an SSO session
+    // has no other org to fall back to, and a workspace that has since started
+    // enforcing SSO should say so rather than drop the user somewhere else.
+    const { ssoOrgId } = payload;
+    const storedOrgId = ssoOrgId ?? token.organizationId;
     const orgStillValid =
       storedOrgId !== null &&
-      (await this.userService.findUsableMembership(payload.userId, storedOrgId)) !== null;
+      (await this.userService.findUsableMembership(payload.userId, storedOrgId, { ssoOrgId })) !==
+        null;
+    if (!orgStillValid && ssoOrgId) {
+      throw new InvalidTokenError();
+    }
+    if (!orgStillValid && storedOrgId) {
+      const gate = await this.userService.findSsoGate(payload.userId, storedOrgId);
+      if (gate) {
+        throw new SsoRequiredError(gate.urlKey);
+      }
+    }
+
+    // Revoke old refresh token (with grace period to handle concurrent requests)
+    const graceEnd = new Date(now.getTime() + REFRESH_GRACE_PERIOD_MINUTES * 60 * 1000);
+    await this.prisma.authToken.update({
+      data: { lastUsedAt: now, revokedAt: graceEnd },
+      where: { id: token.id },
+    });
 
     // Rotate within the same family so a future replay can be traced back.
     return this.issueTokenPair(
       payload.userId,
       orgStillValid ? storedOrgId : undefined,
       token.familyId,
+      ssoOrgId,
     );
   }
 
-  async logout(userId: string, rawRefreshToken?: string): Promise<void> {
+  /**
+   * Revoke refresh tokens: one, or (full sign-out) all of the user's. An SSO
+   * session passes its org so it only ends sessions inside that workspace.
+   */
+  async logout(userId: string, rawRefreshToken?: string, ssoOrgId?: string | null): Promise<void> {
     if (rawRefreshToken) {
       const tokenHash = hashToken(rawRefreshToken);
       await this.prisma.authToken.updateMany({
@@ -347,10 +368,14 @@ export class AuthService {
         where: { revokedAt: null, tokenHash, type: 'refresh', userId },
       });
     } else {
-      // Revoke all refresh tokens for the user (full sign-out)
       await this.prisma.authToken.updateMany({
         data: { revokedAt: new Date() },
-        where: { revokedAt: null, type: 'refresh', userId },
+        where: {
+          ...(ssoOrgId ? { organizationId: ssoOrgId } : {}),
+          revokedAt: null,
+          type: 'refresh',
+          userId,
+        },
       });
     }
   }
@@ -363,9 +388,21 @@ export class AuthService {
    * explicitly org-less session. Leaving your last workspace needs that —
    * omitting the argument would make `issueTokenPair` re-derive a default
    * org, which is right at login and wrong here.
+   *
+   * `ssoOrgId` is required so no caller can launder an SSO session into an
+   * ordinary one by forgetting it: pass `ctx.ssoOrgId`.
    */
-  async reissueTokens(userId: string, orgId: string | null): Promise<AuthPayload> {
-    return this.issueTokenPair(userId, orgId ?? '');
+  async reissueTokens(
+    userId: string,
+    orgId: string | null,
+    ssoOrgId: string | null,
+  ): Promise<AuthPayload> {
+    return this.issueTokenPair(userId, orgId ?? '', null, ssoOrgId);
+  }
+
+  /** Session for a user vouched for by `orgId`'s identity provider, bound to that org. */
+  async issueSsoSession(userId: string, orgId: string): Promise<AuthPayload> {
+    return this.issueTokenPair(userId, orgId, null, orgId);
   }
 
   /**
@@ -445,6 +482,7 @@ export class AuthService {
     userId: string,
     knownOrgId?: string,
     existingFamilyId?: string | null,
+    ssoOrgId?: string | null,
   ): Promise<AuthPayload> {
     // `undefined` means "work out where this user belongs" (login). An empty
     // string means "deliberately org-less" (they just left their last
@@ -466,8 +504,8 @@ export class AuthService {
     const expiresAt = new Date(Date.now() + REFRESH_TOKEN_DAYS * 24 * 60 * 60 * 1000);
 
     const [accessToken, refreshToken] = await Promise.all([
-      signAccessToken({ orgId, userId }),
-      signRefreshToken({ tokenId, userId }),
+      signAccessToken({ orgId, userId, ...(ssoOrgId ? { ssoOrgId } : {}) }),
+      signRefreshToken({ tokenId, userId, ...(ssoOrgId ? { ssoOrgId } : {}) }),
     ]);
 
     // Insert with real hash in a single write — no intermediate 'pending' state.
@@ -513,6 +551,13 @@ export class InvalidTokenError extends Error {
   constructor() {
     super('Invalid or expired token');
     this.name = 'InvalidTokenError';
+  }
+}
+
+export class SsoRequiredError extends Error {
+  constructor(readonly urlKey: string) {
+    super('This workspace requires single sign-on');
+    this.name = 'SsoRequiredError';
   }
 }
 

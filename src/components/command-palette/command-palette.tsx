@@ -19,6 +19,7 @@ import { ColorDot } from '@/components/ui/color-dot';
 import { useFormatters } from '@/hooks/use-formatters';
 import { useIssueReminders } from '@/hooks/use-issue-reminders';
 import { useIssueUpdate } from '@/hooks/use-issue-update';
+import { useOrgRole } from '@/hooks/use-org-role';
 import type { RecentItem } from '@/hooks/use-recent-items';
 import { type Theme, useTheme } from '@/hooks/use-theme';
 import { useTranslations } from '@/hooks/use-translations';
@@ -190,6 +191,7 @@ const ResultsList = observer(function ResultsList({
   const t = useTranslations();
   const { setTheme } = useTheme();
   const { setAccent } = useAccent();
+  const { canManageOrg, canWriteContent } = useOrgRole();
 
   const trimmed = (query || '').trim().toUpperCase();
   const exactIdentifier = IDENTIFIER_RE.test(trimmed)
@@ -213,7 +215,6 @@ const ResultsList = observer(function ResultsList({
     teamKey: teamStore.findById(issue.teamId)?.key ?? '',
   }));
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: teamStore.all.length is the reactive trigger for the per-team entries
   const baseActions = useMemo<ActionItem[]>(() => {
     const goTo = (
       id: string,
@@ -264,27 +265,37 @@ const ResultsList = observer(function ResultsList({
         },
         shortcut: 'C',
       },
-      {
-        id: 'create-project',
-        keywords: ['create project', 'new project', 'add project'],
-        kind: 'action',
-        label: t('commandPalette.actions.createProject'),
-        onSelect: () => {
-          uiStore.closeCommandPalette();
-          router.push(`/${workspaceKey}/projects`);
-          uiStore.openCreateProjectModal();
-        },
-      },
-      {
-        id: 'create-team',
-        keywords: ['create team', 'new team', 'add team'],
-        kind: 'action',
-        label: t('commandPalette.actions.createTeam'),
-        onSelect: () => {
-          uiStore.closeCommandPalette();
-          uiStore.openCreateTeamModal();
-        },
-      },
+      // Guests are read-only on projects.
+      ...(canWriteContent
+        ? [
+            {
+              id: 'create-project',
+              keywords: ['create project', 'new project', 'add project'],
+              kind: 'action' as const,
+              label: t('commandPalette.actions.createProject'),
+              onSelect: () => {
+                uiStore.closeCommandPalette();
+                router.push(`/${workspaceKey}/projects`);
+                uiStore.openCreateProjectModal();
+              },
+            },
+          ]
+        : []),
+      // `teamCreate` is owner/admin-only.
+      ...(canManageOrg
+        ? [
+            {
+              id: 'create-team',
+              keywords: ['create team', 'new team', 'add team'],
+              kind: 'action' as const,
+              label: t('commandPalette.actions.createTeam'),
+              onSelect: () => {
+                uiStore.closeCommandPalette();
+                uiStore.openCreateTeamModal();
+              },
+            },
+          ]
+        : []),
       goTo('go-my-issues', ['my issues'], 'commandPalette.actions.goToMyIssues', '/my-issues'),
       ...[...teamStore.all]
         .sort((a, b) => a.name.localeCompare(b.name))
@@ -400,7 +411,17 @@ const ResultsList = observer(function ResultsList({
       switchTheme('theme-system', 'system', 'theme.system'),
       ...ACCENT_DEFINITIONS.map(switchAccent),
     ];
-  }, [router, uiStore, workspaceKey, t, setTheme, setAccent, teamStore.all.length]);
+  }, [
+    router,
+    uiStore,
+    workspaceKey,
+    t,
+    setTheme,
+    setAccent,
+    teamStore.all,
+    canManageOrg,
+    canWriteContent,
+  ]);
   const actionItems: ActionItem[] = query
     ? baseActions.filter(a => {
         const q = query.toLowerCase();
@@ -833,6 +854,7 @@ function CommandPaletteContent({ recentItems }: { recentItems: RecentItem[] }) {
   const listId = useId();
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  const backRef = useRef<HTMLButtonElement>(null);
 
   // Refs holding latest item arrays for the keyboard handler — updated by
   // child observers during their renders, not from this component
@@ -849,7 +871,14 @@ function CommandPaletteContent({ recentItems }: { recentItems: RecentItem[] }) {
     setQuery('');
     setActiveIndex(0);
     setSubMenu({ type: 'none' });
+    const opener = document.activeElement as HTMLElement | null;
     setTimeout(() => inputRef.current?.focus(), 0);
+    return () => {
+      // Hand focus back unless the chosen command already moved it elsewhere.
+      if (!document.activeElement || document.activeElement === document.body) {
+        opener?.focus();
+      }
+    };
   }, []);
 
   const clampIndex = useCallback(
@@ -961,8 +990,8 @@ function CommandPaletteContent({ recentItems }: { recentItems: RecentItem[] }) {
         e.preventDefault();
         setIdx(i => clamp(items, i - 1));
       } else if (e.key === 'Enter') {
-        if (e.isComposing) {
-          // An IME commit, not a command.
+        // An IME commit is not a command; a focused Back button handles its own.
+        if (e.isComposing || (e.target as Element | null) === backRef.current) {
           return;
         }
         e.preventDefault();
@@ -1051,6 +1080,7 @@ function CommandPaletteContent({ recentItems }: { recentItems: RecentItem[] }) {
                 setActiveIndex(0);
                 inputRef.current?.focus();
               }}
+              ref={backRef}
               type="button"
             >
               ← {t('commandPalette.footer.back')}

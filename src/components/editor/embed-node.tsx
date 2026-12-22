@@ -26,7 +26,7 @@ function getEmbedUrl(url: string): string | null {
   return null;
 }
 
-function EmbedView({ node, updateAttributes, selected }: NodeViewProps) {
+function EmbedView({ editor, node, updateAttributes, selected }: NodeViewProps) {
   const t = useTranslations();
   const fieldId = useId();
   const url = (node.attrs.url as string) ?? '';
@@ -36,6 +36,9 @@ function EmbedView({ node, updateAttributes, selected }: NodeViewProps) {
   const handleSubmit = (value: string) => {
     updateAttributes({ url: value });
     setEditing(false);
+    // The focused form is about to unmount; without this focus falls to the
+    // page and the surrounding editor never sees itself being left.
+    editor.commands.focus();
   };
 
   if (editing || !embedUrl) {
@@ -50,6 +53,9 @@ function EmbedView({ node, updateAttributes, selected }: NodeViewProps) {
             className="flex gap-2"
             onSubmit={e => {
               e.preventDefault();
+              // The editor may itself sit inside a form (the New issue dialog),
+              // which would receive this submit too.
+              e.stopPropagation();
               handleSubmit(new FormData(e.currentTarget).get('url') as string);
             }}
           >
@@ -61,7 +67,7 @@ function EmbedView({ node, updateAttributes, selected }: NodeViewProps) {
               placeholder="https://youtube.com/watch?v=..."
               type="url"
             />
-            <Button size="xs" type="submit">
+            <Button onMouseDown={e => e.preventDefault()} size="xs" type="submit">
               {t('editor.embed.submit')}
             </Button>
           </form>

@@ -41,6 +41,7 @@ vi.mock('@/server/lib/prisma', () => ({
         id: '00000000-0000-0000-0000-00000000d0c1',
         teamId: '00000000-0000-0000-0000-0000000000aa',
       }),
+      findUnique: async () => ({ content: null }),
       update: async ({ data }: { data: { contentState: Uint8Array } }) => {
         state.stored.push(data.contentState);
         state.writes.push('document');
@@ -53,6 +54,7 @@ vi.mock('@/server/lib/prisma', () => ({
         id: '00000000-0000-0000-0000-00000000a0a1',
         teamId: '00000000-0000-0000-0000-0000000000aa',
       }),
+      findUnique: async () => ({ description: null }),
       update: async () => {
         state.writes.push('issue');
       },
@@ -84,6 +86,7 @@ const WebSocket = require('ws');
 const Y = require('yjs');
 const { HocuspocusProvider, HocuspocusProviderWebsocket } = require('@hocuspocus/provider');
 
+import { unpackState } from './collab-state';
 import { server } from './server';
 
 const PORT = 18235;
@@ -129,7 +132,7 @@ async function editAndFlush(c: ReturnType<typeof connect>, text: string) {
 function storedText(): string {
   const d = new Y.Doc() as import('yjs').Doc;
   for (const bytes of state.stored) {
-    Y.applyUpdate(d, bytes);
+    Y.applyUpdate(d, unpackState(bytes).update);
   }
   return d.getText('t').toString();
 }

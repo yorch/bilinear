@@ -4,7 +4,7 @@ import { ArrowLeft, Inbox } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
 import Link from 'next/link';
 import { useParams, usePathname } from 'next/navigation';
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { TipTapEditor } from '@/components/editor/tiptap-editor.lazy';
 import { IssuePicker } from '@/components/issues/issue-picker';
 import { TriageDuplicateSuggestions } from '@/components/issues/triage-duplicate-suggestions';
@@ -24,6 +24,7 @@ import { AssigneeSelect } from '@/components/properties/assignee-select';
 import { LabelSelect } from '@/components/properties/label-select';
 import { PriorityIcon } from '@/components/properties/priority-icon';
 import { PrioritySelect } from '@/components/properties/priority-select';
+import { SyncErrorState } from '@/components/shared/sync-error-state';
 import { Button, buttonVariants } from '@/components/ui/button';
 import { EmptyState } from '@/components/ui/empty-state';
 import { PageHeader, Toolbar } from '@/components/ui/page-header';
@@ -77,21 +78,12 @@ const TriagePage = observer(function TriagePage() {
     team ? t('settings.triage.pageTitle', { name: team.displayName ?? team.name }) : null,
   );
 
-  // The triage state for this team (if triage is enabled).
-  const triageStateId = useMemo(() => {
-    if (!teamId) {
-      return null;
-    }
-    return workflowStateStore.findByTeamId(teamId).find(s => s.type === 'triage')?.id ?? null;
-  }, [teamId, workflowStateStore]);
-
+  // Read inline: these states can arrive by sync after this page has mounted
+  // (a teammate has just turned triage on).
+  const teamStates = teamId ? workflowStateStore.findByTeamId(teamId) : [];
+  const triageStateId = teamStates.find(s => s.type === 'triage')?.id ?? null;
   // Default target state on accept: the team's first backlog state.
-  const defaultTargetStateId = useMemo(() => {
-    if (!teamId) {
-      return null;
-    }
-    return workflowStateStore.findByTeamId(teamId).find(s => s.type === 'backlog')?.id ?? null;
-  }, [teamId, workflowStateStore]);
+  const defaultTargetStateId = teamStates.find(s => s.type === 'backlog')?.id ?? null;
 
   // Compute inline (no useMemo) so the wrapping `observer` re-runs the
   // selector on every observable change in `issueStore.pool`. With useMemo,
@@ -357,6 +349,10 @@ const TriagePage = observer(function TriagePage() {
 
   if (isLoading) {
     return <PageSkeleton />;
+  }
+
+  if (syncStore.status === 'error' && (!team || !triageStateId)) {
+    return <SyncErrorState message={t('issues.failedToLoad')} />;
   }
 
   if (!team) {

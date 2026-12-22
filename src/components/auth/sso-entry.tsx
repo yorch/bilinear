@@ -26,10 +26,19 @@ export function ssoInitiateUrl(urlKey: string, next: string | null): string {
  * message. Rendered OUTSIDE the email form: a <form> nested in a <form> is
  * invalid and the browser would natively submit the outer one.
  */
-export function SsoEntry({ busy, next }: { busy: boolean; next: string | null }) {
+export function SsoEntry({
+  busy,
+  defaultKey,
+  next,
+}: {
+  busy: boolean;
+  /** Workspace to prefill, already open: set when one sent the visitor here. */
+  defaultKey?: string | null;
+  next: string | null;
+}) {
   const t = useTranslations();
-  const [open, setOpen] = useState(false);
-  const [key, setKey] = useState('');
+  const [open, setOpen] = useState(Boolean(defaultKey));
+  const [key, setKey] = useState(() => sanitizeUrlKeyInput(defaultKey ?? ''));
   const [checking, setChecking] = useState(false);
   const [error, setError] = useState<string | null>(null);
 

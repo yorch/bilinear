@@ -721,11 +721,15 @@ const WorkspaceSettingsPage = observer(function WorkspaceSettingsPage() {
             ) : teams.length === 0 ? (
               <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-4">
                 <p className="text-sm text-muted-foreground">
-                  {t('settings.workspace.noTeamsYet')}
+                  {canManageOrg
+                    ? t('settings.workspace.noTeamsYet')
+                    : t('layout.workspacePage.askAdmin')}
                 </p>
-                <Button onClick={() => uiStore.openCreateTeamModal()} size="sm" type="button">
-                  {t('teams.newTeam')}
-                </Button>
+                {canManageOrg && (
+                  <Button onClick={() => uiStore.openCreateTeamModal()} size="sm" type="button">
+                    {t('teams.newTeam')}
+                  </Button>
+                )}
               </div>
             ) : (
               <ul className="divide-y divide-border">
@@ -1123,8 +1127,12 @@ const WorkspaceSettingsPage = observer(function WorkspaceSettingsPage() {
           <div className="rounded-lg border border-border bg-card px-5 py-4">
             <SettingToggleRow
               checked={org?.aiEnabled ?? false}
-              description={t('settings.workspace.aiAssistantDescription')}
-              disabled={savingAi || !org}
+              description={
+                canManageOrg || !roleResolved
+                  ? t('settings.workspace.aiAssistantDescription')
+                  : `${t('settings.workspace.aiAssistantDescription')} ${t('settings.workspace.adminOnlyHint')}`
+              }
+              disabled={savingAi || !org || !canManageOrg}
               label={t('settings.workspace.aiAssistant')}
               onCheckedChange={checked => void toggleAi(checked)}
             />

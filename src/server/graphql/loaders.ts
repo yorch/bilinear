@@ -38,12 +38,11 @@ import { ProjectService } from '../services/project.service';
 export interface Loaders {
   /** Non-archived child initiatives of a parent initiative. */
   childrenByInitiativeId: DataLoader<string, Initiative[]>;
-  /** Non-archived, non-trashed sub-issues of a parent issue, snooze-hidden
-   * rows already excluded. Guest visibility is NOT applied here (it's
-   * per-caller, not a property of the row set) — callers apply it in
-   * memory against the returned array, same shape as before batching. */
   /** Non-archived child labels of a label, by name. */
   childrenByLabelParentId: DataLoader<string, IssueLabel[]>;
+  /** Non-archived, non-trashed sub-issues of a parent issue, snooze-hidden
+   * rows already excluded. Rows may belong to any team: callers must filter
+   * them with `isIssueVisible`, which is per-caller. */
   childrenByParentId: DataLoader<string, Issue[]>;
 
   /** CustomView lookup by id (org check left to the caller, as before). */

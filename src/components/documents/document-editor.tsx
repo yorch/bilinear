@@ -1,6 +1,6 @@
 'use client';
 
-import { Archive, ArrowLeft, ChevronRight, MoreHorizontal, Trash2 } from 'lucide-react';
+import { Archive, ArrowLeft, ChevronRight, MoreHorizontal, Trash2, Undo2 } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
@@ -8,6 +8,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   DOCUMENT_ARCHIVE_MUTATION,
   DOCUMENT_DELETE_MUTATION,
+  DOCUMENT_UNARCHIVE_MUTATION,
   DOCUMENT_UPDATE_MUTATION,
 } from '@/components/documents/document-mutations';
 import { createSaveQueue, type SaveStatus } from '@/components/documents/document-save-queue';
@@ -48,6 +49,7 @@ export const DocumentEditor = observer(function DocumentEditor({
   // Controlled local title — initialised from store, updated on remote sync.
   const [localTitle, setLocalTitle] = useState(doc?.title ?? '');
   const [saveStatus, setSaveStatus] = useState<SaveStatus>('idle');
+  const [restoring, setRestoring] = useState(false);
   const bodyRef = useRef<HTMLDivElement>(null);
   const titleRef = useRef<HTMLTextAreaElement>(null);
 
@@ -138,12 +140,37 @@ export const DocumentEditor = observer(function DocumentEditor({
   const team = doc.teamId ? teamStore.findById(doc.teamId) : null;
   const docsHref = team ? `/${workspace}/team/${team.key}/docs` : `/${workspace}/docs`;
 
+  const isArchived = !!doc.archivedAt;
+  // Delete is creator-only on the server.
+  const canDelete = !!userStore.currentUser && doc.creatorId === userStore.currentUser.id;
+
+  const restore = async () => {
+    const { archivedAt } = doc;
+    setRestoring(true);
+    documentStore.optimisticUpdate(documentId, { archivedAt: null });
+    try {
+      await gqlMutate(DOCUMENT_UNARCHIVE_MUTATION, { id: documentId });
+    } catch {
+      documentStore.optimisticUpdate(documentId, { archivedAt });
+      toast.error(t('documents.restoreFailed'));
+    } finally {
+      setRestoring(false);
+    }
+  };
+
   const runAction = async (action: 'archive' | 'delete') => {
-    saveQueue.cancel();
+    // Archiving keeps the document, so pending edits are sent with it. Pending
+    // edits are only dropped once a delete has actually succeeded.
+    if (action === 'archive') {
+      saveQueue.flush();
+    }
     try {
       await gqlMutate(action === 'archive' ? DOCUMENT_ARCHIVE_MUTATION : DOCUMENT_DELETE_MUTATION, {
         id: documentId,
       });
+      if (action === 'delete') {
+        saveQueue.cancel();
+      }
       toast.success(
         action === 'archive' ? t('documents.documentArchived') : t('documents.documentDeleted'),
       );
@@ -184,43 +211,49 @@ export const DocumentEditor = observer(function DocumentEditor({
                 </button>
               )}
             </span>
-            <SelectPopover
-              align="right"
-              panelClassName="min-w-[160px] py-1"
-              triggerChildren={<MoreHorizontal className="h-4 w-4" />}
-              triggerClassName={cn(
-                'flex h-7 w-7 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground-secondary',
-                TOUCH_TARGET_SQUARE,
-              )}
-              triggerTitle={t('documents.moreActions')}
-            >
-              {close => (
-                <>
-                  <button
-                    className={cn(POPOVER_ITEM_CLASS, 'text-foreground-secondary')}
-                    onClick={() => {
-                      close();
-                      setPendingAction('archive');
-                    }}
-                    type="button"
-                  >
-                    <Archive className="h-3.5 w-3.5" />
-                    {t('documents.archive')}
-                  </button>
-                  <button
-                    className={cn(POPOVER_ITEM_CLASS, 'text-danger-subtle-foreground')}
-                    onClick={() => {
-                      close();
-                      setPendingAction('delete');
-                    }}
-                    type="button"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                    {t('common.delete')}
-                  </button>
-                </>
-              )}
-            </SelectPopover>
+            {(!isArchived || canDelete) && (
+              <SelectPopover
+                align="right"
+                panelClassName="min-w-[160px] py-1"
+                triggerChildren={<MoreHorizontal className="h-4 w-4" />}
+                triggerClassName={cn(
+                  'flex h-7 w-7 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground-secondary',
+                  TOUCH_TARGET_SQUARE,
+                )}
+                triggerTitle={t('documents.moreActions')}
+              >
+                {close => (
+                  <>
+                    {!isArchived && (
+                      <button
+                        className={cn(POPOVER_ITEM_CLASS, 'text-foreground-secondary')}
+                        onClick={() => {
+                          close();
+                          setPendingAction('archive');
+                        }}
+                        type="button"
+                      >
+                        <Archive className="h-3.5 w-3.5" />
+                        {t('documents.archive')}
+                      </button>
+                    )}
+                    {canDelete && (
+                      <button
+                        className={cn(POPOVER_ITEM_CLASS, 'text-danger-subtle-foreground')}
+                        onClick={() => {
+                          close();
+                          setPendingAction('delete');
+                        }}
+                        type="button"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        {t('common.delete')}
+                      </button>
+                    )}
+                  </>
+                )}
+              </SelectPopover>
+            )}
           </div>
         }
         leading={
@@ -283,6 +316,18 @@ export const DocumentEditor = observer(function DocumentEditor({
           </nav>
         }
       />
+      {isArchived && (
+        <div
+          className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-warning-subtle px-4 py-2 text-sm text-warning-subtle-foreground md:px-8"
+          role="status"
+        >
+          <span>{t('documents.archivedNotice')}</span>
+          <Button disabled={restoring} onClick={() => void restore()} size="sm" variant="outline">
+            <Undo2 className="h-3.5 w-3.5" />
+            {t('common.restore')}
+          </Button>
+        </div>
+      )}
       <div className="flex-1 overflow-y-auto" ref={bodyRef}>
         <div className="mx-auto w-full max-w-3xl px-4 py-4 md:px-8">
           <textarea
@@ -296,6 +341,7 @@ export const DocumentEditor = observer(function DocumentEditor({
               }
             }}
             placeholder={t('documents.untitled')}
+            readOnly={isArchived}
             ref={titleRef}
             rows={1}
             value={localTitle}
@@ -305,9 +351,13 @@ export const DocumentEditor = observer(function DocumentEditor({
               collabDocId={`document:${documentId}`}
               collabUserName={currentUserName}
               content={doc.content ?? ''}
+              // Restoring has to rebuild the editor: collaboration is only
+              // wired up for an editable instance.
+              key={isArchived ? 'archived' : 'live'}
               mentionUsers={mentionUsers}
               onChange={handleContentChange}
               placeholder={t('documents.startWriting')}
+              readOnly={isArchived}
               showToolbar
             />
           </div>

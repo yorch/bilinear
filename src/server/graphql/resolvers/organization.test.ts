@@ -73,6 +73,14 @@ describe('organizationSwitch', () => {
     expect(ctx.prisma.organizationMember.findFirst).toHaveBeenCalledWith({
       include: { organization: true },
       where: {
+        OR: [
+          { role: 'owner' },
+          {
+            organization: {
+              NOT: { samlConfiguration: { is: { enabled: true, ssoEnforced: true } } },
+            },
+          },
+        ],
         organization: { archivedAt: null, suspendedAt: null },
         organizationId: OTHER_ORG.id,
         userId: TEST_USER.id,

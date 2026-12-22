@@ -1,6 +1,7 @@
 'use client';
 
 import { Pencil } from 'lucide-react';
+import { observer } from 'mobx-react-lite';
 import { useCallback, useState } from 'react';
 import { DeleteUpdateButton } from '@/components/shared/delete-update-button';
 import { InlineRetry } from '@/components/shared/inline-retry';
@@ -8,6 +9,7 @@ import { SectionAddButton, SectionHeader } from '@/components/shared/section-hea
 import { CreateUpdateForm, EditUpdateForm } from '@/components/shared/update-forms';
 import { Badge } from '@/components/ui/badge';
 import { useFormatters } from '@/hooks/use-formatters';
+import { useOrgRole } from '@/hooks/use-org-role';
 import { useRetryableFetch } from '@/hooks/use-retryable-fetch';
 import { useTranslations } from '@/hooks/use-translations';
 import { gql, gqlQuery } from '@/lib/graphql';
@@ -35,10 +37,11 @@ interface InitiativeUpdatesSectionProps {
   viewerId: string;
 }
 
-export function InitiativeUpdatesSection({
+export const InitiativeUpdatesSection = observer(function InitiativeUpdatesSection({
   initiativeId,
   viewerId,
 }: InitiativeUpdatesSectionProps) {
+  const { canWriteContent } = useOrgRole();
   const t = useTranslations();
   const { formatRelativeTime } = useFormatters();
   const [creating, setCreating] = useState(false);
@@ -88,6 +91,7 @@ export function InitiativeUpdatesSection({
     <div className="mt-4">
       <SectionHeader
         action={
+          canWriteContent &&
           !creating &&
           !editingId && (
             <SectionAddButton label={t('initiatives.updates.addUpdate')} onClick={openCreate} />
@@ -124,7 +128,7 @@ export function InitiativeUpdatesSection({
       ) : (
         <div className="mt-3 flex flex-col gap-3">
           {updates.map(update => {
-            const isOwner = update.user.id === viewerId;
+            const isOwner = canWriteContent && update.user.id === viewerId;
             const health = update.health ? PROJECT_HEALTH_CONFIG[update.health] : null;
 
             if (editingId === update.id) {
@@ -200,4 +204,4 @@ export function InitiativeUpdatesSection({
       )}
     </div>
   );
-}
+});

@@ -20,6 +20,7 @@ import {
 } from '../../lib/project-burnup';
 import { toDateOnly } from '../lib/date-only';
 import { filterSetToWhere, UnsupportedFilterError } from '../lib/insights-filters';
+import { COUNTED_IN_HISTORY, COUNTED_IN_HISTORY_SQL } from '../lib/issue-history';
 import { buildGuestVisibilityWhere } from '../lib/issue-visibility';
 import { logger } from '../lib/logger';
 
@@ -200,8 +201,7 @@ export class AnalyticsService {
     const conditions: Prisma.Sql[] = [
       Prisma.sql`organization_id = ${filter.orgId}::uuid`,
       Prisma.sql`completed_at IS NOT NULL`,
-      Prisma.sql`archived_at IS NULL`,
-      Prisma.sql`trashed = false`,
+      COUNTED_IN_HISTORY_SQL,
     ];
     if (filter.teamId) {
       conditions.push(Prisma.sql`team_id = ${filter.teamId}::uuid`);
@@ -229,8 +229,7 @@ export class AnalyticsService {
       Prisma.sql`organization_id = ${filter.orgId}::uuid`,
       Prisma.sql`completed_at IS NOT NULL`,
       Prisma.sql`started_at IS NOT NULL`,
-      Prisma.sql`archived_at IS NULL`,
-      Prisma.sql`trashed = false`,
+      COUNTED_IN_HISTORY_SQL,
     ];
     if (filter.teamId) {
       conditions.push(Prisma.sql`team_id = ${filter.teamId}::uuid`);
@@ -258,8 +257,7 @@ export class AnalyticsService {
     const conditions: Prisma.Sql[] = [
       Prisma.sql`organization_id = ${filter.orgId}::uuid`,
       Prisma.sql`completed_at IS NOT NULL`,
-      Prisma.sql`archived_at IS NULL`,
-      Prisma.sql`trashed = false`,
+      COUNTED_IN_HISTORY_SQL,
     ];
     if (filter.teamId) {
       conditions.push(Prisma.sql`team_id = ${filter.teamId}::uuid`);
@@ -353,10 +351,9 @@ export class AnalyticsService {
         const issues = await this.prisma.issue.findMany({
           select: { estimate: true },
           where: {
-            archivedAt: null,
+            ...COUNTED_IN_HISTORY,
             completedAt: { not: null },
             cycleId: cycle.id,
-            trashed: false,
           },
         });
         const completedIssues = issues.length;
@@ -426,19 +423,18 @@ export class AnalyticsService {
 
     const [total, scopeCreep, completed] = await Promise.all([
       this.prisma.issue.count({
-        where: { archivedAt: null, cycleId, trashed: false },
+        where: { ...COUNTED_IN_HISTORY, cycleId },
       }),
       this.prisma.issue.count({
         where: {
+          ...COUNTED_IN_HISTORY,
           // Without a cycle row there is no start to compare against: nothing is creep.
           addedToCycleAt: cycle ? { gt: cycle.startsAt } : { not: null },
-          archivedAt: null,
           cycleId,
-          trashed: false,
         },
       }),
       this.prisma.issue.count({
-        where: { archivedAt: null, completedAt: { not: null }, cycleId, trashed: false },
+        where: { ...COUNTED_IN_HISTORY, completedAt: { not: null }, cycleId },
       }),
     ]);
 
@@ -486,7 +482,7 @@ export class AnalyticsService {
       teams.map(async team => {
         const [total, open, completed] = await Promise.all([
           this.prisma.issue.count({
-            where: { archivedAt: null, teamId: team.id, trashed: false },
+            where: { ...COUNTED_IN_HISTORY, teamId: team.id },
           }),
           this.prisma.issue.count({
             where: {
@@ -499,10 +495,9 @@ export class AnalyticsService {
           }),
           this.prisma.issue.count({
             where: {
-              archivedAt: null,
+              ...COUNTED_IN_HISTORY,
               completedAt: { not: null },
               teamId: team.id,
-              trashed: false,
             },
           }),
         ]);
@@ -514,8 +509,7 @@ export class AnalyticsService {
             AND completed_at IS NOT NULL
             AND started_at IS NOT NULL
             AND completed_at > started_at
-            AND archived_at IS NULL
-            AND trashed = false
+            AND ${COUNTED_IN_HISTORY_SQL}
         `;
 
         return {

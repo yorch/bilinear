@@ -1,8 +1,15 @@
 'use client';
 
 import { observer } from 'mobx-react-lite';
-import { useEffect, useRef } from 'react';
+import { useEffect } from 'react';
 import { useTranslations } from '@/hooks/use-translations';
+import { afterHydration } from '@/lib/after-hydration';
+import {
+  beginClientSession,
+  type ClientSession,
+  getClientSession,
+  onSessionLoss,
+} from '@/lib/client-session';
 import { createClientLogger } from '@/lib/logger';
 import { SyncManager } from '@/lib/sync-manager';
 import { toast } from '@/lib/toast';
@@ -16,22 +23,26 @@ const log = createClientLogger('SyncProvider');
  * Bootstraps data and maintains the WebSocket sync connection.
  * Must be rendered inside StoreProvider.
  *
- * Reads the session via `/api/auth/ws-ticket`, which validates the
- * httpOnly access cookie server-side and returns a short-lived ticket
- * scoped to the WebSocket endpoint plus the resolved `{ userId, orgId }`.
- * The long-lived access token never leaves the cookie jar.
+ * `session` is the identity the server rendered the page for. Taking it from
+ * there rather than from a request means cached data can be shown when the API
+ * is unreachable, and is never shown to anyone but its owner. Null when the page
+ * itself is about to redirect to sign-in.
  */
 export const SyncProvider = observer(function SyncProvider({
   children,
+  session,
 }: {
   children: React.ReactNode;
+  session: ClientSession | null;
 }) {
   const store = useStore();
-  const syncManagerRef = useRef<SyncManager | null>(null);
   const t = useTranslations();
   // Read here (not inside the effect) so retryBootstrap() — which bumps
   // this counter — is what makes the effect below re-run.
   const { retryNonce } = store.syncStore;
+  // Primitives, so a re-rendered layout does not restart the sync engine.
+  const orgId = session?.orgId;
+  const userId = session?.userId;
 
   // Fallback surface for permanent mutation failures whose enqueue site has
   // no onError (including transactions rehydrated after a reload, whose
@@ -51,67 +62,55 @@ export const SyncProvider = observer(function SyncProvider({
     // strips unused effect deps).
     void retryNonce;
 
-    let cancelled = false;
-    // Keep a local ref so cleanup can stop the manager even if the ref
-    // assignment races with StrictMode's unmount/remount cycle.
-    let localManager: SyncManager | null = null;
-
-    async function init() {
-      const res = await fetch('/api/auth/ws-ticket', {
-        credentials: 'include',
-        method: 'GET',
-      });
-      if (!res.ok || cancelled) {
-        return;
-      }
-
-      const data = (await res.json()) as {
-        ticket?: string;
-        userId?: string;
-        orgId?: string;
-      };
-      if (!data.ticket || !data.userId || !data.orgId || cancelled) {
-        return;
-      }
-
-      const session = { orgId: data.orgId, userId: data.userId };
-
-      // Scope the TransactionQueue to this user/org so a sign-out + sign-in
-      // on the same browser can't replay the previous user's pending
-      // mutations under the new user's auth cookies.
-      TransactionQueue.setActiveSession(session);
-
-      // Wire the current user into the UserStore so components using
-      // `userStore.currentUser` (mention defaults, "is mine?" checks,
-      // subscribed indicator, owner-only UI) resolve correctly.
-      store.userStore.setCurrentUserId(session.userId);
-
-      const wsClient = new WsClient();
-      const syncManager = new SyncManager(store, wsClient);
-      localManager = syncManager;
-      syncManagerRef.current = syncManager;
-
-      await syncManager.start(session.orgId);
-
-      // Replay queued mutations from a previous session. Run after
-      // bootstrap/delta sync so reconciliation has the latest server
-      // state — an already-accepted mutation becomes a no-op retry or
-      // surfaces a permanent error and drops the row.
-      void TransactionQueue.hydrate(session);
+    if (!orgId || !userId) {
+      return;
     }
+    const current: ClientSession = { orgId, userId };
 
-    init().catch(err => {
-      log.error('Init error', err);
+    const previous = getClientSession();
+    if (previous && (previous.orgId !== orgId || previous.userId !== userId)) {
+      // The stores outlive a client-side navigation; the last session's rows
+      // must not.
+      store.clearSession();
+    }
+    beginClientSession(current);
+    // Scopes queued writes to this user and workspace; see TransactionQueue.
+    TransactionQueue.setActiveSession(current);
+    // Lets `userStore.currentUser` consumers (mention defaults, "is mine?"
+    // checks, owner-only UI) resolve.
+    store.userStore.setCurrentUserId(userId);
+
+    const syncManager = new SyncManager(store, new WsClient());
+    const offLoss = onSessionLoss(loss => {
+      syncManager.stop();
+      if (loss === 'expired') {
+        // Same user, signing in again: keep their unsent writes.
+        TransactionQueue.pause();
+        return;
+      }
+      TransactionQueue.clearActiveSession();
+      store.clearSession();
+    });
+
+    const cancelStart = afterHydration(() => {
+      syncManager
+        .start(current)
+        // Replay writes persisted by an earlier page. After the first sync, so
+        // that reconciliation has the latest server state: an already-accepted
+        // mutation becomes a no-op retry or surfaces a permanent error.
+        .then(() => TransactionQueue.hydrate(current))
+        .catch(err => {
+          log.error('Init error', err);
+          store.syncStore.setStatus('error');
+        });
     });
 
     return () => {
-      cancelled = true;
-      // Stop via local ref to handle the race where cleanup fires before
-      // syncManagerRef.current is assigned (React StrictMode double-invoke).
-      (localManager ?? syncManagerRef.current)?.stop();
-      localManager = null;
+      cancelStart();
+      offLoss();
+      syncManager.stop();
     };
-  }, [store, retryNonce]);
+  }, [store, retryNonce, orgId, userId]);
 
   return <>{children}</>;
 });

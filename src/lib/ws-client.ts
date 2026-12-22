@@ -15,6 +15,7 @@
  * has no way to set it. See `src/lib/ws-url.ts` for the resolution rules.
  */
 
+import { fetchWsTicket, type WsTicket } from '@/lib/client-session';
 import { WS_HEARTBEAT_CLIENT_TIMEOUT_MS } from '@/lib/sync-config';
 import { resolveBrowserWsUrl } from '@/lib/ws-url';
 
@@ -114,35 +115,24 @@ export class WsClient {
     this.ws = null;
   }
 
-  private async fetchTicket(): Promise<{ ticket: string; wsUrl: string | null } | null> {
-    try {
-      const res = await fetch('/api/auth/ws-ticket', {
-        credentials: 'include',
-        method: 'GET',
-      });
-      if (!res.ok) {
-        return null;
-      }
-      const data = (await res.json()) as { ticket?: string; wsUrl?: string | null };
-      return data.ticket ? { ticket: data.ticket, wsUrl: data.wsUrl ?? null } : null;
-    } catch {
-      return null;
-    }
-  }
-
   private async openSocket() {
     if (this.destroyed) {
       return;
     }
 
-    const session = await this.fetchTicket();
+    let session: WsTicket | null = null;
+    try {
+      session = await fetchWsTicket();
+    } catch {
+      // Unreachable or failing; retried below.
+    }
     if (this.destroyed) {
       return;
     }
     if (!session) {
-      // Authentication failed (no session, or token rejected). Schedule a
-      // retry — the user may sign in again shortly, or this is a transient
-      // network blip on the ticket endpoint.
+      // Usually a transient failure on the ticket endpoint. When the session
+      // itself is gone `fetchWsTicket` has already started the navigation that
+      // ends this client.
       this.scheduleReconnect();
       return;
     }
@@ -157,10 +147,7 @@ export class WsClient {
     this.ws = ws;
 
     ws.onopen = () => {
-      this.reconnectDelay = INITIAL_RECONNECT_DELAY_MS;
-      this.connected = true;
       this.resetHeartbeat();
-      this.notifyStatus(true);
     };
 
     ws.onmessage = (event: MessageEvent) => {
@@ -171,6 +158,15 @@ export class WsClient {
           ws.send(JSON.stringify({ cmd: 'pong' }));
           return;
         }
+        if (msg.cmd === 'connected') {
+          // The server's ack, sent once this socket is subscribed to the org's
+          // stream. An open socket alone is not that: the server may still
+          // refuse it, and counting it as success would reset the backoff on
+          // every attempt.
+          this.reconnectDelay = INITIAL_RECONNECT_DELAY_MS;
+          this.connected = true;
+          this.notifyStatus(true);
+        }
         for (const handler of this.messageHandlers) {
           handler(msg);
         }
@@ -180,6 +176,10 @@ export class WsClient {
     };
 
     ws.onclose = () => {
+      if (this.ws !== ws) {
+        // Superseded (disconnect() + connect()): the live socket is another one.
+        return;
+      }
       this.clearHeartbeatTimer();
       // Only notify "disconnected" if we had previously notified "connected".
       // A failed handshake should not flip status downstream — scheduleReconnect

@@ -25,10 +25,13 @@ test.describe('Command Palette', () => {
 
   test('typing filters results', async ({ page }) => {
     await page.keyboard.press('Meta+k');
-    const input = page.getByPlaceholder(/search/i);
-    await input.fill('test');
-    // Results should update (at least the input value is reflected)
-    await expect(input).toHaveValue('test');
+    const item = page.locator('[data-testid="command-palette-item"]');
+    const unrelated = item.filter({ hasText: 'Create new issue' });
+    await expect(unrelated).toBeVisible();
+
+    await page.getByPlaceholder(/search/i).fill('go to inbox');
+    await expect(item.filter({ hasText: 'Go to Inbox' })).toBeVisible();
+    await expect(unrelated).toHaveCount(0);
   });
 
   test('shows recent items on open with empty query', async ({ page }) => {

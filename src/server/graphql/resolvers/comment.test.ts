@@ -25,6 +25,15 @@ const TEST_COMMENT = {
   updatedAt: new Date('2026-02-01T00:00:00Z'),
 };
 
+const ALICE = '00000000-0000-4000-8000-0000000000aa';
+const BOB = '00000000-0000-4000-8000-0000000000bb';
+const mention = (id: string) => `<span data-type="mention" data-id="${id}">@x</span>`;
+const MEMBERSHIP = {
+  team: { organizationId: TEST_ORG.id },
+  teamId: TEST_TEAM.id,
+  userId: TEST_USER.id,
+};
+
 // `MockGraphQLContext` (src/test/context-mock.ts) doesn't wire up
 // `CommentService` — only resolvers that were already under test when that
 // mock was built are registered there. Rather than touching shared test
@@ -48,6 +57,8 @@ describe('commentReactionAdd sync payload', () => {
   it('carries the issueId so the sync filter can tie the reaction to its issue', async () => {
     const ctx = createCtx();
     vi.spyOn(ctx.services.comment, 'findAccessTarget').mockResolvedValue({
+      assigneeId: null,
+      creatorId: TEST_USER_2.id,
       issueId: 'issue-1',
       teamId: TEST_TEAM.id,
     });
@@ -154,6 +165,37 @@ describe('commentResolvers', () => {
       );
     });
 
+    it('notifies people @mentioned in the body HTML and fires comment_created', async () => {
+      ctx.prisma.issue.findUnique.mockResolvedValue(TEST_ISSUE);
+      ctx.prisma.teamMembership.findUnique.mockResolvedValue(MEMBERSHIP);
+      const comment = { ...TEST_COMMENT, body: mention(ALICE), bodyData: null };
+      vi.spyOn(ctx.services.comment, 'create').mockResolvedValue(comment as never);
+      vi.spyOn(ctx.services.notification, 'notifyCommentSubscribers').mockResolvedValue({
+        count: 0,
+      });
+      const mentions = vi
+        .spyOn(ctx.services.notification, 'notifyMentions')
+        .mockResolvedValue(undefined);
+      const automation = vi
+        .spyOn(ctx.services.automation, 'evaluateForIssue')
+        .mockResolvedValue(undefined);
+
+      await commentResolvers.Mutation.commentCreate(
+        null,
+        { input: { body: comment.body, issueId: TEST_ISSUE.id } },
+        ctx as never,
+      );
+
+      expect(mentions).toHaveBeenCalledWith(
+        expect.objectContaining({ mentionedUserIds: [ALICE], teamId: TEST_ISSUE.teamId }),
+      );
+      expect(automation).toHaveBeenCalledWith(
+        TEST_ORG.id,
+        expect.objectContaining({ commentId: comment.id, type: 'comment_created' }),
+        TEST_USER.id,
+      );
+    });
+
     it('remaps CommentValidationError to BAD_USER_INPUT', async () => {
       ctx.prisma.issue.findUnique.mockResolvedValue(TEST_ISSUE);
       ctx.prisma.teamMembership.findUnique.mockResolvedValue({
@@ -197,6 +239,8 @@ describe('commentResolvers', () => {
 
     it('throws FORBIDDEN when the caller is not a member of the comment team', async () => {
       vi.spyOn(ctx.services.comment, 'findAccessTarget').mockResolvedValue({
+        assigneeId: null,
+        creatorId: TEST_USER_2.id,
         issueId: 'issue-1',
         teamId: TEST_TEAM.id,
       });
@@ -212,6 +256,8 @@ describe('commentResolvers', () => {
 
     it('remaps CommentForbiddenError to FORBIDDEN when the caller does not own the comment', async () => {
       vi.spyOn(ctx.services.comment, 'findAccessTarget').mockResolvedValue({
+        assigneeId: null,
+        creatorId: TEST_USER_2.id,
         issueId: 'issue-1',
         teamId: TEST_TEAM.id,
       });
@@ -232,6 +278,8 @@ describe('commentResolvers', () => {
 
     it('remaps CommentNotFoundError to NOT_FOUND', async () => {
       vi.spyOn(ctx.services.comment, 'findAccessTarget').mockResolvedValue({
+        assigneeId: null,
+        creatorId: TEST_USER_2.id,
         issueId: 'issue-1',
         teamId: TEST_TEAM.id,
       });
@@ -263,6 +311,8 @@ describe('commentResolvers', () => {
 
     it('remaps CommentReactionNotFoundError to NOT_FOUND', async () => {
       vi.spyOn(ctx.services.comment, 'findAccessTarget').mockResolvedValue({
+        assigneeId: null,
+        creatorId: TEST_USER_2.id,
         issueId: 'issue-1',
         teamId: TEST_TEAM.id,
       });
@@ -294,8 +344,53 @@ describe('commentResolvers', () => {
       );
     });
 
+    it('notifies only the people the edit newly mentions', async () => {
+      ctx.prisma.teamMembership.findUnique.mockResolvedValue(MEMBERSHIP);
+      const existing = { ...TEST_COMMENT, body: mention(ALICE), bodyData: null };
+      ctx.prisma.comment.findUnique.mockResolvedValue({ ...existing, issue: TEST_ISSUE });
+      ctx.prisma.comment.update.mockResolvedValue({
+        ...existing,
+        body: mention(ALICE) + mention(BOB),
+      });
+      const mentions = vi
+        .spyOn(ctx.services.notification, 'notifyMentions')
+        .mockResolvedValue(undefined);
+
+      await commentResolvers.Mutation.commentUpdate(
+        null,
+        { id: TEST_COMMENT.id, input: { body: mention(ALICE) + mention(BOB) } },
+        ctx as never,
+      );
+
+      expect(mentions).toHaveBeenCalledWith(
+        expect.objectContaining({ includeSubscribers: true, mentionedUserIds: [BOB] }),
+      );
+    });
+
+    it('refuses a guest whose own comment is on an issue that is no longer theirs', async () => {
+      vi.spyOn(ctx.services.comment, 'findAccessTarget').mockResolvedValue({
+        assigneeId: null,
+        creatorId: TEST_USER_2.id,
+        issueId: 'issue-1',
+        teamId: TEST_TEAM.id,
+      });
+      ctx.prisma.teamMembership.findUnique.mockResolvedValue(MEMBERSHIP);
+      ctx.prisma.teamMemberRole.findUnique.mockResolvedValue({ role: 'guest' });
+      const update = vi.spyOn(ctx.services.comment, 'update');
+
+      await testAuthGuard(
+        commentResolvers.Mutation.commentUpdate,
+        { id: TEST_COMMENT.id, input: { body: 'edited' } },
+        ctx,
+        'FORBIDDEN',
+      );
+      expect(update).not.toHaveBeenCalled();
+    });
+
     it('remaps CommentForbiddenError to FORBIDDEN when the caller does not own the comment', async () => {
       vi.spyOn(ctx.services.comment, 'findAccessTarget').mockResolvedValue({
+        assigneeId: null,
+        creatorId: TEST_USER_2.id,
         issueId: 'issue-1',
         teamId: TEST_TEAM.id,
       });

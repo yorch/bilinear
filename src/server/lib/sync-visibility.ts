@@ -46,6 +46,10 @@ export async function getSyncVisibility(
  * removed must stop the stream within one sweep, and one round-trip per
  * socket would make the sweep cost scale with connections rather than with
  * distinct users.
+ *
+ * Archived teams count too. Their rows still travel (a delta replays history
+ * from before the archive, and a document or issue can outlive its team), and
+ * archiving a private team must not publish it.
  */
 export async function getSyncVisibilityBatch(
   prisma: PrismaClient,
@@ -64,13 +68,13 @@ export async function getSyncVisibilityBatch(
         memberships: { select: { userId: true }, where: { userId: { in: userIds } } },
         organizationId: true,
       },
-      where: { archivedAt: null, organizationId: { in: orgIds }, private: true },
+      where: { organizationId: { in: orgIds }, private: true },
     }),
     prisma.teamMemberRole.findMany({
       select: { team: { select: { organizationId: true } }, teamId: true, userId: true },
       where: {
         role: 'guest',
-        team: { archivedAt: null, organizationId: { in: orgIds } },
+        team: { organizationId: { in: orgIds } },
         userId: { in: userIds },
       },
     }),

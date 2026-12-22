@@ -59,6 +59,17 @@ describe('UserService', () => {
     });
   });
 
+  it('looks up and stores emails in one case, whatever was typed', async () => {
+    prisma.user.findUnique.mockResolvedValue(null);
+    prisma.user.create.mockResolvedValue(TEST_USER);
+    await service.findByEmail(' Ada@Corp.COM ');
+    await service.findOrCreate({ email: 'Ada@Corp.COM', name: 'Ada' });
+    for (const [args] of prisma.user.findUnique.mock.calls) {
+      expect(args.where).toEqual({ email: 'ada@corp.com' });
+    }
+    expect(prisma.user.create.mock.calls[0]?.[0].data.email).toBe('ada@corp.com');
+  });
+
   describe('findOrCreate', () => {
     it('returns existing user without changes when no googleId', async () => {
       prisma.user.findUnique.mockResolvedValue(TEST_USER);
@@ -194,10 +205,31 @@ describe('UserService', () => {
         // Archived/suspended orgs are excluded in the query, not filtered
         // afterwards, so "oldest membership" can't select a workspace the
         // session would immediately be thrown out of.
+        // Same for one that enforces SSO, unless the user owns it.
         where: {
+          OR: [
+            { role: 'owner' },
+            {
+              organization: {
+                NOT: { samlConfiguration: { is: { enabled: true, ssoEnforced: true } } },
+              },
+            },
+          ],
           organization: { archivedAt: null, suspendedAt: null },
           userId: TEST_USER.id,
         },
+      });
+    });
+
+    it('confines an SSO session to the org that vouched for it', async () => {
+      prisma.organizationMember.findFirst.mockResolvedValue(null);
+
+      await service.getOrganizationForUser(TEST_USER.id, { ssoOrgId: 'org-sso' });
+
+      expect(prisma.organizationMember.findFirst.mock.calls[0]?.[0]?.where).toEqual({
+        organization: { archivedAt: null, suspendedAt: null },
+        organizationId: 'org-sso',
+        userId: TEST_USER.id,
       });
     });
 
@@ -254,11 +286,28 @@ describe('UserService', () => {
       expect(prisma.organizationMember.findFirst).toHaveBeenCalledWith({
         include: { organization: true },
         where: {
+          OR: [
+            { role: 'owner' },
+            {
+              organization: {
+                NOT: { samlConfiguration: { is: { enabled: true, ssoEnforced: true } } },
+              },
+            },
+          ],
           organization: { archivedAt: null, suspendedAt: null },
           organizationId: TEST_ORG.id,
           userId: TEST_USER.id,
         },
       });
+    });
+
+    it('answers null without a lookup when an SSO session asks about another org', async () => {
+      prisma.organizationMember.findFirst.mockResolvedValue({ organization: TEST_ORG });
+
+      expect(
+        await service.findUsableMembership(TEST_USER.id, TEST_ORG.id, { ssoOrgId: 'org-sso' }),
+      ).toBeNull();
+      expect(prisma.organizationMember.findFirst).not.toHaveBeenCalled();
     });
 
     it('returns null for an org the user does not belong to', async () => {

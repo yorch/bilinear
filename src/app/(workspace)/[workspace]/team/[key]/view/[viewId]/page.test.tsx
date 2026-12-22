@@ -1,5 +1,14 @@
-import { render } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen } from '@testing-library/react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+const viewer = vi.hoisted(() => ({ id: 'creator', layout: 'list' }));
+const mutate = vi.hoisted(() => vi.fn());
+vi.mock('@/lib/graphql', () => ({ gqlMutate: mutate }));
+// jsdom does not implement <dialog>'s showModal/close.
+HTMLDialogElement.prototype.showModal = vi.fn(function (this: HTMLDialogElement) {
+  this.setAttribute('open', '');
+});
+HTMLDialogElement.prototype.close = vi.fn();
 
 const captured: { builder?: Record<string, unknown>; list?: { issues: { id: string }[] } } = {};
 
@@ -84,9 +93,10 @@ vi.mock('@/providers/store-provider', () => ({
     customFieldStore: { findDefinitionsByTeamId: () => [], findValue: () => null },
     customViewStore: {
       findById: () => ({
+        creatorId: 'creator',
         filters: { composition: 'and', conditions: [{ field: 'dueDate', operator: 'overdue' }] },
         id: 'v1',
-        layout: 'list',
+        layout: viewer.layout,
         name: 'Overdue',
       }),
     },
@@ -104,7 +114,7 @@ vi.mock('@/providers/store-provider', () => ({
       findByKey: () => ({ id: 't1', issueEstimationType: 'tShirt', key: 'ENG', name: 'Eng' }),
     },
     uiStore: { openCreateIssueModal: vi.fn() },
-    userStore: { all: [] },
+    userStore: { all: [], currentUser: { id: viewer.id } },
     workflowStateStore: {
       findByTeamId: () => [
         { id: 's-todo', name: 'Todo', position: 1, type: 'unstarted' },
@@ -127,5 +137,37 @@ describe('saved view page', () => {
     expect(captured.builder?.cycles).toEqual([{ id: 'c1', label: expect.any(String), number: 1 }]);
     expect(captured.builder?.projects).toEqual([{ id: 'p1', name: 'Apollo' }]);
     expect(captured.builder?.estimationType).toBe('tShirt');
+  });
+});
+
+describe('saved view ownership', () => {
+  beforeEach(() => {
+    viewer.id = 'creator';
+    // The page is mocked into list mode, so a stored board layout reads as modified.
+    viewer.layout = 'board';
+    mutate.mockReset().mockResolvedValue({});
+  });
+
+  it('offers its creator the menu and Save', () => {
+    render(<CustomViewPage />);
+    expect(screen.getByTitle('customViews.viewMenu')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'common.save' })).toBeInTheDocument();
+    expect(screen.queryByText('customViews.saveAsNew')).toBeNull();
+  });
+
+  it('offers a teammate only "save as new", which creates instead of updating', async () => {
+    viewer.id = 'teammate';
+    render(<CustomViewPage />);
+    expect(screen.queryByTitle('customViews.viewMenu')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'common.save' })).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'customViews.saveAsNew' }));
+    fireEvent.change(screen.getByLabelText('properties.saveView.name'), {
+      target: { value: 'Mine' },
+    });
+    fireEvent.submit(document.querySelector('form') as HTMLFormElement);
+    await vi.waitFor(() => expect(mutate).toHaveBeenCalled());
+    expect(mutate.mock.calls[0]?.[0]).toContain('customViewCreate');
+    expect(mutate.mock.calls[0]?.[1]).toMatchObject({ input: { layout: 'list', name: 'Mine' } });
   });
 });

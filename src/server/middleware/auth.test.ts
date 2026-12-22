@@ -278,6 +278,17 @@ describe('requirePlatformAdmin', () => {
     }
   });
 
+  it.each([
+    ['an SSO session', { ssoOrgId: 'org-1' }],
+    ['a full-access API key', { apiKeyScopes: [] }],
+    ['a write API key', { apiKeyScopes: ['read', 'write'] }],
+  ])('throws FORBIDDEN for %s of a real platform admin', async (_label, overrides) => {
+    prisma.user.findUnique.mockResolvedValue({ isPlatformAdmin: true });
+    await expect(
+      requirePlatformAdmin(prisma as never, { ...ctx(), ...overrides } as never),
+    ).rejects.toMatchObject({ extensions: { code: 'FORBIDDEN' } });
+  });
+
   it('returns the userId for a genuine platform admin', async () => {
     prisma.user.findUnique.mockResolvedValue({ isPlatformAdmin: true });
     await expect(requirePlatformAdmin(prisma as never, ctx())).resolves.toBe('user-1');
@@ -347,11 +358,83 @@ describe('extractAuthContext org membership', () => {
     expect(ctx).toMatchObject({ orgId: ORG_ID, userId: USER_ID });
     expect(prisma.organizationMember.findUnique).toHaveBeenCalledWith({
       select: {
-        organization: { select: { archivedAt: true, suspendedAt: true } },
+        organization: {
+          select: {
+            archivedAt: true,
+            samlConfiguration: { select: { enabled: true, ssoEnforced: true } },
+            suspendedAt: true,
+          },
+        },
         role: true,
       },
       where: { organizationId_userId: { organizationId: ORG_ID, userId: USER_ID } },
     });
+  });
+
+  describe('Enforce SSO', () => {
+    function enforcing(role: string, saml = { enabled: true, ssoEnforced: true }) {
+      const prisma = createMockPrisma();
+      prisma.user.findUnique.mockResolvedValue({ active: true });
+      prisma.organizationMember.findUnique.mockResolvedValue({
+        organization: { archivedAt: null, samlConfiguration: saml, suspendedAt: null },
+        role,
+      });
+      return prisma;
+    }
+
+    async function sessionOrg(prisma: ReturnType<typeof createMockPrisma>, claims: object = {}) {
+      const { signAccessToken } = await import('../lib/jwt');
+      const token = await signAccessToken({ orgId: ORG_ID, userId: USER_ID, ...claims });
+      return extractAuthContext(null, token, prisma as never);
+    }
+
+    it('drops the org from a still-valid non-SSO session, and says why', async () => {
+      const ctx = await sessionOrg(enforcing('admin'));
+      expect(ctx).toMatchObject({ orgId: null, orgRole: null, userId: USER_ID });
+      expect(() => requireAuth(ctx)).toThrowError(
+        expect.objectContaining({
+          extensions: { code: 'UNAUTHENTICATED', reason: 'SSO_REQUIRED' },
+        }),
+      );
+    });
+
+    it('keeps the break-glass path for owners', async () => {
+      expect((await sessionOrg(enforcing('owner'))).orgId).toBe(ORG_ID);
+    });
+
+    it('admits a session from that org’s identity provider', async () => {
+      expect((await sessionOrg(enforcing('member'), { ssoOrgId: ORG_ID })).orgId).toBe(ORG_ID);
+    });
+
+    it('admits platform-admin impersonation', async () => {
+      const ctx = await sessionOrg(enforcing('member'), { impersonatorId: 'admin-1' });
+      expect(ctx.orgId).toBe(ORG_ID);
+    });
+
+    it('does nothing while SAML itself is switched off', async () => {
+      const prisma = enforcing('member', { enabled: false, ssoEnforced: true });
+      expect((await sessionOrg(prisma)).orgId).toBe(ORG_ID);
+    });
+
+    it('leaves org-scoped API keys working', async () => {
+      const prisma = enforcing('member');
+      prisma.authToken.findFirst.mockResolvedValue({
+        id: 'key-1',
+        organizationId: ORG_ID,
+        scopes: ['read'],
+        userId: USER_ID,
+      });
+      prisma.authToken.update.mockResolvedValue({});
+      expect((await extractAuthContext('Bearer bil_x', null, prisma as never)).orgId).toBe(ORG_ID);
+    });
+  });
+
+  it('never lets an SSO session hold any other org', async () => {
+    const { signAccessToken } = await import('../lib/jwt');
+    const prisma = mockPrismaForSession({ role: 'owner' });
+    const token = await signAccessToken({ orgId: ORG_ID, ssoOrgId: 'org-sso', userId: USER_ID });
+    const ctx = await extractAuthContext(null, token, prisma as never);
+    expect(ctx).toMatchObject({ orgId: null, ssoOrgId: 'org-sso' });
   });
 
   it('drops orgId — but not the session — once the membership is gone', async () => {
@@ -410,7 +493,7 @@ describe('extractAuthContext API keys', () => {
 
     const ctx = await extractAuthContext(null, 'bil_deadbeef', prisma as never);
 
-    expect(ctx.orgId).toBeNull();
+    expect(ctx).toMatchObject({ orgId: null, userId: null });
     expect(prisma.organizationMember.findUnique).not.toHaveBeenCalled();
   });
 
@@ -428,6 +511,8 @@ describe('extractAuthContext API keys', () => {
 
     const ctx = await extractAuthContext(null, 'bil_deadbeef', prisma as never);
 
-    expect(ctx.orgId).toBeNull();
+    // Not even a user: some mutations need no org, and a dead key must not
+    // reach them with more than it had while it was alive.
+    expect(ctx).toMatchObject({ orgId: null, userId: null });
   });
 });

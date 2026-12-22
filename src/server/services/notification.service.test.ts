@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { TEST_ISSUE, TEST_ORG, TEST_USER, TEST_USER_2 } from '../../test/fixtures';
 import { createMockPrisma, type MockPrismaClient } from '../../test/prisma-mock';
 import { NotificationNotFoundError, NotificationService } from './notification.service';
@@ -37,6 +37,11 @@ describe('NotificationService', () => {
     prisma.team.findMany.mockResolvedValue([]);
     prisma.teamMemberRole.findMany.mockResolvedValue([]);
     prisma.issue.findUnique.mockResolvedValue(VISIBLE_ISSUE);
+    // Everyone asked about is a current workspace member.
+    prisma.organizationMember.findMany.mockImplementation(
+      async ({ where }: { where: { userId: { in: string[] } } }) =>
+        where.userId.in.map(userId => ({ userId })),
+    );
   });
 
   describe('listSubscribedIssueIds', () => {
@@ -319,12 +324,19 @@ describe('NotificationService', () => {
     });
 
     it('scopes both counts exactly like getUnreadCount', async () => {
-      prisma.notification.count.mockResolvedValue(0);
-      await service.getUnreadCount(TEST_USER.id, TEST_ORG.id);
-      await service.getLaneUnreadCounts(TEST_USER.id, TEST_ORG.id);
-      const [unread, total, priority] = prisma.notification.count.mock.calls.map(c => c[0].where);
-      expect(total).toEqual(unread);
-      expect(priority).toEqual({ ...unread, AND: [...unread.AND, expect.anything()] });
+      // Both reads stamp `new Date()` into the snooze filter; without a frozen
+      // clock a millisecond tick between them makes the two scopes differ.
+      vi.useFakeTimers();
+      try {
+        prisma.notification.count.mockResolvedValue(0);
+        await service.getUnreadCount(TEST_USER.id, TEST_ORG.id);
+        await service.getLaneUnreadCounts(TEST_USER.id, TEST_ORG.id);
+        const [unread, total, priority] = prisma.notification.count.mock.calls.map(c => c[0].where);
+        expect(total).toEqual(unread);
+        expect(priority).toEqual({ ...unread, AND: [...unread.AND, expect.anything()] });
+      } finally {
+        vi.useRealTimers();
+      }
     });
   });
 
@@ -625,29 +637,65 @@ describe('NotificationService', () => {
       ]);
     }
 
-    it('createForStatusChange sends nothing to a subscriber who cannot see the issue', async () => {
-      hidePrivate();
-      prisma.notificationSubscription.findMany.mockResolvedValue([{ userId: TEST_USER.id }]);
+    const statusChange = (issue: typeof VISIBLE_ISSUE) => [
+      { issue: { ...issue, id: TEST_ISSUE.id }, newStatus: 'new', oldStatus: 'old' },
+    ];
 
-      const result = await service.createForStatusChange(
+    it('createForStatusChanges sends nothing to a subscriber who cannot see the issue', async () => {
+      hidePrivate();
+      prisma.notificationSubscription.findMany.mockResolvedValue([
+        { issueId: TEST_ISSUE.id, userId: TEST_USER.id },
+      ]);
+
+      const result = await service.createForStatusChanges(
         TEST_ORG.id,
-        TEST_ISSUE.id,
         TEST_USER_2.id,
-        'old',
-        'new',
+        statusChange(movedIssue),
       );
 
       expect(result).toEqual({ count: 0 });
       expect(prisma.notification.createMany).not.toHaveBeenCalled();
     });
 
-    it('createForStatusChange still notifies a subscriber who can see the issue', async () => {
-      prisma.notificationSubscription.findMany.mockResolvedValue([{ userId: TEST_USER.id }]);
+    it('createForStatusChanges still notifies a subscriber who can see the issue', async () => {
+      prisma.notificationSubscription.findMany.mockResolvedValue([
+        { issueId: TEST_ISSUE.id, userId: TEST_USER.id },
+        { issueId: TEST_ISSUE.id, userId: TEST_USER_2.id },
+      ]);
       prisma.notification.createMany.mockResolvedValue({ count: 1 });
 
-      await service.createForStatusChange(TEST_ORG.id, TEST_ISSUE.id, TEST_USER_2.id, 'a', 'b');
+      await service.createForStatusChanges(
+        TEST_ORG.id,
+        TEST_USER_2.id,
+        statusChange(VISIBLE_ISSUE),
+      );
 
-      expect(prisma.notification.createMany).toHaveBeenCalledTimes(1);
+      // The actor is not told about their own change.
+      const { data } = prisma.notification.createMany.mock.calls[0][0];
+      expect(data.map((d: { userId: string }) => d.userId)).toEqual([TEST_USER.id]);
+    });
+
+    it('drops a subscriber who was removed from the workspace', async () => {
+      prisma.organizationMember.findMany.mockResolvedValue([{ userId: TEST_USER_2.id }]);
+      expect(
+        await service.filterVisibleRecipients(TEST_ORG.id, TEST_ISSUE.id, [
+          TEST_USER.id,
+          TEST_USER_2.id,
+        ]),
+      ).toEqual([TEST_USER_2.id]);
+      expect(prisma.organizationMember.findMany.mock.calls[0][0].where.organizationId).toBe(
+        TEST_ORG.id,
+      );
+
+      // The bulk path shares the rule.
+      prisma.notification.createMany.mockResolvedValue({ count: 1 });
+      const issue = { ...VISIBLE_ISSUE, id: TEST_ISSUE.id };
+      await service.createForIssueAssignments(TEST_ORG.id, 'actor', [
+        { assigneeId: TEST_USER.id, issue },
+        { assigneeId: TEST_USER_2.id, issue },
+      ]);
+      const { data } = prisma.notification.createMany.mock.calls[0][0];
+      expect(data.map((d: { userId: string }) => d.userId)).toEqual([TEST_USER_2.id]);
     });
 
     it('notifyCommentSubscribers filters recipients (and so the emails) by visibility', async () => {

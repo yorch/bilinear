@@ -4,19 +4,46 @@ import { TransactionQueue } from './transaction-queue';
 // `db` is Dexie-backed (IndexedDB) — unavailable in the node test
 // environment, so we mock only the surface `transaction-queue.ts` touches.
 const dbMocks = {
+  bulkDelete: vi.fn().mockResolvedValue(undefined),
   delete: vi.fn().mockResolvedValue(undefined),
   put: vi.fn().mockResolvedValue(undefined),
 };
+/** What IndexedDB holds from earlier pages. */
+let stored: {
+  createdAt: string;
+  id: string;
+  orgId: string;
+  tabId?: string;
+  userId: string;
+}[] = [];
+let failRead = false;
 vi.mock('./db', () => ({
   db: {
     pendingTransactions: {
-      bulkDelete: vi.fn().mockResolvedValue(undefined),
+      bulkDelete: (...args: unknown[]) => dbMocks.bulkDelete(...args),
       delete: (...args: unknown[]) => dbMocks.delete(...args),
       put: (...args: unknown[]) => dbMocks.put(...args),
-      where: () => ({
-        equals: () => ({ sortBy: async () => [] }),
-        notEqual: () => ({ toArray: async () => [] }),
-      }),
+      update: async (id: string, changes: object) => {
+        stored = stored.map(r => (r.id === id ? { ...r, ...changes } : r));
+      },
+      where: () => {
+        const split = ([orgId, userId]: string[], mine: boolean) => {
+          if (failRead) {
+            throw new Error('IndexedDB is unavailable');
+          }
+          return stored.filter(r => (r.orgId === orgId && r.userId === userId) === mine);
+        };
+        return {
+          equals: (session: string[]) => ({
+            delete: async () => {
+              stored = split(session, false);
+            },
+            sortBy: async () =>
+              split(session, true).sort((a, b) => a.createdAt.localeCompare(b.createdAt)),
+          }),
+          notEqual: (session: string[]) => ({ toArray: async () => split(session, false) }),
+        };
+      },
     },
   },
 }));
@@ -47,6 +74,9 @@ describe('TransactionQueue', () => {
     gqlMock.mockReset();
     dbMocks.put.mockClear();
     dbMocks.delete.mockClear();
+    dbMocks.bulkDelete.mockClear();
+    stored = [];
+    failRead = false;
   });
 
   afterEach(() => {
@@ -260,5 +290,176 @@ describe('TransactionQueue', () => {
 
     expect(gqlMock).toHaveBeenCalledTimes(1);
     expect(onError).toHaveBeenCalledTimes(1);
+  });
+
+  describe('sessions', () => {
+    const me = { orgId: 'org-1', userId: 'user-1' };
+    const row = (id: string, createdAt: string, session = me) => ({
+      createdAt,
+      id,
+      mutation: `mutation ${id}`,
+      retryCount: 0,
+      variables: {},
+      ...session,
+    });
+    const sent = () => gqlMock.mock.calls.map(c => c[0]);
+    const settle = async () => {
+      for (let i = 0; i < 6; i++) {
+        await flushMicrotasks();
+      }
+    };
+
+    it("replays this session's stored writes oldest first and deletes other users'", async () => {
+      gqlMock.mockResolvedValue({ data: {} });
+      stored = [
+        row('second', '2026-01-02'),
+        row('first', '2026-01-01'),
+        row('foreign', '2026-01-01', { orgId: 'org-1', userId: 'user-2' }),
+        row('elsewhere', '2026-01-01', { orgId: 'org-2', userId: 'user-1' }),
+      ];
+
+      await TransactionQueue.hydrate(me);
+      await settle();
+
+      expect(sent()).toEqual(['mutation first', 'mutation second']);
+      // The user's own writes for another workspace wait until they return.
+      expect(dbMocks.bulkDelete).toHaveBeenCalledWith(['foreign']);
+    });
+
+    it("leaves an open tab's writes to it, and takes them over once it closes", async () => {
+      gqlMock.mockResolvedValue({ data: {} });
+      let close: () => void = () => {};
+      await new Promise<void>(resolve => {
+        void navigator.locks.request('bilinear:queue-tab:other', () => {
+          resolve();
+          return new Promise<void>(done => {
+            close = done;
+          });
+        });
+      });
+      stored = [
+        { ...row('theirs', '2026-01-01'), tabId: 'other' },
+        { ...row('orphan', '2026-01-02'), tabId: 'closed-long-ago' },
+      ];
+
+      await TransactionQueue.hydrate(me);
+      await settle();
+      expect(sent()).toEqual(['mutation orphan']);
+      // Marked as this tab's, so a tab starting now leaves it alone.
+      const claimed = stored.find(r => r.id === 'orphan')?.tabId;
+      expect(claimed).not.toBe('closed-long-ago');
+      const { held } = await navigator.locks.query();
+      expect(held?.map(l => l.name)).toContain(`bilinear:queue-tab:${claimed}`);
+
+      stored = stored.filter(r => r.id !== 'orphan');
+      close();
+      await vi.waitFor(() => expect(sent()).toEqual(['mutation orphan', 'mutation theirs']));
+    });
+
+    it('sends a stored write once when two tabs start together', async () => {
+      gqlMock.mockResolvedValue({ data: {} });
+      stored = [row('orphan', '2026-01-01')];
+      const tabs = [];
+      for (let i = 0; i < 2; i++) {
+        vi.resetModules();
+        tabs.push((await import('./transaction-queue')).TransactionQueue);
+      }
+      for (const tab of tabs) {
+        tab.setActiveSession(me);
+      }
+      await Promise.all(tabs.map(tab => tab.hydrate(me)));
+      await settle();
+      expect(sent()).toEqual(['mutation orphan']);
+    });
+
+    it('counts writes that carry no id', async () => {
+      TransactionQueue.pause();
+      new TransactionQueue().enqueue('mutation create', { input: { id: 'new' } });
+      expect(TransactionQueue.getPendingIds().size).toBe(0);
+      expect(TransactionQueue.pendingCount()).toBe(1);
+    });
+
+    it('can hydrate again after a failed read', async () => {
+      gqlMock.mockResolvedValue({ data: {} });
+      stored = [row('first', '2026-01-01')];
+      failRead = true;
+      await TransactionQueue.hydrate(me);
+      expect(sent()).toEqual([]);
+
+      failRead = false;
+      await TransactionQueue.hydrate(me);
+      await settle();
+      expect(sent()).toEqual(['mutation first']);
+    });
+
+    it('sends writes made while offline when the browser comes back online', async () => {
+      const target = new EventTarget();
+      vi.stubGlobal('window', target);
+      vi.stubGlobal('navigator', { onLine: false });
+      gqlMock.mockResolvedValue({ data: {} });
+      new TransactionQueue().enqueue('mutation offline', {});
+      await settle();
+      expect(gqlMock).not.toHaveBeenCalled();
+
+      vi.stubGlobal('navigator', { onLine: true });
+      target.dispatchEvent(new Event('online'));
+      await settle();
+      expect(sent()).toEqual(['mutation offline']);
+    });
+
+    it('never drops a write because the session lapsed', async () => {
+      gqlMock.mockResolvedValue({
+        errors: [{ extensions: { code: 'UNAUTHENTICATED' }, message: 'Not authenticated' }],
+      });
+      const onError = vi.fn();
+      new TransactionQueue().enqueue('mutation X', { id: 'i-1' }, { onError });
+      await settle();
+      expect(gqlMock).toHaveBeenCalledTimes(1);
+
+      expect(onError).not.toHaveBeenCalled();
+      expect(dbMocks.delete).not.toHaveBeenCalled();
+      expect(TransactionQueue.getPendingIds().size).toBe(1);
+
+      // Signed in again as the same user.
+      gqlMock.mockResolvedValue({ data: {} });
+      TransactionQueue.setActiveSession(me);
+      await settle();
+      expect(TransactionQueue.getPendingIds().size).toBe(0);
+    });
+
+    it('sends nothing while paused', async () => {
+      TransactionQueue.pause();
+      new TransactionQueue().enqueue('mutation X', {});
+      await settle();
+      expect(gqlMock).not.toHaveBeenCalled();
+      expect(dbMocks.put).toHaveBeenCalledTimes(1);
+    });
+
+    it('forgets the unsent writes in memory at sign-out', async () => {
+      gqlMock.mockImplementation(() => new Promise(() => {}));
+      new TransactionQueue().enqueue('mutation m', { id: 'issue-1' });
+      expect(TransactionQueue.getPendingIds()).toEqual(new Set(['issue-1']));
+      TransactionQueue.clearActiveSession();
+      expect(TransactionQueue.getPendingIds()).toEqual(new Set());
+    });
+
+    it("does not send one user's queued writes after another signs in", async () => {
+      let finish: (v: unknown) => void = () => {};
+      gqlMock.mockImplementationOnce(() => new Promise(resolve => (finish = resolve)));
+      gqlMock.mockResolvedValue({ data: {} });
+      const queue = new TransactionQueue();
+      queue.enqueue('mutation inflight', {});
+      queue.enqueue('mutation waiting', {});
+      await settle();
+
+      TransactionQueue.clearActiveSession();
+      queue.enqueue('mutation late', {});
+      TransactionQueue.setActiveSession({ orgId: 'org-1', userId: 'user-2' });
+      queue.enqueue('mutation theirs', {});
+      finish({ data: {} });
+      await settle();
+
+      expect(sent()).toEqual(['mutation inflight', 'mutation theirs']);
+    });
   });
 });

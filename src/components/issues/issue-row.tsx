@@ -27,6 +27,7 @@ const NOOP = () => {};
 
 export interface IssueRowData {
   assigneeId?: string | null;
+  createdAt?: string;
   cycleId?: string | null;
   dueDate?: string | null;
   estimate?: number | null;
@@ -36,6 +37,8 @@ export interface IssueRowData {
   priority: number;
   projectId?: string | null;
   snoozedUntilAt?: string | null;
+  /** Manual position; see `compareManualOrder`. */
+  sortOrder?: number;
   stateId: string;
   /** Owning team; lets a multi-team list tell whether a selection shares one. */
   teamId?: string;
@@ -58,8 +61,8 @@ interface IssueRowProps {
   allLabels: IssueLabel[];
   /** Whether this row is checked in bulk-selection mode. */
   checked?: boolean;
-  customFields?: DBCustomFieldDefinition[];
   /** Active custom-field definitions; only those whose column is visible render. */
+  customFields?: DBCustomFieldDefinition[];
   /**
    * The issue's cycle, when the list knows it. Lets the narrow cycle column
    * show a short "C2" with the full name as its tooltip.
@@ -381,7 +384,7 @@ export function IssueRow({
         // apart); the trigger clips at the track, and its title lists them all.
         // Only the FIRST label's name fits the track without truncating to
         // "Fea…", so the rest collapse to a "+N" chip whose tooltip lists them.
-        <div className="flex min-w-0 items-center gap-1 max-lg:hidden">
+        <div className="flex min-w-0 items-center gap-1 max-lg:hidden" data-property-cell="label">
           <div className="min-w-0 [&_button>span:not(:first-child)]:hidden [&_button]:max-w-full [&_button]:flex-nowrap [&_button]:overflow-hidden [&_button]:whitespace-nowrap">
             <LabelSelect
               forceOpen={openProperty === 'label'}
@@ -406,7 +409,7 @@ export function IssueRow({
 
       {/* Due date */}
       {visible('dueDate') && (
-        <div className="max-lg:hidden">
+        <div className="max-lg:hidden" data-property-cell="dueDate">
           <DueDatePicker
             forceOpen={openProperty === 'dueDate'}
             onChange={dueDate => onUpdate(issue.id, { dueDate })}
@@ -419,7 +422,7 @@ export function IssueRow({
 
       {/* Assignee */}
       {visible('assignee') && (
-        <div className="max-lg:hidden">
+        <div className="max-lg:hidden" data-property-cell="assignee">
           <AssigneeSelect
             forceOpen={openProperty === 'assignee'}
             onChange={assigneeId => onUpdate(issue.id, { assigneeId })}
@@ -442,12 +445,13 @@ export function IssueRow({
             // the name stays on the button for assistive tech and as the tooltip.
             cycle?.number !== undefined && 'relative [&_button>span]:sr-only',
           )}
+          data-property-cell="cycle"
           title={cycle?.label}
         >
           <CycleSelect
+            forceOpen={openProperty === 'cycle'}
             onChange={cycleId => onUpdate(issue.id, { cycleId })}
             onClose={onPropertyClosed}
-            open={openProperty === 'cycle'}
             teamId={teamId}
             value={issue.cycleId ?? null}
           />
@@ -465,11 +469,11 @@ export function IssueRow({
 
       {/* Estimate — only when team has estimation enabled */}
       {showEstimate && estimationType && (
-        <div className="max-lg:hidden">
+        <div className="max-lg:hidden" data-property-cell="estimate">
           <EstimatePicker
             estimationType={estimationType}
             forceOpen={openProperty === 'estimate'}
-            onChange={estimate => onUpdate(issue.id, { estimate: estimate ?? undefined })}
+            onChange={estimate => onUpdate(issue.id, { estimate })}
             onClose={onPropertyClosed}
             value={issue.estimate}
           />

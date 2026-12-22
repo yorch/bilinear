@@ -3,7 +3,7 @@ import { NextResponse } from 'next/server';
 import { env } from '@/server/lib/env';
 import { signWsTicket } from '@/server/lib/jwt';
 import { prisma } from '@/server/lib/prisma';
-import { requireAuthContext } from '@/server/middleware/auth';
+import { isSsoExempt, requireAuthContext } from '@/server/middleware/auth';
 
 /**
  * GET /api/auth/ws-ticket
@@ -41,7 +41,11 @@ export async function GET(req: NextRequest) {
   }
   const { ctx } = authResult;
 
-  const ticket = await signWsTicket({ orgId: ctx.orgId, userId: ctx.userId });
+  const ticket = await signWsTicket({
+    orgId: ctx.orgId,
+    ssoExempt: isSsoExempt(ctx),
+    userId: ctx.userId,
+  });
 
   return NextResponse.json(
     { orgId: ctx.orgId, ticket, userId: ctx.userId, wsUrl: env.WS_PUBLIC_URL },

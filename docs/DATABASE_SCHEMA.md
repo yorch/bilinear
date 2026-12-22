@@ -237,9 +237,9 @@ CREATE TABLE teams (
     cycle_auto_assign_completed BOOLEAN NOT NULL DEFAULT false,
 
     -- Auto-close/archive
-    auto_close_period       INT,  -- days, null=disabled
+    auto_close_period       INT,  -- months, null=disabled
     auto_close_state_id     UUID,  -- FK to workflow_states
-    auto_archive_period     INT,  -- days, null=disabled
+    auto_archive_period     INT,  -- months, null=disabled
     auto_close_child_issues     BOOLEAN NOT NULL DEFAULT false,
     auto_close_parent_issues    BOOLEAN NOT NULL DEFAULT false,
 
@@ -1824,6 +1824,9 @@ yarn db:seed                                   # schema is actually usable
 > the trigram index: it needs the `pg_trgm` extension and a `gin_trgm_ops`
 > opclass, neither of which the datamodel can declare, and it serves the
 > duplicate-suggestion fallback for Chinese/Japanese/Thai titles.
+>
+> CI enforces this with `node scripts/check-schema-drift.mjs`, which allows
+> exactly those two statements and fails on anything else.
 >
 > The check still has teeth. Treat *any other* statement in the output as real
 > drift. Anything Prisma **can** express — a column, a type, a nullability

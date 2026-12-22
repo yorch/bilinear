@@ -32,3 +32,12 @@ export async function readSessionClaim(): Promise<AccessTokenPayload | null> {
     return null;
   }
 }
+
+/**
+ * Whether the browser holds a refresh token, valid or not. A server component
+ * cannot set cookies, so it cannot use one; `/login` hands such a visitor to
+ * `GET /api/auth/refresh`. That is why every guard just redirects to `/login`.
+ */
+export async function hasRefreshCookie(): Promise<boolean> {
+  return (await cookies()).has('refresh_token');
+}

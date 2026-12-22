@@ -1,30 +1,27 @@
 import { GraphQLError } from 'graphql';
 import type { Comment, CommentReaction } from '../../../generated/prisma';
 import { logger } from '../../lib/logger';
-import {
-  requireAuth,
-  requireIssueAccessNotGuestOrOwn,
-  requireTeamMember,
-} from '../../middleware/auth';
+import { requireAuth, requireIssueAccessNotGuestOrOwn } from '../../middleware/auth';
 import type { CommentCreateInput, CommentUpdateInput } from '../../services/comment.service';
-import { extractMentionedUserIds } from '../../services/comment.service';
+import { announceComment, notifyMentioned } from '../../services/comment-effects';
 import type { GraphQLContext } from '../context';
 
 /** Verifies org + team access for a comment via CommentService.findAccessTarget,
- *  then chains the existing requireTeamMember middleware. Must be called after
- *  requireAuth(ctx) so ctx.userId and ctx.orgId are non-null. */
+ *  then applies the issue's own access rule: a guest only reaches comments on
+ *  issues they created or are assigned to. Must be called after requireAuth(ctx)
+ *  so ctx.userId and ctx.orgId are non-null. */
 async function requireCommentAccess(
   ctx: GraphQLContext & { userId: string; orgId: string },
   commentId: string,
-): Promise<{ issueId: string }> {
+): Promise<{ issueId: string; teamId: string }> {
   const target = await ctx.services.comment.findAccessTarget(commentId, ctx.orgId);
   if (!target) {
     throw new GraphQLError('Comment not found', {
       extensions: { code: 'NOT_FOUND' },
     });
   }
-  await requireTeamMember(ctx.prisma, target.teamId, ctx.userId, ctx.orgId);
-  return { issueId: target.issueId };
+  await requireIssueAccessNotGuestOrOwn(ctx.prisma, target, ctx.userId, ctx.orgId);
+  return { issueId: target.issueId, teamId: target.teamId };
 }
 
 function handleCommentError(err: unknown): never {
@@ -99,43 +96,18 @@ export const commentResolvers = {
       } catch (err) {
         handleCommentError(err);
       }
-      const sync = await ctx.services.sync.createSyncAction(
-        ctx.orgId,
-        'I',
-        'Comment',
-        comment.id,
+      const sync = await announceComment(ctx.services, {
         comment,
-      );
-
-      // Notify subscribers
-      const subscriberResult = await ctx.services.notification
-        .notifyCommentSubscribers(ctx.orgId, comment.issueId, ctx.userId, comment.id)
-        .catch(() => undefined); // non-fatal
-
-      // Mention notifications: parse @user mentions out of the comment's
-      // TipTap doc (bodyData) and notify anyone mentioned who isn't already
-      // an issue subscriber (subscribers were already notified above via
-      // notifyCommentSubscribers). Membership filtering + fan-out lives in
-      // NotificationService.notifyMentions (a Resolver→Service violation to
-      // keep inline here) — fire-and-forget, matching every other side
-      // effect on this path.
-      void ctx.services.notification
-        .notifyMentions({
-          actorId: ctx.userId,
-          excerpt: comment.body.slice(0, 200),
-          issueId: issue.id,
-          mentionedUserIds: extractMentionedUserIds(input.bodyData),
-          orgId: ctx.orgId,
-          // The reply target already got an ISSUE_COMMENTED row above.
-          skipUserIds: subscriberResult?.replyToUserId ? [subscriberResult.replyToUserId] : [],
-          teamId: issue.teamId,
-        })
-        .catch(err => logger.error({ err }, 'Failed to create mention notifications'));
-
-      // Webhook fan-out — fire-and-forget, scoped to the issue's team.
-      void ctx.services.webhook
-        .dispatchEvent(ctx.orgId, 'comment.created', comment, issue.teamId)
-        .catch(err => logger.error({ err }, 'webhook dispatch failed: comment.created'));
+        orgId: ctx.orgId,
+        teamId: issue.teamId,
+      });
+      void ctx.services.automation
+        .evaluateForIssue(
+          ctx.orgId,
+          { commentId: comment.id, issue, type: 'comment_created' },
+          ctx.userId,
+        )
+        .catch(err => logger.error({ err }, 'automation evaluate failed: comment_created'));
 
       return { comment, lastSyncId: sync.id.toString(), success: true };
     },
@@ -251,9 +223,13 @@ export const commentResolvers = {
       ctx: GraphQLContext,
     ) => {
       requireAuth(ctx);
-      await requireCommentAccess(ctx, id);
+      const { teamId } = await requireCommentAccess(ctx, id);
       try {
-        const comment = await ctx.services.comment.update(id, ctx.userId, input);
+        const { comment, newlyMentionedUserIds } = await ctx.services.comment.update(
+          id,
+          ctx.userId,
+          input,
+        );
         const sync = await ctx.services.sync.createSyncAction(
           ctx.orgId,
           'U',
@@ -261,12 +237,18 @@ export const commentResolvers = {
           comment.id,
           comment,
         );
-        const issue = await ctx.services.issue.findById(comment.issueId);
-        if (issue) {
-          void ctx.services.webhook
-            .dispatchEvent(ctx.orgId, 'comment.updated', comment, issue.teamId)
-            .catch(err => logger.error({ err }, 'webhook dispatch failed: comment.updated'));
-        }
+        notifyMentioned(ctx.services, {
+          comment,
+          // An edit notifies nobody else, so a subscriber who is newly mentioned
+          // has not heard about it any other way.
+          includeSubscribers: true,
+          mentionedUserIds: newlyMentionedUserIds,
+          orgId: ctx.orgId,
+          teamId,
+        });
+        void ctx.services.webhook
+          .dispatchEvent(ctx.orgId, 'comment.updated', comment, teamId)
+          .catch(err => logger.error({ err }, 'webhook dispatch failed: comment.updated'));
         return { comment, lastSyncId: sync.id.toString(), success: true };
       } catch (err) {
         handleCommentError(err);

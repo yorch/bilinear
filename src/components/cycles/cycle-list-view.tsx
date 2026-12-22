@@ -21,6 +21,7 @@ import { SegmentedControl } from '@/components/ui/segmented-control';
 import { useFormatters } from '@/hooks/use-formatters';
 import { useRetryableFetch } from '@/hooks/use-retryable-fetch';
 import { useTranslations } from '@/hooks/use-translations';
+import { getCycleDisplayName } from '@/lib/cycle-utils';
 import type { DBCycle } from '@/lib/db';
 import { gqlQuery } from '@/lib/graphql';
 import { CYCLES_PROGRESS_QUERY } from '@/lib/graphql-queries';
@@ -41,10 +42,6 @@ interface ServerProgress {
 }
 
 type ProgressByCycle = Map<string, ServerProgress>;
-
-function getCycleDisplayName(cycle: DBCycle, t: ReturnType<typeof useTranslations>): string {
-  return cycle.name || t('cycles.defaultName', { number: cycle.number });
-}
 
 type CycleStatus = 'active' | 'completed' | 'upcoming';
 

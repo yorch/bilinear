@@ -13,7 +13,7 @@ import { typeDefs } from '@/server/graphql/schema';
 import { env } from '@/server/lib/env';
 import { computeOperationComplexity, MAX_QUERY_COMPLEXITY } from '@/server/lib/graphql-complexity';
 import { logger, runWithRequestContext } from '@/server/lib/logger';
-import { isOriginStringAllowed } from '@/server/lib/request-security';
+import { isOriginStringAllowed, rateLimitKeyIp } from '@/server/lib/request-security';
 import {
   buildRateLimitedResponse,
   checkFixedWindow,
@@ -255,6 +255,8 @@ const handler = startServerAndCreateNextHandler<NextRequest, GraphQLContext>(ser
 
 /** Per-IP cap on unauthenticated GraphQL requests (fixed one-minute window). */
 const ANON_REQUESTS_PER_MINUTE = 120;
+/** Cap on the bucket all anonymous traffic shares when client IPs are unknown. */
+const ANON_REQUESTS_PER_MINUTE_UNKNOWN_IP = 1200;
 
 async function handleRequest(req: NextRequest): Promise<Response> {
   // Build context once — createContext only reads headers/cookies, never the body.
@@ -277,12 +279,13 @@ async function handleRequest(req: NextRequest): Promise<Response> {
     // roadmap password check runs scrypt per attempt, so without this an
     // unauthenticated caller had both an unlimited password oracle and a
     // cheap CPU-exhaustion vector. Login and verify keep their own tighter
-    // per-email limits on top. No client IP (direct exposure without a
-    // socket address) means no key to count on, so the request proceeds.
-    if (!ctx.userId && ctx.clientIp) {
+    // per-email limits on top. With no trusted client IP everyone shares one
+    // bucket with a larger cap, so the limiter never switches off.
+    if (!ctx.userId) {
+      const { ip, known } = rateLimitKeyIp(req);
       const { exceeded } = await checkFixedWindow(
-        `rl:anon:${ctx.clientIp}`,
-        ANON_REQUESTS_PER_MINUTE,
+        `rl:anon:${ip}`,
+        known ? ANON_REQUESTS_PER_MINUTE : ANON_REQUESTS_PER_MINUTE_UNKNOWN_IP,
         60,
       );
       if (exceeded) {

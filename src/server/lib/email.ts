@@ -177,6 +177,7 @@ export async function sendMagicLinkEmail(
 export async function sendOrganizationInviteEmail(params: {
   to: string;
   organizationName: string;
+  expiryDays: number;
   inviterName: string | null;
   inviteUrl: string;
   locale?: string | null;
@@ -186,6 +187,8 @@ export async function sendOrganizationInviteEmail(params: {
   const { locale } = params;
   const safeOrg = escapeHtml(params.organizationName);
   const safeInviter = params.inviterName ? escapeHtml(params.inviterName) : null;
+
+  const expiry = emailT(locale, 'email.invite.expiry', { count: params.expiryDays });
 
   // Two keys rather than an "someone" placeholder: the inviter is unknown
   // only when their account was deleted since (the FK is SET NULL), and
@@ -203,12 +206,13 @@ export async function sendOrganizationInviteEmail(params: {
       <h2 style="font-size:20px;font-weight:600;margin-bottom:8px">${emailT(locale, 'email.invite.heading', { appName: escapeHtml(appName) })}</h2>
       <p style="color:#374151">${emailT(locale, bodyKey, bodyParams)}</p>
       ${ctaButton(params.inviteUrl, emailT(locale, 'email.invite.cta'))}
-      <p style="color:#6b7280;font-size:13px">${emailT(locale, 'email.invite.expiry')}</p>
+      <p style="color:#6b7280;font-size:13px">${expiry}</p>
     `,
       locale,
     ),
     subject: emailT(locale, 'email.invite.subject', { organization: params.organizationName }),
     text: emailT(locale, 'email.invite.textBody', {
+      expiry,
       organization: params.organizationName,
       url: params.inviteUrl,
     }),

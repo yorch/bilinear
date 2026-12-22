@@ -19,23 +19,27 @@ import {
   verticalListSortingStrategy,
 } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
-import { ChevronDown, ChevronRight, Columns3 } from 'lucide-react';
-import { useState } from 'react';
+import { ChevronDown, ChevronRight, Columns3, GripVertical } from 'lucide-react';
+import { useEffect, useState } from 'react';
 import { LabelDot } from '@/components/properties/label-select';
 import { PriorityIcon, priorityLabelKey } from '@/components/properties/priority-icon';
 import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
 import { ColorDot } from '@/components/ui/color-dot';
 import { EmptyState } from '@/components/ui/empty-state';
 import { UserAvatar } from '@/components/ui/user-avatar';
+import { useClearOnEscape } from '@/hooks/use-clear-on-escape';
 import { useFormatters } from '@/hooks/use-formatters';
 import { usePending } from '@/hooks/use-pending-ids';
 import { useTranslations } from '@/hooks/use-translations';
 import type { DBWorkflowState } from '@/lib/db';
+import { compareManualOrder, planReorder } from '@/lib/issue-order';
 import { getDueDateColor } from '@/lib/issue-utils';
 import { cn } from '@/lib/utils';
 import { useStore } from '@/providers/store-provider';
 import type { IssueLabel, IssueUser } from '@/types/issues';
 import type { IssueRowData } from './issue-row';
+import { NoMatchingIssues } from './no-matching-issues';
 
 // ─── Types ──────────────────────────────────────────────────────────────────
 
@@ -44,8 +48,13 @@ export type BoardSwimlaneBy = 'assignee' | 'priority' | 'none';
 
 interface BoardViewProps {
   groupBy: BoardGroupBy;
+  /** True when a filter is narrowing the board: empty is then "no match", not "no issues". */
+  hasActiveFilters?: boolean;
   issues: IssueRowData[];
   labels: IssueLabel[];
+  /** Lets a reorder among tied cards go out as one mutation instead of one per card. */
+  onBulkUpdate?: (ids: string[], patch: Record<string, unknown>) => void;
+  onClearFilters?: () => void;
   onOpen: (id: string) => void;
   onSelect: (id: string) => void;
   onUpdate: (id: string, patch: Record<string, unknown>) => void;
@@ -62,27 +71,30 @@ interface Column {
   label: string;
 }
 
+/** One horizontal band of columns. The flat board is a single lane with no id. */
+interface Lane {
+  columns: Column[];
+  id: string | null;
+  issueCount: number;
+  label: string;
+}
+
+/** Every lane repeats the same columns, so a drop target is only unique with its lane. */
+function dropIdOf(laneId: string | null, columnId: string): string {
+  return `column:${laneId ?? ''}:${columnId}`;
+}
+
 // ─── Card component ─────────────────────────────────────────────────────────
 
 interface BoardCardProps {
   isDragging?: boolean;
   issue: IssueRowData;
   multiSelected: boolean;
-  onOpen: () => void;
-  onSelect: () => void;
   selected: boolean;
   users: IssueUser[];
 }
 
-function BoardCardInner({
-  issue,
-  users,
-  selected,
-  multiSelected,
-  onSelect,
-  onOpen,
-  isDragging,
-}: BoardCardProps) {
+function BoardCardInner({ issue, users, selected, multiSelected, isDragging }: BoardCardProps) {
   const t = useTranslations();
   const { formatDueDate } = useFormatters();
   const pending = usePending(issue.id);
@@ -91,9 +103,9 @@ function BoardCardInner({
   const stateType = workflowStateStore.findById(issue.stateId)?.type;
 
   return (
-    <button
+    <div
       className={cn(
-        'w-full cursor-pointer rounded-lg border border-border bg-card p-3 text-left shadow-e1 transition-shadow hover:shadow-e2',
+        'w-full rounded-lg border border-border bg-card p-3 text-left shadow-e1 transition-shadow hover:shadow-e2',
         selected
           ? 'border-brand ring-1 ring-brand'
           : multiSelected
@@ -103,9 +115,6 @@ function BoardCardInner({
         // in motion; a card at rest stays neutral.
         isDragging && 'rotate-2 shadow-e3 ring-1 ring-brand',
       )}
-      onClick={onSelect}
-      onDoubleClick={onOpen}
-      type="button"
     >
       {/* Issue identifier & priority */}
       <div className="mb-1.5 flex items-center gap-1.5">
@@ -157,7 +166,7 @@ function BoardCardInner({
           {formatDueDate(issue.dueDate)}
         </div>
       )}
-    </button>
+    </div>
   );
 }
 
@@ -166,6 +175,8 @@ function BoardCardInner({
 interface SortableCardProps extends Omit<BoardCardProps, 'isDragging'> {
   columnIssueIds: string[];
   onMultiSelect: (e: React.MouseEvent, issueId: string, columnIssueIds: string[]) => void;
+  onOpen: () => void;
+  onSelect: () => void;
 }
 
 function SortableCard({
@@ -179,9 +190,15 @@ function SortableCard({
   columnIssueIds,
 }: SortableCardProps) {
   const t = useTranslations();
-  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
-    id: issue.id,
-  });
+  const {
+    attributes,
+    isDragging,
+    listeners,
+    setActivatorNodeRef,
+    setNodeRef,
+    transform,
+    transition,
+  } = useSortable({ id: issue.id });
 
   const style = {
     opacity: isDragging ? 0.4 : 1,
@@ -201,32 +218,36 @@ function SortableCard({
   };
 
   return (
-    // biome-ignore lint/a11y/useSemanticElements: dnd-kit's attributes spread supplies role="button"/tabIndex for the keyboard drag handle
-    <div
-      ref={setNodeRef}
-      style={style}
-      {...attributes}
-      {...listeners}
-      aria-label={t('issues.moveIssue', { identifier: issue.identifier })}
-      role="button"
-      tabIndex={0}
-    >
+    // The whole card drags by mouse or touch. From the keyboard only the grip
+    // starts a drag: it is the sensor's activator node, so Enter on the open
+    // button opens the issue instead of picking the card up.
+    <div className="group/card" ref={setNodeRef} style={style} {...listeners}>
       <BoardCardInner
         isDragging={isDragging}
         issue={issue}
         multiSelected={multiSelected}
-        onOpen={onOpen}
-        onSelect={() => {}} // handled via wrapper click
         selected={selected}
         users={users}
       />
-      {/* Invisible overlay to intercept clicks without interfering with DnD listeners */}
+      {/* Covers the card: one control opens it, and the content stays plain text. */}
       <button
-        aria-label={t('issues.openIssue')}
-        className="absolute inset-0 cursor-pointer bg-transparent"
+        aria-label={t('issues.openIssueNamed', {
+          identifier: issue.identifier,
+          title: issue.title,
+        })}
+        className="absolute inset-0 cursor-pointer rounded-lg bg-transparent"
         onClick={handleClick}
         type="button"
       />
+      <button
+        {...attributes}
+        aria-label={t('issues.moveIssue', { identifier: issue.identifier })}
+        className="absolute top-1.5 right-1.5 cursor-grab rounded p-0.5 text-muted-foreground opacity-0 focus-visible:opacity-100 group-hover/card:opacity-100"
+        ref={setActivatorNodeRef}
+        type="button"
+      >
+        <GripVertical className="h-3.5 w-3.5" />
+      </button>
     </div>
   );
 }
@@ -235,6 +256,7 @@ function SortableCard({
 
 function BoardColumn({
   column,
+  dropId,
   users,
   selectedId,
   selectedIds,
@@ -243,6 +265,7 @@ function BoardColumn({
   onMultiSelect,
 }: {
   column: Column;
+  dropId: string;
   users: IssueUser[];
   selectedId: string | null;
   selectedIds: Set<string>;
@@ -251,7 +274,7 @@ function BoardColumn({
   onMultiSelect: (e: React.MouseEvent, issueId: string, columnIssueIds: string[]) => void;
 }) {
   const t = useTranslations();
-  const { setNodeRef } = useDroppable({ id: column.id });
+  const { setNodeRef } = useDroppable({ id: dropId });
   const columnIssueIds = column.issues.map(i => i.id);
 
   return (
@@ -294,10 +317,7 @@ function BoardColumn({
 // ─── Swimlane component ──────────────────────────────────────────────────────
 
 interface BoardSwimlaneProps {
-  columns: Omit<Column, 'issues'>[];
-  groupBy: BoardGroupBy;
-  issues: IssueRowData[];
-  label: string;
+  lane: Lane;
   onMultiSelect: (e: React.MouseEvent, issueId: string, columnIssueIds: string[]) => void;
   onOpen: (id: string) => void;
   onSelect: (id: string) => void;
@@ -307,10 +327,7 @@ interface BoardSwimlaneProps {
 }
 
 function BoardSwimlane({
-  label,
-  issues,
-  columns,
-  groupBy,
+  lane,
   users,
   selectedId,
   selectedIds,
@@ -319,10 +336,6 @@ function BoardSwimlane({
   onMultiSelect,
 }: BoardSwimlaneProps) {
   const [collapsed, setCollapsed] = useState(false);
-
-  // Reuse the same assignment logic as the flat board to ensure consistency
-  // (especially for 'assignee' groupBy where col.id is a user ID, not a stateId)
-  const swimlaneColumns = assignIssuesToColumns(columns, issues, groupBy);
 
   return (
     <div className="mb-4">
@@ -337,15 +350,16 @@ function BoardSwimlane({
         ) : (
           <ChevronDown className="h-4 w-4 text-muted-foreground" />
         )}
-        <span className="text-sm font-semibold text-foreground-secondary">{label}</span>
-        <span className="text-xs text-muted-foreground">({issues.length})</span>
+        <span className="text-sm font-semibold text-foreground-secondary">{lane.label}</span>
+        <span className="text-xs text-muted-foreground">({lane.issueCount})</span>
       </button>
 
       {!collapsed && (
         <div className="flex gap-4 overflow-x-auto pb-4 pl-6">
-          {swimlaneColumns.map(col => (
+          {lane.columns.map(col => (
             <BoardColumn
               column={col}
+              dropId={dropIdOf(lane.id, col.id)}
               key={col.id}
               onMultiSelect={onMultiSelect}
               onOpen={onOpen}
@@ -409,13 +423,7 @@ function assignIssuesToColumns(
     let colIssues: IssueRowData[];
 
     if (groupBy === 'status') {
-      colIssues = issues
-        .filter(i => i.stateId === def.id)
-        .sort(
-          (a, b) =>
-            ((a as { sortOrder?: number }).sortOrder ?? 0) -
-            ((b as { sortOrder?: number }).sortOrder ?? 0),
-        );
+      colIssues = issues.filter(i => i.stateId === def.id).sort(compareManualOrder);
     } else if (groupBy === 'assignee') {
       colIssues =
         def.id === 'unassigned'
@@ -430,9 +438,27 @@ function assignIssuesToColumns(
   });
 }
 
+/** The change that moves an issue under `targetId` of a column or lane grouped by `by`; {} if already there. */
+function groupPatch(
+  issue: IssueRowData,
+  by: BoardGroupBy,
+  targetId: string,
+): Record<string, unknown> {
+  if (by === 'status') {
+    return issue.stateId === targetId ? {} : { stateId: targetId };
+  }
+  if (by === 'assignee') {
+    const assigneeId = targetId === 'unassigned' ? null : targetId;
+    return (issue.assigneeId ?? null) === assigneeId ? {} : { assigneeId };
+  }
+  const priority = parseInt(targetId.replace('priority-', ''), 10);
+  return issue.priority === priority ? {} : { priority };
+}
+
 // ─── Main Board View ────────────────────────────────────────────────────────
 
 export function BoardView({
+  hasActiveFilters,
   issues,
   states,
   users,
@@ -441,6 +467,8 @@ export function BoardView({
   selectedId,
   onSelect,
   onOpen,
+  onBulkUpdate,
+  onClearFilters,
   onUpdate,
 }: BoardViewProps) {
   const t = useTranslations();
@@ -449,6 +477,25 @@ export function BoardView({
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   // Track the last-clicked issue id per column for shift-click range select
   const [lastClickedId, setLastClickedId] = useState<string | null>(null);
+
+  const clearSelection = () => {
+    setSelectedIds(new Set());
+    setLastClickedId(null);
+  };
+
+  // A card that was filtered out, archived or deleted must leave the selection,
+  // or the next multi-card drag would change issues nobody can see.
+  const presentIds = new Set(issues.map(i => i.id));
+  const presentKey = [...presentIds].sort().join(',');
+  // biome-ignore lint/correctness/useExhaustiveDependencies: presentKey is the change signal for presentIds
+  useEffect(() => {
+    setSelectedIds(prev => {
+      const kept = [...prev].filter(id => presentIds.has(id));
+      return kept.length === prev.size ? prev : new Set(kept);
+    });
+  }, [presentKey]);
+
+  useClearOnEscape(selectedIds.size > 0 && activeId === null, clearSelection);
 
   const mouseSensor = useSensor(MouseSensor, {
     activationConstraint: { distance: 8 },
@@ -466,55 +513,34 @@ export function BoardView({
     t(priorityLabelKey(p)),
   );
 
-  // Build full columns (with issues) for flat board mode
-  const columns: Column[] = assignIssuesToColumns(colDefs, issues, groupBy);
-
   // Determine if swimlanes should be active
   const useSwimlanes = swimlaneBy != null && swimlaneBy !== 'none' && swimlaneBy !== groupBy;
 
-  // Build swimlane groups when needed
-  const swimlaneGroups: {
-    id: string;
-    label: string;
-    issues: IssueRowData[];
-  }[] = useSwimlanes
-    ? (() => {
-        if (swimlaneBy === 'assignee') {
-          const unassigned = issues.filter(i => !i.assigneeId);
-          const groups: {
-            id: string;
-            label: string;
-            issues: IssueRowData[];
-          }[] = [];
-          if (unassigned.length > 0) {
-            groups.push({
-              id: 'unassigned',
-              issues: unassigned,
-              label: t('issues.unassigned'),
-            });
-          }
-          for (const user of users) {
-            const userIssues = issues.filter(i => i.assigneeId === user.id);
-            if (userIssues.length > 0) {
-              groups.push({
-                id: user.id,
-                issues: userIssues,
-                label: user.displayName,
-              });
-            }
-          }
-          return groups;
-        }
-        // swimlaneBy === 'priority'
-        return [1, 2, 3, 4, 0]
-          .map(p => ({
-            id: `priority-${p}`,
-            issues: issues.filter(i => i.priority === p),
-            label: t(priorityLabelKey(p)),
-          }))
-          .filter(g => g.issues.length > 0);
-      })()
-    : [];
+  const lanes: Lane[] = useSwimlanes
+    ? buildColumnDefs(swimlaneBy, states, users, t('issues.unassigned'), p =>
+        t(priorityLabelKey(p)),
+      )
+        .map(def => ({
+          def,
+          laneIssues: issues.filter(
+            i => Object.keys(groupPatch(i, swimlaneBy, def.id)).length === 0,
+          ),
+        }))
+        .filter(({ laneIssues }) => laneIssues.length > 0)
+        .map(({ def, laneIssues }) => ({
+          columns: assignIssuesToColumns(colDefs, laneIssues, groupBy),
+          id: def.id,
+          issueCount: laneIssues.length,
+          label: def.label,
+        }))
+    : [
+        {
+          columns: assignIssuesToColumns(colDefs, issues, groupBy),
+          id: null,
+          issueCount: issues.length,
+          label: '',
+        },
+      ];
 
   // ── Multi-select handlers ────────────────────────────────────────────────
 
@@ -566,70 +592,61 @@ export function BoardView({
     const draggedId = String(active.id);
     const overId = String(over.id);
 
-    // Find which column the dragged card landed in
-    const targetColumn = columns.find(
-      col => col.id === overId || col.issues.some(i => i.id === overId),
-    );
-    if (!targetColumn) {
+    // Find the lane and column the card landed in: dropped on the column itself
+    // or on one of its cards.
+    const target = lanes
+      .flatMap(lane => lane.columns.map(column => ({ column, laneId: lane.id })))
+      .find(
+        ({ column, laneId }) =>
+          dropIdOf(laneId, column.id) === overId || column.issues.some(i => i.id === overId),
+      );
+    if (!target) {
       return;
     }
 
-    // Build patch for a single issue based on target column
     const buildPatch = (issueId: string): Record<string, unknown> => {
       const issue = issues.find(i => i.id === issueId);
       if (!issue) {
         return {};
       }
-
-      const patch: Record<string, unknown> = {};
-
-      if (groupBy === 'status' && issue.stateId !== targetColumn.id) {
-        patch.stateId = targetColumn.id;
-      } else if (groupBy === 'assignee') {
-        const newAssigneeId = targetColumn.id === 'unassigned' ? null : targetColumn.id;
-        if ((issue.assigneeId ?? null) !== newAssigneeId) {
-          patch.assigneeId = newAssigneeId;
-        }
-      } else if (groupBy === 'priority') {
-        const newPriority = parseInt(targetColumn.id.replace('priority-', ''), 10);
-        if (issue.priority !== newPriority) {
-          patch.priority = newPriority;
-        }
-      }
-
-      return patch;
+      return {
+        ...groupPatch(issue, groupBy, target.column.id),
+        ...(useSwimlanes && target.laneId !== null
+          ? groupPatch(issue, swimlaneBy, target.laneId)
+          : {}),
+      };
     };
 
-    const isMultiDrag = selectedIds.has(draggedId) && selectedIds.size > 1;
-
-    if (isMultiDrag) {
-      // Apply patch to all selected issues
+    if (selectedIds.has(draggedId) && selectedIds.size > 1) {
       for (const id of selectedIds) {
         const patch = buildPatch(id);
         if (Object.keys(patch).length > 0) {
           onUpdate(id, patch);
         }
       }
-      setSelectedIds(new Set());
-    } else {
-      // Single drag — also handle within-column reorder
-      const patch = buildPatch(draggedId);
+      clearSelection();
+      return;
+    }
 
-      if (overId !== targetColumn.id && overId !== draggedId) {
-        const colIssues = targetColumn.issues.filter(i => i.id !== draggedId);
-        const overIndex = colIssues.findIndex(i => i.id === overId);
-        if (overIndex >= 0) {
-          const prev = colIssues[overIndex - 1];
-          const next = colIssues[overIndex];
-          const prevOrder = (prev as { sortOrder?: number })?.sortOrder ?? 0;
-          const nextOrder = (next as { sortOrder?: number })?.sortOrder ?? prevOrder + 1;
-          patch.sortOrder = (prevOrder + nextOrder) / 2;
+    const patch = buildPatch(draggedId);
+    // Manual order is what status columns are drawn in; other groupings keep the
+    // caller's order, so a position there would be written and never shown.
+    if (groupBy === 'status') {
+      const overCard = target.column.issues.some(i => i.id === overId) ? overId : null;
+      for (const { ids, sortOrder } of planReorder(target.column.issues, draggedId, overCard)) {
+        if (ids.length === 1 && ids[0] === draggedId) {
+          patch.sortOrder = sortOrder;
+        } else if (onBulkUpdate) {
+          onBulkUpdate(ids, { sortOrder });
+        } else {
+          for (const id of ids) {
+            onUpdate(id, { sortOrder });
+          }
         }
       }
-
-      if (Object.keys(patch).length > 0) {
-        onUpdate(draggedId, patch);
-      }
+    }
+    if (Object.keys(patch).length > 0) {
+      onUpdate(draggedId, patch);
     }
   };
 
@@ -637,6 +654,11 @@ export function BoardView({
   const isDraggingMultiple = activeId != null && selectedIds.has(activeId) && selectedIds.size > 1;
 
   if (issues.length === 0) {
+    if (hasActiveFilters) {
+      return (
+        <NoMatchingIssues icon={<Columns3 className="h-5 w-5" />} onClearFilters={onClearFilters} />
+      );
+    }
     return (
       <EmptyState
         className="flex-1"
@@ -650,15 +672,22 @@ export function BoardView({
 
   return (
     <DndContext onDragEnd={handleDragEnd} onDragStart={handleDragStart} sensors={sensors}>
+      {selectedIds.size > 0 && (
+        <div className="flex items-center gap-2 px-4 pt-3">
+          <span className="text-xs text-muted-foreground" role="status">
+            {t('issues.selectedCount', { count: selectedIds.size })}
+          </span>
+          <Button onClick={clearSelection} size="sm" type="button" variant="ghost">
+            {t('issues.clearSelection')}
+          </Button>
+        </div>
+      )}
       {useSwimlanes ? (
         <div className="p-4">
-          {swimlaneGroups.map(group => (
+          {lanes.map(lane => (
             <BoardSwimlane
-              columns={colDefs}
-              groupBy={groupBy}
-              issues={group.issues}
-              key={group.id}
-              label={group.label}
+              key={lane.id}
+              lane={lane}
               onMultiSelect={handleMultiSelect}
               onOpen={onOpen}
               onSelect={onSelect}
@@ -670,9 +699,10 @@ export function BoardView({
         </div>
       ) : (
         <div className="flex gap-4 overflow-x-auto p-4">
-          {columns.map(column => (
+          {lanes[0]?.columns.map(column => (
             <BoardColumn
               column={column}
+              dropId={dropIdOf(null, column.id)}
               key={column.id}
               onMultiSelect={handleMultiSelect}
               onOpen={onOpen}
@@ -698,8 +728,6 @@ export function BoardView({
               isDragging
               issue={activeIssue}
               multiSelected={false}
-              onOpen={() => {}}
-              onSelect={() => {}}
               selected={false}
               users={users}
             />

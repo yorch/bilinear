@@ -394,11 +394,13 @@ export interface DBPendingTransaction {
    * Org and user the transaction was enqueued under. `hydrate()` filters
    * persisted rows to the active session so a sign-out + sign-in (same
    * browser, different account) doesn't replay the previous user's
-   * mutations under the new user's auth cookies. Rows from other sessions
-   * are deleted on hydrate to keep the table from growing unbounded.
+   * mutations under the new user's auth cookies. Other users' rows are
+   * deleted on hydrate.
    */
   orgId: string;
   retryCount: number;
+  /** The tab that will send it, for as long as that tab is open. */
+  tabId?: string;
   userId: string;
   variables: Record<string, unknown>;
 }

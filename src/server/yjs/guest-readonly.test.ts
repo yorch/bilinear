@@ -25,6 +25,7 @@ vi.mock('@/server/lib/prisma', () => ({
   prisma: {
     document: {
       findFirst: async () => ({ contentState: null, id: DOC_ID, teamId: TEAM_ID }),
+      findUnique: async () => ({ content: null }),
       update: async () => {
         stored.updates++;
       },

@@ -11,6 +11,10 @@ services:
     # Reached only via Traefik in this overlay — clear the inherited
     # host port mapping from docker-compose.prod.yml.
     ports: !reset []
+    environment:
+      # The same-origin paths routed to `ws` and `yjs` below.
+      WS_PUBLIC_URL: ${WS_PUBLIC_URL:-/ws}
+      YJS_PUBLIC_URL: ${YJS_PUBLIC_URL:-/collab}
     networks:
       - default
       - traefik

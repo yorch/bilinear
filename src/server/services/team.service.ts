@@ -1,16 +1,24 @@
-import type {
-  Issue,
-  IssueEstimationType,
-  PrismaClient,
-  Team,
-  TeamMembership,
-  WorkflowState,
-  WorkflowStateType,
+import {
+  type Issue,
+  type IssueEstimationType,
+  Prisma,
+  type PrismaClient,
+  type Team,
+  type TeamMembership,
+  type WorkflowState,
+  type WorkflowStateType,
 } from '../../generated/prisma';
+import { pickStateForTeamMove } from '../lib/team-move';
 
 // Prisma's $transaction callback receives a lighter client (without $connect, etc.)
 // This type alias works with both PrismaClient and the transaction client.
-type PrismaLike = Pick<PrismaClient, 'issue' | 'team' | 'teamMembership' | 'workflowState'>;
+type PrismaLike = Pick<PrismaClient, 'team' | 'workflowState'>;
+
+/** A team delete that moves a large backlog outlives Prisma's 5 s default. */
+const TEAM_DELETE_TX_TIMEOUT_MS = 60_000;
+
+/** Bound on the ancestor walk that rejects a cyclic `parentId`. */
+const MAX_TEAM_DEPTH = 50;
 
 const TEAM_KEY_PATTERN = /^[A-Z]{1,10}$/;
 
@@ -80,15 +88,31 @@ export interface TeamDeleteInput {
   moveToTeamId?: string;
 }
 
+/** A re-homed issue, shaped for its SyncAction payload. */
+export type MovedIssue = Omit<Issue, 'descriptionState'> & {
+  /** Lets sync filtering delete the stale copy of a viewer who lost sight of it. */
+  movedFromTeamId: string;
+};
+
+export interface TeamUpdateResult {
+  team: Team;
+  /** The triage state this update had to create or restore, for its SyncAction. */
+  triageState: { action: 'I' | 'U'; state: WorkflowState } | null;
+}
+
 export class TeamService {
   constructor(private prisma: PrismaClient) {}
 
+  /** `userId` is the first team owner; `null` (SCIM provisioning) creates the team with no members. */
   async create(
     orgId: string,
-    userId: string,
+    userId: string | null,
     input: TeamCreateInput,
   ): Promise<{ states: WorkflowState[]; team: Team }> {
     this.validateKey(input.key);
+    if (input.parentId) {
+      await this.assertValidParent(orgId, input.parentId);
+    }
 
     return this.prisma.$transaction(async tx => {
       const team = await tx.team.create({
@@ -111,13 +135,15 @@ export class TeamService {
       const states = await this.seedDefaultStates(tx, team.id, input.triageEnabled ?? false);
 
       // Add creator as team owner
-      await tx.teamMembership.create({
-        data: {
-          isOwner: true,
-          teamId: team.id,
-          userId,
-        },
-      });
+      if (userId) {
+        await tx.teamMembership.create({
+          data: {
+            isOwner: true,
+            teamId: team.id,
+            userId,
+          },
+        });
+      }
 
       // Re-read team to include the updated defaultIssueStateId
       const updatedTeam = await tx.team.findUnique({ where: { id: team.id } });
@@ -136,7 +162,7 @@ export class TeamService {
     });
   }
 
-  async update(id: string, input: TeamUpdateInput): Promise<Team> {
+  async update(id: string, input: TeamUpdateInput): Promise<TeamUpdateResult> {
     this.validateUpdate(input);
     if (input.defaultIssueStateId) {
       // The default state drives every new issue on the team; a state from
@@ -152,31 +178,120 @@ export class TeamService {
         );
       }
     }
-    return this.prisma.team.update({
-      data: {
-        autoArchivePeriod: input.autoArchivePeriod,
-        autoCloseChildIssues: input.autoCloseChildIssues,
-        autoCloseParentIssues: input.autoCloseParentIssues,
-        autoClosePeriod: input.autoClosePeriod,
-        color: input.color,
-        cycleCooldownTime: input.cycleCooldownTime,
-        cycleDuration: input.cycleDuration,
-        cycleStartDay: input.cycleStartDay,
-        cyclesEnabled: input.cyclesEnabled,
-        defaultIssueStateId: input.defaultIssueStateId,
-        description: input.description,
-        // Also update displayName when name changes
-        displayName: input.name,
-        icon: input.icon,
-        issueEstimationType: input.issueEstimationType,
-        name: input.name,
-        parentId: input.parentId,
-        private: input.private,
-        timezone: input.timezone,
-        triageEnabled: input.triageEnabled,
-      },
+    if (input.parentId) {
+      await this.assertValidNewParent(id, input.parentId);
+    }
+    return this.prisma.$transaction(async tx => {
+      const team = await tx.team.update({
+        data: {
+          autoArchivePeriod: input.autoArchivePeriod,
+          autoCloseChildIssues: input.autoCloseChildIssues,
+          autoCloseParentIssues: input.autoCloseParentIssues,
+          autoClosePeriod: input.autoClosePeriod,
+          color: input.color,
+          cycleCooldownTime: input.cycleCooldownTime,
+          cycleDuration: input.cycleDuration,
+          cycleStartDay: input.cycleStartDay,
+          cyclesEnabled: input.cyclesEnabled,
+          defaultIssueStateId: input.defaultIssueStateId,
+          description: input.description,
+          // Also update displayName when name changes
+          displayName: input.name,
+          icon: input.icon,
+          issueEstimationType: input.issueEstimationType,
+          name: input.name,
+          parentId: input.parentId,
+          private: input.private,
+          timezone: input.timezone,
+          triageEnabled: input.triageEnabled,
+        },
+        where: { id },
+      });
+      // After the row lock the update takes, so two concurrent enables cannot
+      // both find no triage state and seed two.
+      const triageState = input.triageEnabled ? await this.ensureTriageState(tx, id) : null;
+      return { team, triageState };
+    });
+  }
+
+  /**
+   * Triage routing looks the queue up by state type, so a team without a live
+   * `triage` state has a toggle that does nothing. Restore an archived one, or
+   * create it ahead of every other state. Null when one is already there.
+   */
+  private async ensureTriageState(
+    tx: PrismaLike,
+    teamId: string,
+  ): Promise<TeamUpdateResult['triageState']> {
+    const [existing] = await tx.workflowState.findMany({
+      // A live state (null) first, then the most recently archived.
+      orderBy: { archivedAt: { nulls: 'first', sort: 'desc' } },
+      take: 1,
+      where: { teamId, type: 'triage' },
+    });
+    if (existing?.archivedAt === null) {
+      return null;
+    }
+    if (existing) {
+      const state = await tx.workflowState.update({
+        data: { archivedAt: null },
+        where: { id: existing.id },
+      });
+      return { action: 'U', state };
+    }
+    const first = await tx.workflowState.findFirst({
+      orderBy: { position: 'asc' },
+      select: { position: true },
+      where: { archivedAt: null, teamId },
+    });
+    const state = await tx.workflowState.create({
+      data: { ...TRIAGE_STATE, position: (first?.position ?? 1) - 1, teamId },
+    });
+    return { action: 'I', state };
+  }
+
+  /** `parentId` must be a live team of the same organization. */
+  private async assertValidParent(
+    orgId: string,
+    parentId: string,
+  ): Promise<{ parentId: string | null }> {
+    const parent = await this.prisma.team.findFirst({
+      select: { parentId: true },
+      where: { archivedAt: null, id: parentId, organizationId: orgId },
+    });
+    if (!parent) {
+      throw new TeamInvalidSettingError('parentId must be a team in this workspace');
+    }
+    return parent;
+  }
+
+  /** As above, and not the team itself or one of its own descendants. */
+  private async assertValidNewParent(id: string, parentId: string): Promise<void> {
+    const team = await this.prisma.team.findUnique({
+      select: { organizationId: true, parentId: true },
       where: { id },
     });
+    // The settings form resends the current parent on every save; a parent that
+    // was archived since must not block an unrelated edit.
+    if (!team || team.parentId === parentId) {
+      return;
+    }
+    const parent = await this.assertValidParent(team.organizationId, parentId);
+    let ancestorId: string | null = parentId;
+    let nextId: string | null = parent.parentId;
+    for (let depth = 0; ancestorId && depth < MAX_TEAM_DEPTH; depth++) {
+      if (ancestorId === id) {
+        throw new TeamInvalidSettingError('A team cannot be nested under itself or its sub-teams');
+      }
+      ancestorId = nextId;
+      const row: { parentId: string | null } | null = ancestorId
+        ? await this.prisma.team.findUnique({
+            select: { parentId: true },
+            where: { id: ancestorId },
+          })
+        : null;
+      nextId = row?.parentId ?? null;
+    }
   }
 
   /**
@@ -220,7 +335,10 @@ export class TeamService {
     }
   }
 
-  async delete(id: string, input: TeamDeleteInput): Promise<{ movedIssues: Issue[]; team: Team }> {
+  async delete(
+    id: string,
+    input: TeamDeleteInput,
+  ): Promise<{ movedIssues: MovedIssue[]; team: Team }> {
     if (input.issueAction === 'MOVE' && !input.moveToTeamId) {
       throw new TeamDeleteMoveTargetRequiredError();
     }
@@ -228,8 +346,8 @@ export class TeamService {
       throw new TeamDeleteMoveToSelfError();
     }
 
-    return this.prisma.$transaction(async tx => {
-      let movedIssues: Issue[] = [];
+    const run = async (tx: Prisma.TransactionClient) => {
+      let movedIssues: MovedIssue[] = [];
 
       if (input.issueAction === 'MOVE' && input.moveToTeamId) {
         movedIssues = await this.moveIssuesToTeam(tx, id, input.moveToTeamId);
@@ -247,82 +365,119 @@ export class TeamService {
       });
 
       return { movedIssues, team };
-    });
+    };
+    return this.prisma.$transaction(run, { timeout: TEAM_DELETE_TX_TIMEOUT_MS });
   }
 
+  /**
+   * Re-home every live issue of a team, by the same rules `IssueService.update`
+   * applies to a single team move: states map by name, then type; the cycle and
+   * anything scoped to the old team (labels, custom field values) stays behind;
+   * lifecycle stamps change only when the state TYPE does. Set-based, so the
+   * transaction's length does not grow with one round-trip per issue.
+   */
   private async moveIssuesToTeam(
-    tx: PrismaLike,
+    tx: Prisma.TransactionClient,
     sourceTeamId: string,
     targetTeamId: string,
-  ): Promise<Issue[]> {
-    const targetTeam = await tx.team.findUnique({
-      where: { id: targetTeamId },
+  ): Promise<MovedIssue[]> {
+    // Creating an issue updates its team row, so holding it keeps new issues out
+    // of the team while it is emptied.
+    await tx.$queryRaw`SELECT "id" FROM "teams" WHERE "id" = ${sourceTeamId}::uuid FOR UPDATE`;
+    const source = await tx.team.findUnique({
+      select: { organizationId: true },
+      where: { id: sourceTeamId },
     });
-    if (!targetTeam) {
+    // An archived team is read-only history; nothing may be moved into it.
+    const target = await tx.team.findFirst({
+      select: { id: true },
+      where: { archivedAt: null, id: targetTeamId, organizationId: source?.organizationId },
+    });
+    if (!source || !target) {
       throw new TeamNotFoundError();
     }
 
-    // Build state type mapping: source state id → target state id
-    const [sourceStates, targetStates] = await Promise.all([
-      tx.workflowState.findMany({
-        where: { archivedAt: null, teamId: sourceTeamId },
-      }),
-      tx.workflowState.findMany({
-        where: { archivedAt: null, teamId: targetTeamId },
-      }),
-    ]);
-
-    const stateMap = new Map<string, string>();
-    for (const src of sourceStates) {
-      const match = targetStates.find(t => t.type === src.type);
-      if (match) {
-        stateMap.set(src.id, match.id);
-      }
-    }
-    // Fallback: if no match by type, map to the target team's default or first backlog state
-    const fallbackStateId =
-      targetTeam.defaultIssueStateId ??
-      targetStates.find(s => s.type === 'backlog')?.id ??
-      targetStates[0]?.id;
-
-    if (!fallbackStateId) {
+    const targetStates = await tx.workflowState.findMany({
+      orderBy: { position: 'asc' },
+      select: { id: true, name: true, type: true },
+      where: { archivedAt: null, teamId: targetTeamId },
+    });
+    if (targetStates.length === 0) {
       throw new TeamDeleteMoveNoStatesError();
     }
 
-    // Get all active issues from the source team
-    const issues = await tx.issue.findMany({
-      where: { archivedAt: null, teamId: sourceTeamId },
-    });
-
-    // Assign new numbers in the target team
-    const updatedTeam = await tx.team.update({
-      data: { issueCount: { increment: issues.length } },
+    // The increment row-locks the target team, so no issue can be created there
+    // until we commit: `number >= firstNumber` identifies exactly the moved set.
+    const count = await tx.issue.count({ where: { archivedAt: null, teamId: sourceTeamId } });
+    if (count === 0) {
+      return [];
+    }
+    const updatedTarget = await tx.team.update({
+      data: { issueCount: { increment: count } },
       where: { id: targetTeamId },
     });
-    const startNumber = updatedTeam.issueCount - issues.length + 1;
+    const firstNumber = updatedTarget.issueCount - count + 1;
 
-    // Move each issue
-    const movedIssues: Issue[] = [];
-    for (let i = 0; i < issues.length; i++) {
-      const issue = issues[i];
-      const newNumber = startNumber + i;
-      const newIdentifier = `${targetTeam.key}-${newNumber}`;
-      const newStateId = stateMap.get(issue.stateId) ?? fallbackStateId;
-
-      const updated = await tx.issue.update({
-        data: {
-          identifier: newIdentifier,
-          number: newNumber,
-          previousIdentifiers: { push: issue.identifier },
-          stateId: newStateId,
-          teamId: targetTeamId,
-        },
-        where: { id: issue.id },
+    // Archived states included: an issue can still be sitting in one.
+    const sourceStates = await tx.workflowState.findMany({
+      select: { id: true, name: true, type: true },
+      where: { teamId: sourceTeamId },
+    });
+    const stateMap = sourceStates.map(from => {
+      const to = pickStateForTeamMove(from, targetStates, updatedTarget.defaultIssueStateId);
+      return Prisma.sql`(${from.id}::uuid, ${from.type}::text, ${to?.id}::uuid, ${to?.type}::text)`;
+    });
+    const movedCount = await tx.$executeRaw`
+      WITH state_map (from_id, from_type, to_id, to_type) AS (VALUES ${Prisma.join(stateMap)}),
+      numbered AS (
+        SELECT "id", ${firstNumber}::int - 1 + (row_number() OVER (ORDER BY "number"))::int AS num
+        FROM "issues"
+        WHERE "team_id" = ${sourceTeamId}::uuid AND "archived_at" IS NULL
+      )
+      UPDATE "issues" i SET
+        "team_id" = ${targetTeamId}::uuid,
+        "number" = n.num,
+        "identifier" = ${`${updatedTarget.key}-`} || n.num,
+        "previous_identifiers" = array_append(i."previous_identifiers", i."identifier"::text),
+        "state_id" = m.to_id,
+        "cycle_id" = NULL,
+        "added_to_cycle_at" = NULL,
+        "started_at" = CASE
+          WHEN m.to_type <> m.from_type AND m.to_type = 'started' THEN COALESCE(i."started_at", now())
+          ELSE i."started_at" END,
+        "completed_at" = CASE
+          WHEN m.to_type = m.from_type THEN i."completed_at"
+          WHEN m.to_type = 'completed' THEN now() END,
+        "canceled_at" = CASE
+          WHEN m.to_type = m.from_type THEN i."canceled_at"
+          WHEN m.to_type = 'canceled' THEN now() END,
+        "updated_at" = now()
+      FROM numbered n, state_map m
+      WHERE i."id" = n."id" AND m.from_id = i."state_id"`;
+    if (movedCount > count) {
+      // Issues restored since the count took numbers past the ones reserved; the
+      // counter must cover them or every later create in the target collides.
+      await tx.team.update({
+        data: { issueCount: { increment: movedCount - count } },
+        where: { id: targetTeamId },
       });
-      movedIssues.push(updated);
     }
 
-    return movedIssues;
+    const moved = { archivedAt: null, number: { gte: firstNumber }, teamId: targetTeamId };
+    const ofOldTeam = { AND: [{ teamId: { not: null } }, { teamId: { not: targetTeamId } }] };
+    await tx.issueLabelAssignment.deleteMany({ where: { issue: moved, label: ofOldTeam } });
+    await tx.customFieldValue.deleteMany({ where: { definition: ofOldTeam, issue: moved } });
+
+    // Labels and field values ride along for the reason given in
+    // `IssueService.update`: the client replaces the whole row, and a viewer who
+    // gains sight of the issue through this move holds nothing for it yet.
+    const issues = await tx.issue.findMany({
+      include: { customFieldValues: true, labelAssignments: { select: { labelId: true } } },
+      omit: { descriptionState: true },
+      orderBy: { number: 'asc' },
+      where: moved,
+    });
+    return issues.map(issue => ({ ...issue, movedFromTeamId: sourceTeamId }));
   }
 
   async addMember(
@@ -376,6 +531,11 @@ export class TeamService {
     });
   }
 
+  /**
+   * The member's `team_member_roles` row is left in place on purpose: a guest who
+   * could shed it by leaving a public team would then see all of its issues as an
+   * ordinary workspace member. `addMember` overwrites it on a re-add.
+   */
   async removeMember(id: string): Promise<TeamMembership> {
     return this.prisma.teamMembership.delete({ where: { id } });
   }
@@ -385,6 +545,13 @@ export class TeamService {
       include: { user: true },
       orderBy: { sortOrder: 'asc' },
       where: { teamId },
+    });
+  }
+
+  /** One user's memberships in the live teams of one organization. */
+  async findMembershipsOfUser(orgId: string, userId: string): Promise<TeamMembership[]> {
+    return this.prisma.teamMembership.findMany({
+      where: { team: { archivedAt: null, organizationId: orgId }, userId },
     });
   }
 

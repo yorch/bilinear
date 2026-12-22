@@ -3,7 +3,10 @@ import type { IssueRelation } from '../../../generated/prisma';
 import { visibleEntityIds } from '../../lib/entity-visibility';
 import { logger } from '../../lib/logger';
 import { requireAuth, requireIssueAccessNotGuestOrOwn } from '../../middleware/auth';
+import type { IssueChange } from '../../services/issue.service';
 import type { IssueRelationCreateInput } from '../../services/issue-relation.service';
+import { runIssueUpdateEffects } from '../../services/issue-update';
+import type { SyncActionRow } from '../../services/sync.service';
 import type { GraphQLContext } from '../context';
 import { getRequestVisibility } from '../request-visibility';
 
@@ -36,7 +39,7 @@ export const issueRelationResolvers = {
       }
       await requireIssueAccessNotGuestOrOwn(ctx.prisma, relatedIssue, ctx.userId, ctx.orgId);
       try {
-        const { canceledIssue, canceledIssueOldStateId, relation } =
+        const { canceledIssue, canceledIssueOldStateId, inverse, relation } =
           await ctx.services.issueRelation.create(input);
         const sync = await ctx.services.sync.createSyncAction(
           ctx.orgId,
@@ -45,9 +48,18 @@ export const issueRelationResolvers = {
           relation.id,
           relation,
         );
-        // Duplicate auto-cancel: emit a SyncAction + activity record for the
-        // issue that was transitioned, so all clients see the state change.
-        if (canceledIssue) {
+        if (inverse) {
+          await ctx.services.sync.createSyncAction(
+            ctx.orgId,
+            'I',
+            'IssueRelation',
+            inverse.id,
+            inverse,
+          );
+        }
+        // Duplicate auto-cancel: the service moved the duplicate to a canceled
+        // state itself, so it is owed everything a normal state change gets.
+        if (canceledIssue && canceledIssueOldStateId) {
           await ctx.services.sync.createSyncAction(
             ctx.orgId,
             'U',
@@ -55,15 +67,17 @@ export const issueRelationResolvers = {
             canceledIssue.id,
             canceledIssue,
           );
-          void ctx.services.issueActivity
-            .create({
-              actorId: ctx.userId,
-              field: 'stateId',
-              issueId: canceledIssue.id,
-              newValue: canceledIssue.stateId,
-              oldValue: canceledIssueOldStateId ?? undefined,
-            })
-            .catch(() => {});
+          const changes: IssueChange[] = [
+            {
+              after: canceledIssue,
+              before: {
+                ...canceledIssue,
+                canceledAt: null,
+                labelAssignments: [],
+                stateId: canceledIssueOldStateId,
+              },
+            },
+          ];
           // Trigger the autoCloseParentIssues / autoCloseChildIssues cascade that
           // the service's direct tx.issue.update bypassed. We call IssueService.update
           // with the same stateId so only the cascade runs (state itself is a no-op).
@@ -75,20 +89,40 @@ export const issueRelationResolvers = {
           // and continue; a later state touch on the cascade target re-triggers it.
           // (Full single-transaction atomicity is tracked in REVIEW_BACKLOG §1.1.)
           try {
-            const { cascaded } = await ctx.services.issue.update(canceledIssue.id, {
-              stateId: canceledIssue.stateId,
-            });
-            await Promise.all(
-              cascaded.map(c =>
-                ctx.services.sync.createSyncAction(ctx.orgId, 'U', 'Issue', c.id, c),
-              ),
+            const recorded: SyncActionRow[] = [];
+            const { changes: cascade } = await ctx.services.issue.update(
+              canceledIssue.id,
+              { stateId: canceledIssue.stateId },
+              async (tx, { cascaded }) => {
+                for (const row of cascaded) {
+                  recorded.push(
+                    await ctx.services.sync.recordSyncAction(
+                      tx,
+                      ctx.orgId,
+                      'U',
+                      'Issue',
+                      row.id,
+                      row,
+                    ),
+                  );
+                }
+              },
             );
+            for (const action of recorded) {
+              ctx.services.sync.publish(action);
+            }
+            changes.push(...cascade.filter(c => c.after.id !== canceledIssue.id));
           } catch (cascadeErr) {
             logger.error(
               { canceledIssueId: canceledIssue.id, err: cascadeErr },
               'Duplicate-cancel auto-close cascade failed after relation committed',
             );
           }
+          await runIssueUpdateEffects(ctx.services, {
+            actorId: ctx.userId,
+            changes,
+            orgId: ctx.orgId,
+          });
         }
         return {
           issueRelation: relation,
@@ -125,15 +159,19 @@ export const issueRelationResolvers = {
         });
       }
       await requireIssueAccessNotGuestOrOwn(ctx.prisma, issue, ctx.userId, ctx.orgId);
-      await ctx.services.issueRelation.delete(id);
-      const sync = await ctx.services.sync.createSyncAction(
-        ctx.orgId,
-        'D',
-        'IssueRelation',
-        id,
-        null,
-      );
-      return { lastSyncId: sync.id.toString(), success: true };
+      const { removedIds } = await ctx.services.issueRelation.delete(id);
+      let lastSyncId = '0';
+      for (const removedId of removedIds) {
+        const sync = await ctx.services.sync.createSyncAction(
+          ctx.orgId,
+          'D',
+          'IssueRelation',
+          removedId,
+          null,
+        );
+        lastSyncId = sync.id.toString();
+      }
+      return { lastSyncId, success: true };
     },
   },
   Query: {

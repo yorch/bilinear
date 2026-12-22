@@ -6,6 +6,7 @@ import { avatarPresentation } from '@/components/ui/user-avatar';
 import { useFormatters } from '@/hooks/use-formatters';
 import { useTranslations } from '@/hooks/use-translations';
 import { parseDate } from '@/lib/date-parse';
+import { formatDateOnly } from '@/lib/project-dates';
 import { cn } from '@/lib/utils';
 
 export interface GanttItem {
@@ -90,7 +91,7 @@ export function shiftRange(
 
 export function GanttView({ items, onChange, defaultSpanDays = 14, emptyMessage }: GanttViewProps) {
   const t = useTranslations();
-  const { dateFnsLocale } = useFormatters();
+  const { dateFnsLocale, intlLocale } = useFormatters();
   const resolvedEmptyMessage = emptyMessage ?? t('roadmap.gantt.emptyMessage');
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [zoom, setZoom] = useState<GanttZoom>('week');
@@ -221,19 +222,20 @@ export function GanttView({ items, onChange, defaultSpanDays = 14, emptyMessage 
   // actually changes — not on windowStart updates caused by item mutations.
   // prevPxRef is null on first render so the initial mount always centres today.
   const prevPxRef = useRef<number | null>(null);
+  const hasItems = items.length > 0;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: hasItems is when the container mounts
   useEffect(() => {
-    if (pxPerDay === prevPxRef.current) {
+    // Recorded only once a container exists, so items arriving after mount
+    // still get the initial scroll.
+    const container = containerRef.current;
+    if (!container || pxPerDay === prevPxRef.current) {
       return;
     }
     prevPxRef.current = pxPerDay;
-    const container = containerRef.current;
-    if (!container) {
-      return;
-    }
     const todayX = differenceInDays(new Date(), windowStart) * pxPerDay;
     const halfW = container.clientWidth / 2;
     container.scrollLeft = Math.max(0, todayX - halfW);
-  }, [windowStart, pxPerDay]);
+  }, [windowStart, pxPerDay, hasItems]);
 
   const onMouseMove = useCallback(
     (e: PointerEvent) => {
@@ -266,6 +268,12 @@ export function GanttView({ items, onChange, defaultSpanDays = 14, emptyMessage 
     onChange(drag.id, newStart ? fmtIso(newStart) : null, newEnd ? fmtIso(newEnd) : null);
   }, [drag, dragDelta, onChange]);
 
+  // The browser took the pointer (scroll, system gesture): abandon the drag.
+  const onPointerCancel = useCallback(() => {
+    setDrag(null);
+    setDragDelta(0);
+  }, []);
+
   // Keyboard counterpart of a `move` drag: the bar is focusable (`tabIndex=0`),
   // so Left/Right must actually do what the mouse does or the focus stop is a
   // dead end for keyboard users.
@@ -292,13 +300,13 @@ export function GanttView({ items, onChange, defaultSpanDays = 14, emptyMessage 
     }
     window.addEventListener('pointermove', onMouseMove);
     window.addEventListener('pointerup', onMouseUp);
-    window.addEventListener('pointercancel', onMouseUp);
+    window.addEventListener('pointercancel', onPointerCancel);
     return () => {
       window.removeEventListener('pointermove', onMouseMove);
       window.removeEventListener('pointerup', onMouseUp);
-      window.removeEventListener('pointercancel', onMouseUp);
+      window.removeEventListener('pointercancel', onPointerCancel);
     };
-  }, [drag, onMouseMove, onMouseUp]);
+  }, [drag, onMouseMove, onMouseUp, onPointerCancel]);
 
   const startDrag = (item: GanttItem, mode: DragMode, e: React.PointerEvent) => {
     // A bar with no real date is drawn at "today" purely as a placeholder;
@@ -486,6 +494,8 @@ export function GanttView({ items, onChange, defaultSpanDays = 14, emptyMessage 
                     style: { left: x },
                   };
               const isDragging = drag?.id === item.id;
+              const editable = Boolean(onChange) && isSchedulable(item);
+              const fmtDay = (value: string | null) => formatDateOnly(value, intlLocale) ?? '…';
 
               return (
                 <div
@@ -495,11 +505,13 @@ export function GanttView({ items, onChange, defaultSpanDays = 14, emptyMessage 
                 >
                   {/* biome-ignore lint/a11y/useSemanticElements: contains nested <button> resize handles; nesting <button> in <button> is invalid HTML */}
                   <div
-                    aria-label={t('roadmap.gantt.dragBar', { name: item.name })}
+                    aria-label={
+                      editable ? t('roadmap.gantt.dragBar', { name: item.name }) : item.name
+                    }
                     className={cn(
                       'absolute flex h-6 touch-none items-center gap-1.5 rounded-md border border-border px-2 text-xs font-medium shadow-e1 transition-shadow',
                       bar.className,
-                      !isDragging && isSchedulable(item) && 'cursor-grab',
+                      !isDragging && editable && 'cursor-grab',
                       !isSchedulable(item) && 'opacity-50',
                       isDragging && 'cursor-grabbing shadow-e2',
                     )}
@@ -522,17 +534,19 @@ export function GanttView({ items, onChange, defaultSpanDays = 14, emptyMessage 
                       width: Math.max(w, pxPerDay * 1.5),
                     }}
                     tabIndex={0}
-                    title={`${item.name} (${item.startDate?.slice(0, 10) ?? '…'} – ${item.endDate?.slice(0, 10) ?? '…'})`}
+                    title={`${item.name} (${fmtDay(item.startDate)} – ${fmtDay(item.endDate)})`}
                   >
                     {/* Resize handle - left */}
-                    <button
-                      aria-label={t('roadmap.gantt.resizeStart')}
-                      className="absolute inset-y-0 left-0 w-1.5 touch-none cursor-ew-resize rounded-l-md bg-foreground/20 opacity-0 transition-opacity focus-visible:opacity-100 group-hover:opacity-100"
-                      onKeyDown={e => e.stopPropagation()}
-                      onPointerDown={e => startDrag(item, 'resize-start', e)}
-                      tabIndex={-1}
-                      type="button"
-                    />
+                    {editable && (
+                      <button
+                        aria-label={t('roadmap.gantt.resizeStart')}
+                        className="absolute inset-y-0 left-0 w-1.5 touch-none cursor-ew-resize rounded-l-md bg-foreground/20 opacity-0 transition-opacity focus-visible:opacity-100 group-hover:opacity-100"
+                        onKeyDown={e => e.stopPropagation()}
+                        onPointerDown={e => startDrag(item, 'resize-start', e)}
+                        tabIndex={-1}
+                        type="button"
+                      />
+                    )}
                     <span className="truncate">
                       {item.icon ? `${item.icon} ` : ''}
                       {item.name}
@@ -541,14 +555,16 @@ export function GanttView({ items, onChange, defaultSpanDays = 14, emptyMessage 
                       <span className="ml-1 truncate text-[10px] opacity-80">{item.subtitle}</span>
                     )}
                     {/* Resize handle - right */}
-                    <button
-                      aria-label={t('roadmap.gantt.resizeEnd')}
-                      className="absolute inset-y-0 right-0 w-1.5 touch-none cursor-ew-resize rounded-r-md bg-foreground/20 opacity-0 transition-opacity focus-visible:opacity-100 group-hover:opacity-100"
-                      onKeyDown={e => e.stopPropagation()}
-                      onPointerDown={e => startDrag(item, 'resize-end', e)}
-                      tabIndex={-1}
-                      type="button"
-                    />
+                    {editable && (
+                      <button
+                        aria-label={t('roadmap.gantt.resizeEnd')}
+                        className="absolute inset-y-0 right-0 w-1.5 touch-none cursor-ew-resize rounded-r-md bg-foreground/20 opacity-0 transition-opacity focus-visible:opacity-100 group-hover:opacity-100"
+                        onKeyDown={e => e.stopPropagation()}
+                        onPointerDown={e => startDrag(item, 'resize-end', e)}
+                        tabIndex={-1}
+                        type="button"
+                      />
+                    )}
                   </div>
                 </div>
               );

@@ -9,6 +9,7 @@ import { EmptyState } from '@/components/ui/empty-state';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { SimpleSelect } from '@/components/ui/select';
 import { LoadingRegion, Skeleton } from '@/components/ui/skeleton';
+import { useFormatters } from '@/hooks/use-formatters';
 import { useRetryableFetch } from '@/hooks/use-retryable-fetch';
 import { useTranslations } from '@/hooks/use-translations';
 import { downloadCsv, rowsToCsv } from '@/lib/csv-export';
@@ -63,6 +64,7 @@ const ALL = '';
  */
 export function InsightsExplorer() {
   const t = useTranslations();
+  const { intlLocale } = useFormatters();
   const [measure, setMeasure] = useState<InsightMeasure>('count');
   const [slice, setSlice] = useState<InsightSlice>('status');
   const [viewId, setViewId] = useState(ALL);
@@ -99,7 +101,9 @@ export function InsightsExplorer() {
   const max = useMemo(() => Math.max(1, ...(data?.rows ?? []).map(r => r.value)), [data]);
   const capNote = (
     <p className="mt-2 text-xs text-warning-subtle-foreground" role="note">
-      {t('analytics.explorer.scanCapped', { count: INSIGHTS_SCAN_LIMIT.toLocaleString() })}
+      {t('analytics.explorer.scanCapped', {
+        count: INSIGHTS_SCAN_LIMIT.toLocaleString(intlLocale),
+      })}
     </p>
   );
   const showIssues = showsIssueCountColumn(measure);
@@ -171,6 +175,14 @@ export function InsightsExplorer() {
         </div>
       </div>
 
+      {views.error && (
+        <InlineRetry
+          className="pb-0"
+          message={t('analytics.explorer.failedToLoadViews')}
+          onRetry={() => views.refetch()}
+        />
+      )}
+
       <div className="mt-4">
         {loading && (
           <LoadingRegion>
@@ -180,13 +192,13 @@ export function InsightsExplorer() {
         {error && (
           <InlineRetry message={t('analytics.explorer.failedToLoad')} onRetry={() => refetch()} />
         )}
-        {data && !loading && data.rows.length === 0 && (
+        {data && !loading && !error && data.rows.length === 0 && (
           <>
             <EmptyState size="compact" title={t('analytics.explorer.empty')} />
             {data.scanCapped && capNote}
           </>
         )}
-        {data && !loading && data.rows.length > 0 && (
+        {data && !loading && !error && data.rows.length > 0 && (
           <>
             <div aria-hidden="true" className="flex flex-col gap-2" data-testid="insights-bars">
               {data.rows.map(r => (

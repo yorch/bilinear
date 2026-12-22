@@ -44,6 +44,17 @@ export interface AuthContext {
    * authorizes against a membership an earlier field already deleted.
    */
   orgRole?: string | null;
+  /**
+   * Set when the session came from a SAML assertion: the org that vouched for
+   * the user, and the only one this session may act in. See
+   * `AccessTokenPayload.ssoOrgId`.
+   */
+  ssoOrgId?: string | null;
+  /**
+   * True when `orgId` was cleared because that workspace enforces SSO and this
+   * session did not sign in through it. Only used to say so in the error.
+   */
+  ssoRequired?: boolean;
   userId: string | null;
 }
 
@@ -52,6 +63,7 @@ const EMPTY_CONTEXT: AuthContext = {
   impersonatorId: null,
   orgId: null,
   orgRole: null,
+  ssoOrgId: null,
   userId: null,
 };
 
@@ -131,6 +143,44 @@ export function checkSessionValidity(
   return { valid: true };
 }
 
+/**
+ * Whether "Enforce SSO" keeps this session out of an org. Evaluated on every
+ * request, so turning enforcement on ends existing non-SSO access immediately
+ * rather than when the token expires.
+ *
+ * Not blocked: owners (the break-glass path when the identity provider is
+ * misconfigured), API keys (already bound to one org and revocable there), and
+ * platform-admin impersonation (audited, 30 minutes). `enterableWhere` in
+ * user.service.ts is the Prisma twin for ordinary sessions.
+ */
+export function ssoBlocksEntry(
+  session: SsoSession,
+  role: string,
+  saml: SsoSettings | null | undefined,
+): boolean {
+  return ssoRequiredFor(role, saml) && !isSsoExempt(session);
+}
+
+type SsoSession = Pick<AuthContext, 'apiKeyScopes' | 'impersonatorId' | 'ssoOrgId'>;
+
+export interface SsoSettings {
+  enabled: boolean;
+  ssoEnforced: boolean;
+}
+
+/** The org's half of `ssoBlocksEntry`: does it demand SSO of this role now? */
+export function ssoRequiredFor(role: string, saml: SsoSettings | null | undefined): boolean {
+  return !!saml?.enabled && saml.ssoEnforced && role !== 'owner';
+}
+
+/**
+ * The session's half. Fixed for the session's life, so the socket ticket carries
+ * it and the socket servers' sweeps need only re-check the org's half.
+ */
+export function isSsoExempt(session: SsoSession): boolean {
+  return !!session.ssoOrgId || !!session.impersonatorId || session.apiKeyScopes != null;
+}
+
 export async function extractAuthContext(
   authHeader: string | null,
   cookieToken: string | null,
@@ -149,7 +199,9 @@ export async function extractAuthContext(
     resolved = {
       apiKeyScopes: null,
       impersonatorId: payload.impersonatorId ?? null,
-      orgId: payload.orgId,
+      // An SSO session holds no org but the one that vouched for it.
+      orgId: payload.ssoOrgId && payload.ssoOrgId !== payload.orgId ? null : payload.orgId,
+      ssoOrgId: payload.ssoOrgId ?? null,
       userId: payload.userId,
     };
   } catch {
@@ -178,10 +230,10 @@ export async function extractAuthContext(
       // multi-org account pointed the key at whichever workspace they
       // happened to join first rather than the one they were working in
       // when they created it. Keys predating the `organization_id` column
-      // have none; they resolve to a null org and fail `requireAuth`
-      // rather than silently guessing a tenant. The membership re-check
-      // below then confirms the creator still belongs to that org, so
-      // revoking someone's membership also disarms their API keys.
+      // have none and are refused rather than silently guessing a tenant.
+      // The membership re-check below then confirms the creator still belongs
+      // to that org, so revoking someone's membership also disarms their API
+      // keys.
       const orgId = authToken.organizationId;
       void prisma.authToken
         .update({
@@ -225,7 +277,13 @@ export async function extractAuthContext(
       orgId
         ? prisma.organizationMember.findUnique({
             select: {
-              organization: { select: { archivedAt: true, suspendedAt: true } },
+              organization: {
+                select: {
+                  archivedAt: true,
+                  samlConfiguration: { select: { enabled: true, ssoEnforced: true } },
+                  suspendedAt: true,
+                },
+              },
               role: true,
             },
             where: { organizationId_userId: { organizationId: orgId, userId } },
@@ -238,7 +296,9 @@ export async function extractAuthContext(
     // string is available for logging.
     const validity = checkSessionValidity(user, membership?.organization, membership);
     if (!validity.valid) {
-      if (validity.reason === 'user deactivated') {
+      // An API key is only good for its own org, so without it there is nothing
+      // left: keeping `userId` would turn a disarmed key into an account-wide one.
+      if (validity.reason === 'user deactivated' || resolved.apiKeyScopes != null) {
         return { ...EMPTY_CONTEXT };
       }
       // Org unusable (suspended, archived, a missing row, or — see
@@ -259,6 +319,11 @@ export async function extractAuthContext(
       // "practically impossible, and also would have silently kept working"
       // behavior.
       resolved = { ...resolved, orgId: null, orgRole: null };
+    } else if (
+      membership &&
+      ssoBlocksEntry(resolved, membership.role, membership.organization.samlConfiguration)
+    ) {
+      resolved = { ...resolved, orgId: null, orgRole: null, ssoRequired: true };
     } else {
       // Carry the role the validity check already read, so `requireOrgRole`
       // doesn't re-fetch the same row. Cleared together with `orgId` above.
@@ -334,10 +399,63 @@ export async function requireAuthContext(
 
 export function requireAuth(ctx: AuthContext): asserts ctx is { userId: string; orgId: string } {
   if (!ctx.userId || !ctx.orgId) {
+    if (ctx.ssoRequired) {
+      throw new GraphQLError('This workspace requires single sign-on', {
+        extensions: { code: 'UNAUTHENTICATED', reason: 'SSO_REQUIRED' },
+      });
+    }
     throw new GraphQLError('Not authenticated', {
       extensions: { code: 'UNAUTHENTICATED' },
     });
   }
+}
+
+function forbidden(message: string, reason?: string): GraphQLError {
+  return new GraphQLError(message, {
+    extensions: { code: 'FORBIDDEN', ...(reason ? { reason } : {}) },
+  });
+}
+
+/**
+ * Refuse an impersonated session. For anything that would hand the admin
+ * access outliving the 30-minute impersonation token (a new session, key,
+ * webhook, identity provider) or change where the target belongs: the audit
+ * trail records the admin entering, not that.
+ */
+export function refuseImpersonation(ctx: AuthContext): void {
+  if (ctx.impersonatorId) {
+    throw forbidden('This action is not allowed while impersonating');
+  }
+}
+
+/**
+ * Refuse a request authenticated with an API key. Keys are bound to one org
+ * and individually revocable; minting sessions or further credentials with one
+ * would escape both.
+ */
+export function requireSessionAuth(ctx: AuthContext): void {
+  if (ctx.apiKeyScopes != null) {
+    throw forbidden('This action requires a signed-in session, not an API key');
+  }
+}
+
+/** Refuse an SSO session anything that reaches beyond the org that vouched for it. */
+export function refuseSsoSession(ctx: AuthContext): void {
+  if (ctx.ssoOrgId) {
+    throw forbidden(
+      'Your single sign-on session only covers one workspace. Sign in with email to do this.',
+      'SSO_BOUND',
+    );
+  }
+}
+
+/**
+ * The one org this credential is good for, or null for an ordinary session.
+ * SSO sessions and API keys must not read or change account-wide state that
+ * other workspaces depend on.
+ */
+export function boundOrgId(ctx: AuthContext): string | null {
+  return ctx.ssoOrgId ?? (ctx.apiKeyScopes != null ? ctx.orgId : null);
 }
 
 /**
@@ -422,12 +540,33 @@ export function requireOrgRole(ctx: AuthContext, roles: string[]): string {
   return role;
 }
 
+/** Signed in AND administering the current org (`owner` or `admin`). */
+export function requireOrgAdmin(
+  ctx: AuthContext,
+): asserts ctx is AuthContext & { orgId: string; userId: string } {
+  requireAuth(ctx);
+  requireOrgRole(ctx, ['owner', 'admin']);
+}
+
+/**
+ * Signed in AND not a workspace guest. Write gate for workspace-level content
+ * (projects, initiatives), which guests may only read.
+ */
+export function requireOrgNotGuest(
+  ctx: AuthContext,
+): asserts ctx is AuthContext & { orgId: string; userId: string } {
+  requireAuth(ctx);
+  requireOrgRole(ctx, ['owner', 'admin', 'member']);
+}
+
 /**
  * Gate for the cross-tenant platform console. Verifies the caller is an
  * authenticated user carrying the global `isPlatformAdmin` flag AND is not
  * currently impersonating someone — an impersonated session must never be
  * able to wield platform-admin powers, even if the impersonated target
- * happens to be an admin too.
+ * happens to be an admin too. SSO sessions and API keys are refused for the
+ * same reason: a tenant's own identity provider, or a leaked key, must not
+ * reach across tenants.
  *
  * Assertion signatures can't be async, so this returns the caller's id
  * instead of narrowing `ctx` — pair it with `requireUserId(ctx)` when you
@@ -447,6 +586,8 @@ export async function requirePlatformAdmin(
       extensions: { code: 'FORBIDDEN' },
     });
   }
+  requireSessionAuth(ctx);
+  refuseSsoSession(ctx);
   const user = await prisma.user.findUnique({
     select: { isPlatformAdmin: true },
     where: { id: ctx.userId },

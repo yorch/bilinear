@@ -1,3 +1,5 @@
+import { UUID_RE } from './uuid';
+
 /**
  * Keyset cursor over `(createdAt desc, id desc)`, encoded `<iso>|<uuid>`.
  *
@@ -7,7 +9,6 @@
  * would otherwise reach Postgres as an invalid UUID and surface as a 500.
  */
 
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // Date.prototype.toISOString output, which is all `encodeCreatedAtCursor` emits.
 const ISO_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/;
 

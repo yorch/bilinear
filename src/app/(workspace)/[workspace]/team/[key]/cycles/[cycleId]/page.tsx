@@ -3,6 +3,7 @@
 import { observer } from 'mobx-react-lite';
 import { useParams } from 'next/navigation';
 import { CycleDetailView } from '@/components/cycles/cycle-detail-view';
+import { SyncErrorState } from '@/components/shared/sync-error-state';
 import { PageSkeleton } from '@/components/ui/skeleton';
 import { useTranslations } from '@/hooks/use-translations';
 import { useStore } from '@/providers/store-provider';
@@ -26,6 +27,10 @@ const CycleDetailPage = observer(function CycleDetailPage() {
   const isLoading = syncStore.status === 'bootstrapping' || syncStore.status === 'idle';
   if (isLoading) {
     return <PageSkeleton />;
+  }
+
+  if (syncStore.status === 'error') {
+    return <SyncErrorState message={t('cycles.failedToLoad')} />;
   }
 
   const team = teamStore.findByKey(teamKey);

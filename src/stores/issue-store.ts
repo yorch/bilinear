@@ -60,6 +60,7 @@ export class IssueStore {
       byTeam: observableShallow,
       optimisticUpdate: action,
       pool: observable,
+      removeTeam: action,
       upsertMany: action,
     });
   }
@@ -259,6 +260,16 @@ export class IssueStore {
         this.byTeam.set(teamId, ids);
       }
     }
+  }
+
+  /** Drop every issue on a team. Returns the ids removed. */
+  removeTeam(teamId: string): ReadonlySet<string> {
+    const ids = this.byTeam.get(teamId) ?? new Set<string>();
+    for (const id of ids) {
+      this.pool.delete(id);
+    }
+    this.byTeam.delete(teamId);
+    return ids;
   }
 
   applySyncAction(action: string, id: string, data: IssueSyncRow | null) {

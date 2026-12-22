@@ -252,6 +252,7 @@ describe('cycleResolvers issue-scoped mutations honour guest scope', () => {
     const rollover = vi
       .spyOn(ctx.services.cycle, 'rollover')
       .mockResolvedValue({ movedCount: 0, movedIssueIds: [], nextCycleId: null });
+    const topUp = vi.spyOn(ctx.services.cycle, 'topUpUpcomingCycles').mockResolvedValue();
     const result = await cycleResolvers.Mutation.cycleRollover(
       null,
       { cycleId: CYCLE.id },
@@ -259,6 +260,9 @@ describe('cycleResolvers issue-scoped mutations honour guest scope', () => {
     );
     expect(result.success).toBe(true);
     expect(rollover).toHaveBeenCalled();
+    // Before it, or the last planned cycle's unfinished work has nowhere to go.
+    expect(topUp).toHaveBeenCalledWith(TEST_ORG.id, CYCLE.teamId);
+    expect(topUp.mock.invocationCallOrder[0]).toBeLessThan(rollover.mock.invocationCallOrder[0]);
   });
 
   it('cycleRollover rejects a non-member', async () => {

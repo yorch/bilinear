@@ -1,4 +1,11 @@
-import type { Notification, NotificationType, Prisma, PrismaClient } from '../../generated/prisma';
+import type {
+  Issue,
+  Notification,
+  NotificationType,
+  Prisma,
+  PrismaClient,
+} from '../../generated/prisma';
+import { getAppName } from '../lib/branding';
 import {
   sendAssignmentNotificationEmail,
   sendCommentNotificationEmail,
@@ -19,6 +26,23 @@ export interface NotificationCreateInput {
   issueId?: string;
   type: NotificationType;
   userId: string;
+}
+
+/** What a fan-out needs to know about an issue to decide who may hear of it. */
+export type IssueRecipientRow = Pick<Issue, 'assigneeId' | 'creatorId' | 'id' | 'teamId'>;
+
+/**
+ * Most emails one person gets out of a single update. Past this (a bulk edit)
+ * the inbox rows are still written, but no email is sent for the batch.
+ */
+const MAX_EMAILS_PER_RECIPIENT_PER_UPDATE = 10;
+
+function emailable<T extends { userId: string }>(recipients: readonly T[]): T[] {
+  const counts = new Map<string, number>();
+  for (const { userId } of recipients) {
+    counts.set(userId, (counts.get(userId) ?? 0) + 1);
+  }
+  return recipients.filter(r => (counts.get(r.userId) ?? 0) <= MAX_EMAILS_PER_RECIPIENT_PER_UPDATE);
 }
 
 export class NotificationNotFoundError extends Error {
@@ -90,8 +114,9 @@ export class NotificationService {
   /**
    * Recipients (of `userIds`) who may still see `issueId`. Every fan-out path
    * runs its candidate list through this — a subscriber or @mentioned user
-   * who lost access (issue moved to a private team, demoted to guest) must
-   * not receive a row or an email carrying the issue's title or excerpt.
+   * who lost access (issue moved to a private team, demoted to guest, removed
+   * from the workspace) must not receive a row or an email carrying the
+   * issue's title or excerpt.
    */
   async filterVisibleRecipients(
     orgId: string,
@@ -108,14 +133,11 @@ export class NotificationService {
     if (!issue || issue.organizationId !== orgId) {
       return [];
     }
-    const scopes = await getSyncVisibilityBatch(
-      this.prisma,
-      userIds.map(userId => ({ orgId, userId })),
+    const visible = await this.visibleRecipients(
+      orgId,
+      userIds.map(userId => ({ issue: { ...issue, id: issueId }, userId })),
     );
-    return userIds.filter((_, i) => {
-      const scope = scopes[i];
-      return scope ? isIssueVisible(scope, issue) : false;
-    });
+    return visible.map(r => r.userId);
   }
 
   async findByUserId(
@@ -298,41 +320,142 @@ export class NotificationService {
     return notification;
   }
 
-  async createForStatusChange(
+  /**
+   * ISSUE_ASSIGNED rows for many issues at once (bulk edit). One visibility
+   * lookup and one insert however many issues are involved. `actorId` is null
+   * for a system change (automation, GitHub merge, scheduled sweep).
+   */
+  async createForIssueAssignments(
     orgId: string,
-    issueId: string,
-    actorId: string,
-    oldStatus: string,
-    newStatus: string,
+    actorId: string | null,
+    items: ReadonlyArray<{ assigneeId: string; issue: IssueRecipientRow }>,
   ): Promise<{ count: number }> {
-    const subscribers = await this.getSubscribers(issueId);
-
-    const recipientIds = await this.filterVisibleRecipients(
+    const recipients = await this.visibleRecipients(
       orgId,
-      issueId,
-      subscribers.filter(id => id !== actorId),
+      items
+        .filter(i => i.assigneeId !== actorId)
+        .map(i => ({ issue: i.issue, userId: i.assigneeId })),
     );
-    if (recipientIds.length === 0) {
+    if (recipients.length === 0) {
+      return { count: 0 };
+    }
+    const result = await this.prisma.notification.createMany({
+      data: recipients.map(({ issue, userId }) => ({
+        actorId,
+        data: { issueId: issue.id },
+        issueId: issue.id,
+        organizationId: orgId,
+        type: 'ISSUE_ASSIGNED' as const,
+        userId,
+      })),
+    });
+    void (async () => {
+      for (const { issue, userId } of emailable(recipients)) {
+        await this.sendAssignmentEmail(userId, actorId, issue.id);
+      }
+    })().catch(err => log.error({ err }, 'Failed to send assignment notification email'));
+    return result;
+  }
+
+  /**
+   * ISSUE_STATUS_CHANGED rows for the subscribers of many issues at once. Same
+   * cost profile and `actorId` rule as {@link createForIssueAssignments}.
+   */
+  async createForStatusChanges(
+    orgId: string,
+    actorId: string | null,
+    items: ReadonlyArray<{ issue: IssueRecipientRow; newStatus: string; oldStatus: string }>,
+  ): Promise<{ count: number }> {
+    if (items.length === 0) {
+      return { count: 0 };
+    }
+    const byIssue = new Map(items.map(i => [i.issue.id, i]));
+    const subscriptions = await this.prisma.notificationSubscription.findMany({
+      select: { issueId: true, userId: true },
+      where: { active: true, issueId: { in: [...byIssue.keys()] } },
+    });
+    const recipients = await this.visibleRecipients(
+      orgId,
+      (subscriptions ?? []).flatMap(({ issueId, userId }) => {
+        const item = byIssue.get(issueId);
+        return item && userId !== actorId ? [{ issue: item.issue, userId }] : [];
+      }),
+    );
+    if (recipients.length === 0) {
       return { count: 0 };
     }
 
     const result = await this.prisma.notification.createMany({
-      data: recipientIds.map(userId => ({
+      data: recipients.map(({ issue, userId }) => ({
         actorId,
-        data: { issueId, newStatus, oldStatus },
-        issueId,
+        data: {
+          issueId: issue.id,
+          newStatus: byIssue.get(issue.id)?.newStatus,
+          oldStatus: byIssue.get(issue.id)?.oldStatus,
+        },
+        issueId: issue.id,
         organizationId: orgId,
-        type: 'ISSUE_STATUS_CHANGED',
+        type: 'ISSUE_STATUS_CHANGED' as const,
         userId,
       })),
     });
 
-    // Fire-and-forget emails
-    void this.sendStatusChangeEmails(recipientIds, actorId, issueId, oldStatus, newStatus).catch(
-      err => log.error({ err }, 'Failed to send status change notification emails'),
-    );
+    // Fire-and-forget emails, one issue at a time so a bulk edit cannot drain
+    // the connection pool.
+    const emailTo = new Map<string, string[]>();
+    for (const { issue, userId } of emailable(recipients)) {
+      emailTo.set(issue.id, [...(emailTo.get(issue.id) ?? []), userId]);
+    }
+    void (async () => {
+      for (const [issueId, userIds] of emailTo) {
+        const item = byIssue.get(issueId);
+        if (item) {
+          await this.sendStatusChangeEmails(
+            userIds,
+            actorId,
+            issueId,
+            item.oldStatus,
+            item.newStatus,
+          );
+        }
+      }
+    })().catch(err => log.error({ err }, 'Failed to send status change notification emails'));
 
     return result;
+  }
+
+  /**
+   * The (issue, user) pairs whose user may see the issue, whatever the number
+   * of pairs. Workspace membership is checked on top of the visibility scope
+   * because that scope only knows team rules: to it, someone who left the
+   * workspace looks like a member with nothing hidden.
+   */
+  private async visibleRecipients(
+    orgId: string,
+    pairs: ReadonlyArray<{ issue: IssueRecipientRow; userId: string }>,
+  ): Promise<Array<{ issue: IssueRecipientRow; userId: string }>> {
+    const userIds = [...new Set(pairs.map(p => p.userId))];
+    if (userIds.length === 0) {
+      return [];
+    }
+    const [members, scopes] = await Promise.all([
+      this.prisma.organizationMember.findMany({
+        select: { userId: true },
+        where: { organizationId: orgId, userId: { in: userIds } },
+      }),
+      getSyncVisibilityBatch(
+        this.prisma,
+        userIds.map(userId => ({ orgId, userId })),
+      ),
+    ]);
+    const memberIds = new Set(members.map(m => m.userId));
+    const byUser = new Map(
+      scopes.filter(s => memberIds.has(s.userId)).map(scope => [scope.userId, scope]),
+    );
+    return pairs.filter(({ issue, userId }) => {
+      const scope = byUser.get(userId);
+      return scope ? isIssueVisible(scope, issue) : false;
+    });
   }
 
   async createForMention(
@@ -394,6 +517,12 @@ export class NotificationService {
      * also @mentions its parent's author yields one notification, not two.
      */
     skipUserIds?: readonly string[];
+    /**
+     * Subscribers hear about a NEW comment through `notifyCommentSubscribers`,
+     * so they are skipped by default. An edit sends them nothing else: pass
+     * true so a mention added by it still reaches them.
+     */
+    includeSubscribers?: boolean;
   }): Promise<void> {
     const { orgId, teamId, issueId, mentionedUserIds, actorId, excerpt, skipUserIds } = params;
     if (mentionedUserIds.length === 0) {
@@ -408,7 +537,9 @@ export class NotificationService {
       },
     });
     const authorizedMentionedIds = new Set(teamMembers.map(m => m.userId));
-    const subscribers = new Set(await this.getSubscribers(issueId));
+    const subscribers = new Set(
+      params.includeSubscribers ? [] : await this.getSubscribers(issueId),
+    );
     const skip = new Set(skipUserIds ?? []);
     const recipientIds = mentionedUserIds.filter(
       userId => authorizedMentionedIds.has(userId) && !subscribers.has(userId) && !skip.has(userId),
@@ -485,6 +616,19 @@ export class NotificationService {
       create: { active: true, issueId, userId },
       update: {},
       where: { userId_issueId: { issueId, userId } },
+    });
+  }
+
+  /** {@link autoSubscribe} for many (user, issue) pairs in one statement. */
+  async autoSubscribeMany(
+    pairs: ReadonlyArray<{ issueId: string; userId: string }>,
+  ): Promise<void> {
+    if (pairs.length === 0) {
+      return;
+    }
+    await this.prisma.notificationSubscription.createMany({
+      data: pairs.map(({ issueId, userId }) => ({ active: true, issueId, userId })),
+      skipDuplicates: true,
     });
   }
 
@@ -574,9 +718,16 @@ export class NotificationService {
   // Private email helpers — resolve user/issue data then call email.ts senders
   // ---------------------------------------------------------------------------
 
+  /** Whose name an email carries; a system change is signed by the app itself. */
+  private async resolveActor(actorId: string | null): Promise<{ displayName: string } | null> {
+    return actorId
+      ? this.prisma.user.findUnique({ select: { displayName: true }, where: { id: actorId } })
+      : { displayName: await getAppName() };
+  }
+
   private async resolveEmailContext(
     recipientId: string,
-    actorId: string,
+    actorId: string | null,
     issueId: string,
   ): Promise<{
     recipientEmail: string;
@@ -591,7 +742,7 @@ export class NotificationService {
         select: { email: true, emailNotificationsEnabled: true, locale: true },
         where: { id: recipientId },
       }),
-      this.prisma.user.findUnique({ select: { displayName: true }, where: { id: actorId } }),
+      this.resolveActor(actorId),
       this.prisma.issue.findUnique({
         select: {
           identifier: true,
@@ -622,7 +773,7 @@ export class NotificationService {
 
   private async sendAssignmentEmail(
     assigneeId: string,
-    actorId: string,
+    actorId: string | null,
     issueId: string,
   ): Promise<void> {
     const ctx = await this.resolveEmailContext(assigneeId, actorId, issueId);
@@ -709,13 +860,13 @@ export class NotificationService {
 
   private async sendStatusChangeEmails(
     recipientIds: string[],
-    actorId: string,
+    actorId: string | null,
     issueId: string,
     oldStateId: string,
     newStateId: string,
   ): Promise<void> {
     const [actor, issue, oldState, newState] = await Promise.all([
-      this.prisma.user.findUnique({ select: { displayName: true }, where: { id: actorId } }),
+      this.resolveActor(actorId),
       this.prisma.issue.findUnique({
         select: {
           identifier: true,

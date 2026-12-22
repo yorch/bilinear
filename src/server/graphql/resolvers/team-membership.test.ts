@@ -1,5 +1,5 @@
 import { GraphQLError } from 'graphql';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createMockContext, type MockGraphQLContext } from '../../../test/context-mock';
 import { TEST_ORG, TEST_TEAM, TEST_TEAM_MEMBERSHIP, TEST_USER_2 } from '../../../test/fixtures';
 import { teamMembershipResolvers } from './team-membership';
@@ -14,8 +14,10 @@ describe('teamMembershipResolvers', () => {
   let ctx: MockGraphQLContext;
 
   beforeEach(() => {
-    ctx = createMockContext();
-    // Default: caller is a team owner
+    // A plain org member: org admins bypass the team-owner checks below.
+    ctx = createMockContext({ orgRole: 'member' });
+    // Default: the target user belongs to the workspace, caller is a team owner
+    ctx.prisma.organizationMember.findUnique.mockResolvedValue({ id: 'om-1' });
     ctx.prisma.teamMembership.findUnique.mockResolvedValue(TEST_TEAM_MEMBERSHIP);
   });
 
@@ -119,11 +121,104 @@ describe('teamMembershipResolvers', () => {
     });
   });
 
+  it('refuses to add someone who is not in the workspace', async () => {
+    ctx.prisma.team.findUnique.mockResolvedValue(TEST_TEAM);
+    ctx.prisma.organizationMember.findUnique.mockResolvedValue(null);
+
+    await expect(
+      teamMembershipResolvers.Mutation.teamMembershipCreate(
+        null,
+        { input: { teamId: TEST_TEAM.id, userId: 'foreign-user' } },
+        ctx as never,
+      ),
+    ).rejects.toMatchObject({ extensions: { code: 'BAD_USER_INPUT' } });
+    expect(ctx.prisma.teamMembership.create).not.toHaveBeenCalled();
+  });
+
+  describe('who may change what someone can do', () => {
+    const OTHER = { ...MEMBERSHIP_WITH_TEAM, id: 'tm-other', userId: TEST_USER_2.id };
+
+    /** `target` is the row being edited; the caller's own row is never an owner's. */
+    function arm(target: typeof MEMBERSHIP_WITH_TEAM, callerRole: string) {
+      ctx.prisma.teamMembership.findUnique.mockImplementation(({ where }) =>
+        Promise.resolve(where.id ? target : { ...MEMBERSHIP_WITH_TEAM, isOwner: false }),
+      );
+      ctx.prisma.teamMemberRole.findUnique.mockResolvedValue({ role: callerRole });
+      ctx.prisma.teamMembership.update.mockResolvedValue(target);
+    }
+
+    const update = (id: string, input: { isOwner?: boolean; role?: string; sortOrder?: number }) =>
+      teamMembershipResolvers.Mutation.teamMembershipUpdate(null, { id, input }, ctx as never);
+
+    it.each([
+      ['a guest promoting itself', MEMBERSHIP_WITH_TEAM, 'guest', { role: 'member' }],
+      ['a member making itself admin', MEMBERSHIP_WITH_TEAM, 'member', { role: 'admin' }],
+      ['a member demoting a peer', OTHER, 'member', { role: 'guest' }],
+      ["a member reordering a peer's row", OTHER, 'member', { sortOrder: 3 }],
+      [
+        'a role change hidden behind a sortOrder',
+        MEMBERSHIP_WITH_TEAM,
+        'guest',
+        { role: 'admin', sortOrder: 1 },
+      ],
+    ])('refuses %s', async (_label, target, callerRole, input) => {
+      arm(target, callerRole);
+      await expect(update(target.id, input)).rejects.toMatchObject({
+        extensions: { code: 'FORBIDDEN' },
+      });
+      expect(ctx.prisma.teamMembership.update).not.toHaveBeenCalled();
+      expect(ctx.prisma.teamMemberRole.upsert).not.toHaveBeenCalled();
+    });
+
+    it('lets an org admin who is not in the team create, change and remove members', async () => {
+      ctx.orgRole = 'admin';
+      ctx.prisma.team.findUnique.mockResolvedValue(TEST_TEAM);
+      ctx.prisma.teamMembership.findUnique.mockImplementation(({ where }) =>
+        Promise.resolve(where.id ? OTHER : null),
+      );
+      ctx.prisma.teamMembership.create.mockResolvedValue(OTHER);
+      ctx.prisma.teamMembership.update.mockResolvedValue(OTHER);
+      ctx.prisma.teamMembership.delete.mockResolvedValue(OTHER);
+
+      await teamMembershipResolvers.Mutation.teamMembershipCreate(
+        null,
+        { input: { teamId: TEST_TEAM.id, userId: TEST_USER_2.id } },
+        ctx as never,
+      );
+      await update(OTHER.id, { role: 'guest' });
+      await teamMembershipResolvers.Mutation.teamMembershipDelete(
+        null,
+        { id: OTHER.id },
+        ctx as never,
+      );
+      expect(ctx.prisma.teamMembership.delete).toHaveBeenCalled();
+    });
+
+    it('names the removed member in the delete SyncAction', async () => {
+      ctx.orgRole = 'admin';
+      ctx.prisma.teamMembership.findUnique.mockResolvedValue(OTHER);
+      ctx.prisma.teamMembership.delete.mockResolvedValue(OTHER);
+      const createSyncAction = vi.spyOn(ctx.services.sync, 'createSyncAction');
+
+      await teamMembershipResolvers.Mutation.teamMembershipDelete(
+        null,
+        { id: OTHER.id },
+        ctx as never,
+      );
+
+      expect(createSyncAction).toHaveBeenCalledWith(TEST_ORG.id, 'D', 'TeamMembership', OTHER.id, {
+        id: OTHER.id,
+        teamId: OTHER.teamId,
+        userId: TEST_USER_2.id,
+      });
+    });
+  });
+
   describe('Mutation.teamMembershipDelete', () => {
     it('allows a team owner to remove any member', async () => {
       ctx.prisma.teamMembership.findUnique.mockResolvedValueOnce(MEMBERSHIP_WITH_TEAM);
-      // requireTeamOwner check
-      ctx.prisma.teamMembership.findUnique.mockResolvedValueOnce({
+      // requireTeamManager checks
+      ctx.prisma.teamMembership.findUnique.mockResolvedValue({
         ...TEST_TEAM_MEMBERSHIP,
         isOwner: true,
       });
@@ -191,8 +286,8 @@ describe('teamMembershipResolvers', () => {
   describe('Mutation.teamMembershipUpdate', () => {
     it('allows a team owner to change isOwner', async () => {
       ctx.prisma.teamMembership.findUnique.mockResolvedValueOnce(MEMBERSHIP_WITH_TEAM);
-      // requireTeamOwner check
-      ctx.prisma.teamMembership.findUnique.mockResolvedValueOnce({
+      // requireTeamManager checks
+      ctx.prisma.teamMembership.findUnique.mockResolvedValue({
         ...TEST_TEAM_MEMBERSHIP,
         isOwner: true,
       });
@@ -213,7 +308,7 @@ describe('teamMembershipResolvers', () => {
     it('throws FORBIDDEN when non-owner tries to change isOwner', async () => {
       ctx.prisma.teamMembership.findUnique.mockResolvedValueOnce(MEMBERSHIP_WITH_TEAM);
       // requireTeamOwner returns non-owner
-      ctx.prisma.teamMembership.findUnique.mockResolvedValueOnce({
+      ctx.prisma.teamMembership.findUnique.mockResolvedValue({
         ...TEST_TEAM_MEMBERSHIP,
         isOwner: false,
       });

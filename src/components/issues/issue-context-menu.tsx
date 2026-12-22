@@ -21,6 +21,7 @@ import { isRovingFocusKey, nextRovingIndex } from '@/lib/roving-focus';
 import { toast } from '@/lib/toast';
 import { TransactionQueue } from '@/lib/transaction-queue';
 import { cn } from '@/lib/utils';
+import { canWriteToTeam } from '@/lib/viewer-team-roles';
 import { useStore } from '@/providers/store-provider';
 import type { IssueLabel, IssueUser, WorkflowState } from '@/types/issues';
 import {
@@ -28,6 +29,7 @@ import {
   DueDatePanel,
   EstimatePanel,
   IssueSearchPanel,
+  MenuDateField,
   ProjectPanel,
   SubIssuePanel,
   TeamPanel,
@@ -166,7 +168,8 @@ export const IssueContextMenu = observer(function IssueContextMenu({
   }, [submenu]);
 
   const handleMenuKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    if (!isRovingFocusKey(e.key)) {
+    // Arrows and Home/End belong to a text or date field while it has focus.
+    if (!isRovingFocusKey(e.key) || e.target instanceof HTMLInputElement) {
       return;
     }
     const buttons = Array.from(
@@ -307,7 +310,7 @@ export const IssueContextMenu = observer(function IssueContextMenu({
             label: t('commandPalette.submenu.markDuplicate'),
             onClick: () => setSubmenu('duplicate'),
           },
-          ...(teamStore.all.length > 1
+          ...(teamStore.all.some(team => team.id !== issueRow?.teamId && canWriteToTeam(team.id))
             ? ([
                 {
                   label: t('commandPalette.submenu.moveToTeam'),
@@ -562,21 +565,16 @@ export const IssueContextMenu = observer(function IssueContextMenu({
                     </span>
                   </button>
                 ))}
-                <label className="flex flex-col gap-1 px-3 py-1.5 text-xs text-muted-foreground">
-                  {t('issues.snooze.customDate')}
-                  <input
-                    aria-label={t('issues.snooze.customDate')}
-                    className="rounded border border-input bg-background px-2 py-1 text-sm text-foreground"
-                    onChange={e => {
-                      const until = snoozeUntilDate(e.target.value);
-                      if (until) {
-                        void snooze(issueId, until);
-                        onClose();
-                      }
-                    }}
-                    type="date"
-                  />
-                </label>
+                <MenuDateField
+                  label={t('issues.snooze.customDate')}
+                  onCommit={value => {
+                    const until = snoozeUntilDate(value);
+                    if (until) {
+                      void snooze(issueId, until);
+                      onClose();
+                    }
+                  }}
+                />
               </>
             )}
             {issueRow && submenu === 'project' && (

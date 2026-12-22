@@ -255,6 +255,9 @@ const IssueDetailPage = observer(function IssueDetailPage() {
       <div className="min-w-0 flex-1 overflow-y-auto">
         <IssueDetailContent
           issue={issue}
+          // Following a link to another issue keeps this route mounted; drafts
+          // and in-flight uploads must not carry over to it.
+          key={issue.id}
           labels={labels}
           layout="page"
           onPropertyClose={closeProperty}

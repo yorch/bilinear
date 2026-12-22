@@ -2,7 +2,7 @@
 
 import { useCallback, useState } from 'react';
 import { installSessionCookies } from '@/lib/auth-session';
-import { gqlMutate, gqlQuery } from '@/lib/graphql';
+import { GqlError, gqlMutate, gqlQuery } from '@/lib/graphql';
 import {
   ORGANIZATION_LEAVE_MUTATION,
   ORGANIZATION_SWITCH_MUTATION,
@@ -10,6 +10,7 @@ import {
 } from '@/lib/graphql-queries';
 import { createClientLogger } from '@/lib/logger';
 import { safeRelativePath } from '@/lib/safe-path';
+import { ssoLoginPath } from '@/lib/sso-login';
 import { TransactionQueue } from '@/lib/transaction-queue';
 
 const log = createClientLogger('useOrganizationSwitch');
@@ -28,9 +29,9 @@ export async function fetchViewerOrganizations(): Promise<ViewerOrganization[]> 
   return gqlQuery<ViewerOrganization[]>(VIEWER_ORGANIZATIONS_QUERY, {}, 'viewerOrganizations');
 }
 
-/** Number of queued offline mutations that would be discarded by a switch. */
+/** Number of queued mutations that would be discarded by a switch. */
 export function pendingWriteCount(): number {
-  return TransactionQueue.getPendingIds().size;
+  return TransactionQueue.pendingCount();
 }
 
 /**
@@ -48,7 +49,7 @@ export function pendingWriteCount(): number {
  *    into the new workspace. A client-side navigation would keep the
  *    running `SyncManager`, MobX stores, and IndexedDB cache of the *old*
  *    org alive; only a fresh document remounts `SyncProvider`, whose
- *    `SyncManager.start()` calls `invalidateCacheIfOrgChanged` and wipes
+ *    `SyncManager.start()` claims the cache for the new session and wipes
  *    Dexie before hydrating. Skipping that would leave the previous org's
  *    rows in the stores — cross-tenant data on screen, not just stale UI.
  *
@@ -70,6 +71,23 @@ export function useOrganizationSwitch() {
 
       await enterWorkspace(payload, path);
     } catch (err) {
+      // The workspace only admits its own SSO sessions: that is a sign-in, not
+      // a failure, so go there with the workspace filled in.
+      const urlKey = err instanceof GqlError ? err.extensions?.urlKey : undefined;
+      if (
+        err instanceof GqlError &&
+        err.extensions?.reason === 'SSO_REQUIRED' &&
+        typeof urlKey === 'string'
+      ) {
+        window.location.assign(
+          ssoLoginPath({
+            next: destinationFor(urlKey, path),
+            org: urlKey,
+            reason: 'required',
+          }),
+        );
+        return;
+      }
       // Reset so the trigger is clickable again; the caller surfaces the
       // message. On success we never get here — the document is replaced.
       setSwitching(null);

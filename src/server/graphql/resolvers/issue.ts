@@ -1,7 +1,9 @@
 import { GraphQLError } from 'graphql';
 import type { Issue } from '../../../generated/prisma';
 import { toDateOnly } from '../../lib/date-only';
+import { isIssueVisible } from '../../lib/entity-visibility';
 import { childLogger } from '../../lib/logger';
+import { UUID_RE } from '../../lib/uuid';
 import {
   isTeamGuest,
   requireAuth,
@@ -18,39 +20,34 @@ import {
   IssueStateRequiredError,
   IssueValidationError,
 } from '../../services/issue.service';
-import type { IssueActivityCreateInput } from '../../services/issue-activity.service';
+import { applyIssueUpdate, runIssueUpdateEffects } from '../../services/issue-update';
 import type { GraphQLContext } from '../context';
-import { teamUserKey } from '../loaders';
-
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+import { getRequestVisibility } from '../request-visibility';
 
 const log = childLogger({ module: 'resolver/issue' });
 
-// Fields tracked in the activity timeline on every issue update
-const TRACKED_ACTIVITY_FIELDS = [
-  'stateId',
-  'assigneeId',
-  'priority',
-  'title',
-  'estimate',
-  'dueDate',
-  'startDate',
-  'projectId',
-  'trashed',
-  'cycleId',
-  'parentId',
-  'teamId',
-] as const;
-
-function issueFieldToString(issue: Issue, field: string): string | null {
-  const v = issue[field as keyof Issue];
-  if (v == null) {
-    return null;
+/**
+ * A parent link hands its reader the parent's row, so a caller may only link to
+ * an issue they can see. An invisible parent gets the same answer as a missing
+ * one, so the check cannot be used to probe for ids.
+ */
+async function requireVisibleParent(
+  ctx: GraphQLContext & { orgId: string },
+  parentId: string | null | undefined,
+): Promise<void> {
+  if (!parentId) {
+    return;
   }
-  if (v instanceof Date) {
-    return toDateOnly(v);
+  const parent = await ctx.loaders.issueById.load(parentId);
+  if (
+    !parent ||
+    parent.organizationId !== ctx.orgId ||
+    !isIssueVisible(await getRequestVisibility(ctx), parent)
+  ) {
+    throw new GraphQLError(new IssueInvalidReferenceError('parentId').message, {
+      extensions: { code: 'BAD_USER_INPUT' },
+    });
   }
-  return String(v);
 }
 
 /**
@@ -86,22 +83,12 @@ export const issueResolvers = {
     },
 
     children: async (issue: Issue, _args: unknown, ctx: GraphQLContext) => {
-      // The base fetch (org/trashed-scoped, snooze-hidden rows excluded)
-      // is batched via childrenByParentId — one findMany per request tick
-      // instead of one per parent issue. Guest visibility depends on the
-      // caller, not on the row set, so it's still applied per-issue here,
-      // in memory against the (already batched) result.
+      // The base fetch (org/trashed-scoped, snooze-hidden rows excluded) is
+      // batched via childrenByParentId. Visibility depends on the caller and on
+      // each child's OWN team (a tree may span teams), so it is applied here.
       const rows = await ctx.loaders.childrenByParentId.load(issue.id);
-      const userId = ctx.userId;
-      const orgId = ctx.orgId;
-      if (
-        userId &&
-        orgId &&
-        (await ctx.loaders.guestByTeamUser.load(teamUserKey(issue.teamId, userId)))
-      ) {
-        return rows.filter(r => r.creatorId === userId || r.assigneeId === userId);
-      }
-      return rows;
+      const vis = await getRequestVisibility(ctx);
+      return rows.filter(row => isIssueVisible(vis, row));
     },
 
     creator: async (issue: Issue, _args: unknown, ctx: GraphQLContext) => {
@@ -138,21 +125,8 @@ export const issueResolvers = {
       if (!parent || parent.organizationId !== ctx.orgId) {
         return null;
       }
-      // Guest visibility: if the caller is a guest on the parent's team
-      // and doesn't own the parent issue, return null rather than the
-      // row. Same rule as the top-level `issue` query.
-      const userId = ctx.userId;
-      const orgId = ctx.orgId;
-      if (
-        userId &&
-        orgId &&
-        (await ctx.loaders.guestByTeamUser.load(teamUserKey(parent.teamId, userId)))
-      ) {
-        if (parent.creatorId !== userId && parent.assigneeId !== userId) {
-          return null;
-        }
-      }
-      return parent;
+      // The parent may sit in a private team, or be work a guest cannot see.
+      return isIssueVisible(await getRequestVisibility(ctx), parent) ? parent : null;
     },
 
     project: async (issue: Issue, _args: unknown, ctx: GraphQLContext) => {
@@ -231,6 +205,8 @@ export const issueResolvers = {
           return { issue: replayed, lastSyncId: '0', success: true };
         }
       }
+
+      await requireVisibleParent(ctx, input.parentId);
 
       try {
         // Record the SyncAction inside the create transaction so a crash can
@@ -505,13 +481,15 @@ export const issueResolvers = {
         }
       }
 
+      await requireVisibleParent(ctx, input.parentId);
+
       // Record one SyncAction per row INSIDE the bulk transaction so the
       // markers can't survive a rollback of the batch; publish after commit.
       type RecordedSync = Awaited<ReturnType<typeof ctx.services.sync.recordSyncAction>>;
       const recordedSyncs: RecordedSync[] = [];
-      let updated: Issue[];
+      let result: Awaited<ReturnType<typeof ctx.services.issue.bulkUpdate>>;
       try {
-        updated = await ctx.services.issue.bulkUpdate(ctx.orgId, ids, input, async (tx, rows) => {
+        result = await ctx.services.issue.bulkUpdate(ctx.orgId, ids, input, async (tx, rows) => {
           for (const row of rows) {
             recordedSyncs.push(
               await ctx.services.sync.recordSyncAction(tx, ctx.orgId, 'U', 'Issue', row.id, row),
@@ -536,32 +514,32 @@ export const issueResolvers = {
         throw err;
       }
 
-      // Publish the recorded SyncActions (already committed) and fan out
-      // webhooks. Order preserved from the batch so subscribers see each
-      // change in input order.
-      let lastSyncId = await ctx.services.sync.getLastSyncId(ctx.orgId);
+      // Publish the recorded SyncActions (already committed) in input order, then
+      // give each row the same history, notifications, webhooks and automation
+      // triggers a single update gets.
       for (const sync of recordedSyncs) {
         ctx.services.sync.publish(sync);
-        lastSyncId = sync.id.toString();
       }
-      for (const issue of updated) {
-        void ctx.services.webhook
-          .dispatchEvent(ctx.orgId, 'issue.updated', issue, issue.teamId)
-          .catch(err => log.error({ err }, 'webhook dispatch failed: issue.updated (bulk)'));
-      }
+      const lastSyncId =
+        recordedSyncs.at(-1)?.id.toString() ?? (await ctx.services.sync.getLastSyncId(ctx.orgId));
+      await runIssueUpdateEffects(ctx.services, {
+        actorId: ctx.userId,
+        changes: result.changes,
+        orgId: ctx.orgId,
+      });
 
       // Fire-and-forget audit log — errors are non-fatal
       ctx.services.auditLog
         .log({
           action: 'issue.bulk_updated',
           ipAddress: ctx.clientIp,
-          metadata: { count: updated.length, ids },
+          metadata: { count: result.issues.length, ids },
           orgId: ctx.orgId,
           userId: ctx.userId,
         })
         .catch(err => log.warn({ err }, 'audit log failed'));
 
-      return { issues: updated, lastSyncId, success: true };
+      return { issues: result.issues, lastSyncId, success: true };
     },
 
     issueUnarchive: async (_parent: unknown, { id }: { id: string }, ctx: GraphQLContext) => {
@@ -639,55 +617,40 @@ export const issueResolvers = {
         await requireTeamMemberNotGuest(ctx.prisma, input.teamId, ctx.userId, ctx.orgId);
       }
 
-      // Snapshot old label set before mutation for diff
-      const oldLabels = input.labelIds !== undefined ? await ctx.services.issue.getLabels(id) : [];
+      if (input.parentId !== existing.parentId) {
+        await requireVisibleParent(ctx, input.parentId);
+      }
 
-      // Record SyncActions for the issue and any cascaded rows INSIDE the
-      // update transaction (atomic with the writes). Published to Redis only
-      // after commit, below.
-      type RecordedSync = Awaited<ReturnType<typeof ctx.services.sync.recordSyncAction>>;
-      let issueSync: RecordedSync | undefined;
-      const cascadedSyncs: RecordedSync[] = [];
-      let updateResult: Awaited<ReturnType<typeof ctx.services.issue.update>>;
       try {
-        updateResult = await ctx.services.issue.update(
-          id,
-          input,
-          async (tx, res) => {
-            issueSync = await ctx.services.sync.recordSyncAction(
-              tx,
-              ctx.orgId,
-              'U',
-              'Issue',
-              id,
-              res.issue,
-            );
-            for (const row of res.cascaded) {
-              cascadedSyncs.push(
-                await ctx.services.sync.recordSyncAction(tx, ctx.orgId, 'U', 'Issue', row.id, row),
-              );
+        const { droppedLabelNames, issue, syncActions } = await applyIssueUpdate(ctx.services, {
+          actorId: ctx.userId,
+          // Re-run the access checks against the row as locked inside the
+          // transaction: a concurrent team move may have changed `teamId`
+          // since the pre-read above, and the earlier verdict was about the
+          // OLD team.
+          authorize: async current => {
+            if (
+              current.teamId === existing.teamId &&
+              current.creatorId === existing.creatorId &&
+              current.assigneeId === existing.assigneeId
+            ) {
+              return;
+            }
+            await requireIssueAccessNotGuestOrOwn(ctx.prisma, current, ctx.userId, ctx.orgId);
+            if (input.teamId && input.teamId !== current.teamId) {
+              await requireTeamMemberNotGuest(ctx.prisma, input.teamId, ctx.userId, ctx.orgId);
             }
           },
-          {
-            // Re-run the access checks against the row as locked inside the
-            // transaction: a concurrent team move may have changed `teamId`
-            // since the pre-read above, and the earlier verdict was about the
-            // OLD team.
-            authorize: async current => {
-              if (
-                current.teamId === existing.teamId &&
-                current.creatorId === existing.creatorId &&
-                current.assigneeId === existing.assigneeId
-              ) {
-                return;
-              }
-              await requireIssueAccessNotGuestOrOwn(ctx.prisma, current, ctx.userId, ctx.orgId);
-              if (input.teamId && input.teamId !== current.teamId) {
-                await requireTeamMemberNotGuest(ctx.prisma, input.teamId, ctx.userId, ctx.orgId);
-              }
-            },
-          },
-        );
+          input,
+          issueId: id,
+          orgId: ctx.orgId,
+        });
+        return {
+          droppedLabelNames,
+          issue,
+          lastSyncId: syncActions[0]?.id.toString() ?? '0',
+          success: true,
+        };
       } catch (err) {
         const mapped = toIssueInputGraphQLError(err);
         if (mapped) {
@@ -700,214 +663,6 @@ export const issueResolvers = {
         }
         throw err;
       }
-      const { issue, cascaded } = updateResult;
-      if (issueSync) {
-        ctx.services.sync.publish(issueSync);
-      }
-      for (const s of cascadedSyncs) {
-        ctx.services.sync.publish(s);
-      }
-
-      // Record an activity entry for each changed tracked field. The NEW value
-      // is read from the returned row, not from `input`: a team move rewrites
-      // stateId/cycleId implicitly, and those changes never appear in input.
-      const isTeamMove = existing.teamId !== issue.teamId;
-      const activities: IssueActivityCreateInput[] = [];
-      for (const field of TRACKED_ACTIVITY_FIELDS) {
-        const implicit = isTeamMove && (field === 'stateId' || field === 'cycleId');
-        if (field === 'teamId') {
-          if (isTeamMove) {
-            // Identifiers (ENG-12 -> OPS-3) are what a reader recognises; the
-            // raw team ids would render as UUIDs in the timeline.
-            activities.push({
-              actorId: ctx.userId,
-              field,
-              issueId: id,
-              newValue: issue.identifier,
-              oldValue: existing.identifier,
-            });
-          }
-          continue;
-        }
-        if (
-          !implicit &&
-          (!(field in input) || (input as Record<string, unknown>)[field] === undefined)
-        ) {
-          continue;
-        }
-        const oldStr = issueFieldToString(existing, field);
-        const newStr = issueFieldToString(issue, field);
-        if (oldStr !== newStr) {
-          activities.push({
-            actorId: ctx.userId,
-            field,
-            issueId: id,
-            newValue: newStr ?? undefined,
-            oldValue: oldStr ?? undefined,
-          });
-        }
-      }
-
-      // Label add/remove activity entries — diff against the actual persisted
-      // set (not raw input) so enforceSingleSelectPerGroup drops are not logged.
-      if (input.labelIds !== undefined) {
-        const newLabels = await ctx.services.issue.getLabels(id);
-        const oldLabelIds = new Set(oldLabels.map(l => l.id));
-        const newLabelIds = new Set(newLabels.map(l => l.id));
-        for (const l of oldLabels) {
-          if (!newLabelIds.has(l.id)) {
-            activities.push({
-              actorId: ctx.userId,
-              field: 'labelRemoved',
-              issueId: id,
-              oldValue: l.id,
-            });
-          }
-        }
-        for (const l of newLabels) {
-          if (!oldLabelIds.has(l.id)) {
-            activities.push({
-              actorId: ctx.userId,
-              field: 'labelAdded',
-              issueId: id,
-              newValue: l.id,
-            });
-          }
-        }
-      }
-
-      if (activities.length > 0) {
-        await ctx.services.issueActivity.createMany(activities);
-      }
-
-      // Auto-subscribe the actor so they receive future notifications on issues
-      // they interact with (consistent with Linear's subscription behaviour).
-      void ctx.services.notification
-        .autoSubscribe(ctx.userId, issue.id)
-        .catch(err => log.error({ err }, 'Failed to auto-subscribe issue actor'));
-
-      // Notifications: assignment change
-      if (
-        'assigneeId' in input &&
-        input.assigneeId !== undefined &&
-        input.assigneeId !== existing.assigneeId
-      ) {
-        if (input.assigneeId) {
-          // Auto-subscribe new assignee and notify them
-          void ctx.services.notification
-            .autoSubscribe(input.assigneeId, issue.id)
-            .catch(err => log.error({ err }, 'Failed to auto-subscribe issue assignee'));
-          void ctx.services.notification
-            .createForIssueAssignment(ctx.orgId, issue.id, input.assigneeId, ctx.userId)
-            .catch(err => log.error({ err }, 'Failed to create issue assignment notification'));
-        }
-      }
-
-      // Notifications: status change — oldStatus/newStatus are workflow-state UUIDs;
-      // human-readable names are resolved in the notification UI via the state store.
-      if (issue.stateId !== existing.stateId) {
-        void ctx.services.notification
-          .createForStatusChange(ctx.orgId, issue.id, ctx.userId, existing.stateId, issue.stateId)
-          .catch(err => log.error({ err }, 'Failed to create status change notification'));
-      }
-
-      // The issue + cascaded SyncActions were recorded inside the update
-      // transaction and published above. Cascaded rows (auto-closed
-      // parent/child) still need webhook + automation side effects so remote
-      // clients see the cascaded state changes and an `issue_state_changed`
-      // rule fires for the parent that was auto-closed exactly as it would
-      // for a user-initiated close; otherwise rules see only the leaf change
-      // and the parent transition silently bypasses them.
-      for (const row of cascaded) {
-        void ctx.services.webhook
-          .dispatchEvent(ctx.orgId, 'issue.updated', row, row.teamId)
-          .catch(err => log.error({ err }, 'webhook dispatch failed: issue.updated (cascade)'));
-        void ctx.services.automation
-          .evaluateForIssue(
-            ctx.orgId,
-            {
-              changes: { stateId: { newValue: row.stateId, oldValue: existing.stateId } },
-              issue: row,
-              type: 'issue_state_changed',
-            },
-            ctx.userId,
-          )
-          .catch(err => log.error({ err }, 'automation evaluate failed (cascade)'));
-      }
-
-      void ctx.services.webhook
-        .dispatchEvent(ctx.orgId, 'issue.updated', issue, issue.teamId)
-        .catch(err => log.error({ err }, 'webhook dispatch failed: issue.updated'));
-      if (isTeamMove) {
-        // Subscribers scoped to the team the issue LEFT would otherwise never
-        // learn it moved (org-wide hooks already got the delivery above).
-        //
-        // They get a redacted "moved out" event, never the post-move row: that
-        // carries the destination's identifier, teamId and stateId, and the
-        // destination may be a private team the old team's subscriber cannot see.
-        //
-        // Org-wide hooks already got the full row above UNLESS the destination
-        // is private (dispatchEvent withholds private-team events from them), so
-        // in that case they receive the redacted event too.
-        const destPrivate = await ctx.services.webhook.isTeamPrivate(ctx.orgId, issue.teamId);
-        void ctx.services.webhook
-          .dispatchEvent(
-            ctx.orgId,
-            'issue.updated',
-            {
-              id: issue.id,
-              identifier: existing.identifier,
-              movedOut: true,
-              organizationId: existing.organizationId,
-              teamId: existing.teamId,
-            },
-            existing.teamId,
-            { teamScopedOnly: !destPrivate },
-          )
-          .catch(err => log.error({ err }, 'webhook dispatch failed: issue.updated (old team)'));
-      }
-
-      // Automation triggers — fire one per kind of change. The service
-      // de-dupes by trigger_type so a single field change can only match
-      // one rule shape (e.g. assignee change doesn't re-fire state rules).
-      const fireAutomation = (
-        type: 'issue_state_changed' | 'issue_priority_changed' | 'issue_assignee_changed',
-        changes: Record<string, { newValue: unknown; oldValue: unknown }>,
-      ) => {
-        void ctx.services.automation
-          .evaluateForIssue(ctx.orgId, { changes, issue, type }, ctx.userId)
-          .catch(err => log.error({ err, type }, 'automation evaluate failed'));
-      };
-      if (issue.stateId !== existing.stateId) {
-        fireAutomation('issue_state_changed', {
-          stateId: { newValue: issue.stateId, oldValue: existing.stateId },
-        });
-      }
-      if (input.priority !== undefined && input.priority !== existing.priority) {
-        fireAutomation('issue_priority_changed', {
-          priority: { newValue: input.priority, oldValue: existing.priority },
-        });
-      }
-      // Mirror the notification guard above: `undefined` slips past
-      // `'assigneeId' in input` when a partial input keeps the key but
-      // strips the value, which would fire an automation with a garbage
-      // newValue while the notification path stayed silent.
-      if (
-        'assigneeId' in input &&
-        input.assigneeId !== undefined &&
-        input.assigneeId !== existing.assigneeId
-      ) {
-        fireAutomation('issue_assignee_changed', {
-          assigneeId: { newValue: input.assigneeId, oldValue: existing.assigneeId },
-        });
-      }
-
-      return {
-        droppedLabelNames: updateResult.droppedLabelNames,
-        issue,
-        lastSyncId: issueSync?.id.toString() ?? '0',
-        success: true,
-      };
     },
   },
 

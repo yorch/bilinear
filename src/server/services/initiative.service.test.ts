@@ -257,9 +257,52 @@ describe('InitiativeService', () => {
       expect(prisma.initiative.findFirst).not.toHaveBeenCalled();
     });
 
+    it('counts what hangs below the moved initiative toward the depth cap', async () => {
+      service = new InitiativeService(
+        prisma as never,
+        projectService,
+        createStubConfig({ 'limits.maxInitiativeDepth': 3 }),
+      );
+      prisma.initiative.findFirst.mockResolvedValue({ archivedAt: null, id: P1, parentId: null });
+      prisma.initiative.findUnique.mockResolvedValue(TEST_INITIATIVE);
+      // root > moved > child fits in 3 levels...
+      prisma.initiative.findMany.mockResolvedValueOnce([{ id: 'c' }]).mockResolvedValueOnce([]);
+      await service.update(TEST_ORG.id, TEST_INITIATIVE.id, { parentId: P1 });
+      expect(prisma.initiative.updateMany).toHaveBeenCalledTimes(1);
+
+      // ...root > moved > child > grandchild does not.
+      prisma.initiative.findMany
+        .mockResolvedValueOnce([{ id: 'c' }])
+        .mockResolvedValueOnce([{ id: 'g' }])
+        .mockResolvedValueOnce([]);
+      await expect(
+        service.update(TEST_ORG.id, TEST_INITIATIVE.id, { parentId: P1 }),
+      ).rejects.toThrow('Initiative nesting depth cannot exceed 3');
+      expect(prisma.initiative.updateMany).toHaveBeenCalledTimes(1);
+    });
+
+    it('reads config and project progress before opening the transaction', async () => {
+      const config = createStubConfig({});
+      const getInt = vi.spyOn(config, 'getInt');
+      service = new InitiativeService(prisma as never, projectService, config);
+      prisma.initiative.findFirst.mockResolvedValue({ archivedAt: null, id: P1, parentId: null });
+      prisma.project.findMany.mockResolvedValue([{ id: 'project-x' }]);
+      await service.create(TEST_ORG.id, TEST_USER.id, {
+        name: 'Q3',
+        parentId: P1,
+        projectIds: ['project-x'],
+      });
+      const opened = prisma.$transaction.mock.invocationCallOrder[0] as number;
+      expect(getInt.mock.invocationCallOrder.every(n => n < opened)).toBe(true);
+      expect(getProgressBatch.mock.invocationCallOrder.every(n => n < opened)).toBe(true);
+      expect(getInt).toHaveBeenCalledTimes(1);
+      expect(getProgressBatch).toHaveBeenCalledTimes(1);
+    });
+
     it('takes the org-wide parent-write lock before checking a re-parent', async () => {
       prisma.initiative.findFirst.mockResolvedValue({ archivedAt: null, id: P1, parentId: null });
       prisma.initiative.findUnique.mockResolvedValue(TEST_INITIATIVE);
+      prisma.initiative.findMany.mockResolvedValue([]);
       await service.update(TEST_ORG.id, TEST_INITIATIVE.id, { parentId: P1 });
       const sql = (prisma.$queryRaw.mock.calls[0] as [string[]])[0].join('');
       expect(sql).toContain('pg_advisory_xact_lock');

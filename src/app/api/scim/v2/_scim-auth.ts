@@ -1,49 +1,98 @@
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { prisma } from '@/server/lib/prisma';
+import { redis } from '@/server/lib/redis';
+import { bindRequestContext, withRequestContext } from '@/server/lib/request-context';
+import { UUID_RE } from '@/server/lib/uuid';
 import { ScimService } from '@/server/services/scim.service';
+import { ScimProvisioningService } from '@/server/services/scim-provisioning.service';
+import { SyncService } from '@/server/services/sync.service';
+import { ScimRequestError } from './_scim-protocol';
 
 const scimService = new ScimService(prisma);
 
-export { scimService };
+export const provisioning = new ScimProvisioningService(prisma, new SyncService(prisma, redis));
 
-export function scimError(status: number, detail: string): Response {
+export function scimError(status: number, detail: string, scimType?: string): Response {
   return NextResponse.json(
     {
       detail,
       schemas: ['urn:ietf:params:scim:api:messages:2.0:Error'],
-      status,
+      ...(scimType ? { scimType } : {}),
+      status: String(status),
     },
     { status },
   );
 }
 
-export async function authenticateScim(req: NextRequest): Promise<{ orgId: string } | Response> {
-  const auth = req.headers.get('authorization');
-  const bearer = auth?.match(/^Bearer\s+(.+)$/i)?.[1];
-  if (!bearer) {
-    return scimError(401, 'Missing Bearer token');
-  }
-  const ctx = await scimService.authenticateScimToken(bearer);
-  if (!ctx) {
-    return scimError(401, 'Invalid token');
-  }
-  return ctx;
+/**
+ * Wrap a SCIM handler: authenticate the Bearer token, hand over the org it
+ * belongs to, and answer a `ScimRequestError` as a 400. `P` is the route's
+ * dynamic params; an `id` that is not a UUID is a 404 before any query, because
+ * Postgres rejects it as a cast error.
+ */
+export function withScim<P extends { id?: string } = Record<string, never>>(
+  route: string,
+  handler: (req: NextRequest, orgId: string, params: P) => Promise<Response>,
+) {
+  return withRequestContext(
+    `scim/${route}`,
+    async (req: NextRequest, { params }: { params: Promise<P> }) => {
+      const bearer = req.headers.get('authorization')?.match(/^Bearer\s+(.+)$/i)?.[1];
+      if (!bearer) {
+        return scimError(401, 'Missing Bearer token');
+      }
+      const auth = await scimService.authenticateScimToken(bearer);
+      if (!auth) {
+        return scimError(401, 'Invalid token');
+      }
+      bindRequestContext({ orgId: auth.orgId });
+
+      const resolved = await params;
+      if (resolved.id !== undefined && !UUID_RE.test(resolved.id)) {
+        return scimError(404, 'Resource not found');
+      }
+      try {
+        return await handler(req, auth.orgId, resolved);
+      } catch (err) {
+        if (err instanceof ScimRequestError) {
+          return scimError(400, err.message, err.scimType);
+        }
+        throw err;
+      }
+    },
+  );
 }
+
+export const SCIM_USER_SELECT = {
+  active: true,
+  createdAt: true,
+  displayName: true,
+  email: true,
+  id: true,
+  updatedAt: true,
+} as const;
 
 /**
  * Map a Prisma User row to a SCIM 2.0 User resource object.
+ *
+ * `active` is relative to the org asking: deactivating someone removes their
+ * membership and leaves the global `User.active` alone, so a non-member reads
+ * as inactive whatever the account's own flag says.
  */
-export function userToScim(user: {
-  active: boolean;
-  createdAt: Date;
-  displayName: string | null;
-  email: string;
-  id: string;
-  updatedAt: Date;
-}) {
+export function userToScim(
+  user: {
+    active: boolean;
+    createdAt: Date;
+    displayName: string | null;
+    email: string;
+    id: string;
+    updatedAt: Date;
+  },
+  isMember: boolean,
+) {
   return {
-    active: user.active,
+    active: isMember && user.active,
     emails: [{ primary: true, value: user.email }],
     id: user.id,
     meta: {
@@ -57,24 +106,52 @@ export function userToScim(user: {
   };
 }
 
+/** The user as this org sees them after a write. */
+export async function respondWithUser(
+  orgId: string,
+  userId: string,
+  status = 200,
+): Promise<Response> {
+  const user = await prisma.user.findUnique({
+    select: {
+      ...SCIM_USER_SELECT,
+      orgMemberships: { select: { id: true }, where: { organizationId: orgId } },
+    },
+    where: { id: userId },
+  });
+  if (!user) {
+    return scimError(404, 'User not found');
+  }
+  return NextResponse.json(userToScim(user, user.orgMemberships.length > 0), { status });
+}
+
+type ScimMember = { displayName: string | null; email: string; id: string };
+
+/** Everything `teamToScim` needs, members included. */
+export const SCIM_TEAM_SELECT = {
+  createdAt: true,
+  displayName: true,
+  id: true,
+  memberships: { select: { user: { select: { displayName: true, email: true, id: true } } } },
+  updatedAt: true,
+} as const;
+
 /**
  * Map a Prisma Team row to a SCIM 2.0 Group resource object.
  */
-export function teamToScim(
-  team: {
-    createdAt: Date;
-    displayName: string;
-    id: string;
-    updatedAt: Date;
-  },
-  members: { displayName: string | null; email: string; id: string }[] = [],
-) {
+export function teamToScim(team: {
+  createdAt: Date;
+  displayName: string;
+  id: string;
+  memberships: { user: ScimMember }[];
+  updatedAt: Date;
+}) {
   return {
     displayName: team.displayName,
     id: team.id,
-    members: members.map(m => ({
-      display: m.displayName ?? m.email,
-      value: m.id,
+    members: team.memberships.map(({ user }) => ({
+      display: user.displayName ?? user.email,
+      value: user.id,
     })),
     meta: {
       created: team.createdAt.toISOString(),
@@ -85,32 +162,24 @@ export function teamToScim(
   };
 }
 
-/** Filter a list of user IDs to those who are members of the given org. */
-export async function filterOrgMembers(orgId: string, userIds: string[]): Promise<string[]> {
-  if (userIds.length === 0) {
-    return [];
-  }
-  const members = await prisma.organizationMember.findMany({
-    select: { userId: true },
-    where: { organizationId: orgId, userId: { in: userIds } },
+/** A live team of this org, with its members. */
+export function findGroup(orgId: string, teamId: string) {
+  return prisma.team.findFirst({
+    select: SCIM_TEAM_SELECT,
+    where: { archivedAt: null, id: teamId, organizationId: orgId },
   });
-  return members.map(m => m.userId);
 }
 
-/** Fetch all members of a team, returning the minimal user shape used by SCIM responses. */
-export async function getTeamMembers(
+export async function respondWithGroup(
+  orgId: string,
   teamId: string,
-): Promise<{ displayName: string | null; email: string; id: string }[]> {
-  const memberships = await prisma.teamMembership.findMany({
-    include: {
-      user: { select: { displayName: true, email: true, id: true } },
-    },
-    where: { teamId },
-  });
-  return memberships.map(m => m.user);
+  status = 200,
+): Promise<Response> {
+  const team = await findGroup(orgId, teamId);
+  return team ? NextResponse.json(teamToScim(team), { status }) : scimError(404, 'Group not found');
 }
 
-export function listResponse(totalResults: number, resources: unknown[], startIndex = 1) {
+export function listResponse(totalResults: number, resources: unknown[], startIndex: number) {
   return {
     itemsPerPage: resources.length,
     Resources: resources,

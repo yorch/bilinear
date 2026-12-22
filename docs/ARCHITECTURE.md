@@ -67,7 +67,7 @@
 > | Sub-initiatives (`Initiative.parentId` self-FK, max depth 5, cycle detection, progress rollup) | ✅ Built | 2026-05-21 |
 > | iCal cycle feed (`calendar_feed_token`, `userCalendarFeedTokenRotate` mutation, `/api/cycles/feed/[token].ics`) | ✅ Built | 2026-05-21 |
 > | Guest role enforcement — read path (`requireTeamMemberNotGuest`, `isTeamGuest`, `guestUserId` scope) + write path sweep | ✅ Built | Read path 2026-05-21; write path 2026-05-24 |
-> | Label group enforcement (`$transaction` in `LabelService`, 250-child cap, `enforceSingleSelectPerGroup`) | ✅ Built | 2026-05-24 |
+> | Label group enforcement (`$transaction` in `LabelService`, 250-child cap; single-select per group in `IssueService.applyLabels`) | ✅ Built | 2026-05-24 |
 > | Duplicate relation auto-cancel (resolver triggers auto-close cascade + emits activity log) | ✅ Built | 2026-05-24 |
 > | Activity log accuracy (post-write label diff, `commentResolved`/`commentUnresolved` entries) | ✅ Built | 2026-05-24 |
 > | Automation rules engine (`AutomationService`, triggers/conditions/actions, dry-run, execution log) | ✅ Built | 2026-05-24 |
@@ -303,7 +303,10 @@ Reconnection (Delta Sync):
     wall-clock watermark. See DATABASE_SCHEMA.md §2.22 for the `xact_id`
     column.
   → Client applies deltas; updates lastSyncId in IndexedDB
-  → Falls back to full bootstrap if delta returns non-200
+  → Only delta pages move lastSyncId. A live push does not: pub/sub never
+    replays, so receiving one action does not mean the earlier ones arrived.
+  → 401 renews the session; 429/5xx/offline keeps the cache and retries with
+    backoff; `staleCursor` or another 4xx falls back to a full bootstrap
 ```
 
 **Implementation details (Sprint 7-8, extended through Sprint 35-36):**
@@ -311,8 +314,8 @@ Reconnection (Delta Sync):
 - Bootstrap is fetched server-side with a single DB round-trip (parallel Prisma queries, one per model, all awaited together) plus `lastSyncId`
 - `IssueLabelAssignment` join rows are sent alongside `IssueLabel` so the client rebuilds `Issue.labelIds` during hydration
 - WebSocket auth uses a JWT passed as a `?token=` query param (browsers cannot set custom WS headers)
-- The WS token is retrieved from `GET /api/auth/session` which reads the httpOnly cookie server-side
-- `SyncManager` guards against concurrent `fullBootstrap` and `deltaSync` calls via boolean flags
+- The WS token is a ticket from `GET /api/auth/ws-ticket`, which reads the httpOnly cookie server-side
+- `SyncManager` runs one `fullBootstrap` or `deltaSync` at a time; a delta requested while one runs makes it run again
 - Sprint 36 expanded the bootstrap payload to include Documents, PublicRoadmap, and Comments; the `?type=partial` endpoint remains a design target that would split boot-critical from detail-only entities
 
 ### 3.5 Model Load Strategies
@@ -659,7 +662,8 @@ explicit user trigger:
 | Webhook retries        | `setInterval` sweep in `ws/index.ts` calls `processDuePending` |
 | Magic-link email send  | Inline in `AuthService.requestMagicLink` (dev logs to console) |
 | Notification fanout    | Inline in the mutation path, before SyncAction broadcast       |
-| Cycle rollover         | Button → `cycleRollover` GraphQL mutation (user-initiated)     |
+| Cycle rollover         | `setInterval` sweep in `ws/index.ts` (tops up upcoming cycles, then rolls over), or the `cycleRollover` mutation |
+| Auto-close / archive   | `setInterval` sweep in `ws/index.ts` calls `StaleIssueService.sweep`, per team period |
 | Sync action cleanup    | Not implemented; rows accumulate                               |
 | Full-text search index | Postgres FTS GIN index updated automatically by triggers       |
 
@@ -671,8 +675,7 @@ BullMQ Queues:
 ├── email-send         → async magic links, notifications, digests
 ├── notification       → deferred fanout for busy mutations
 ├── sync-cleanup       → purge old SyncActions (>30 days)
-├── import             → bulk issue import from Jira / CSV
-└── auto-archive       → periodic auto-close / archive scan
+└── import             → bulk issue import from Jira / CSV
 ```
 
 ---
@@ -703,10 +706,18 @@ Google OAuth:
      and returns access + refresh tokens
 
 Token Refresh:
-  1. Client detects 401 or token expiry approaching
-  2. tokenRefresh GraphQL mutation with refresh token
-  3. Server issues new access + refresh tokens
+  1. A request from a signed-in page is refused (401 / UNAUTHENTICATED)
+  2. `src/lib/client-session.ts` posts to /api/auth/refresh, one request at a
+     time across all tabs (Web Lock); the httpOnly cookies are rotated there.
+     API clients use the tokenRefresh GraphQL mutation instead
+  3. The refused request is repeated once. If renewal is refused, the write
+     queue pauses with its rows kept, and the page goes to /login; the writes
+     replay when the same user signs in again
   4. 30-minute grace period on old refresh token (handles concurrent requests)
+  5. A full page load has no script to do this. The page guards redirect to
+     /login, which hands a visitor who still holds a refresh token to
+     GET /api/auth/refresh?next=…; that rotates the cookies and redirects to the
+     page asked for. A dead token is cleared and an SSO refusal explained there
 
 Token Security:
   - Refresh tokens stored as SHA-256 hashes only (never plaintext)

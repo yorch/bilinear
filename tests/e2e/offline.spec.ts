@@ -1,7 +1,34 @@
-import { expect, test } from '@playwright/test';
+import { expect, type Page, test } from '@playwright/test';
 import { ADMIN_STATE, openWorkspace } from '../fixtures/auth';
+import { getTeamIdByKey, gqlInPage } from '../fixtures/graphql';
+import { getTeamKey } from '../fixtures/workspace';
 
 test.use({ storageState: ADMIN_STATE });
+
+/**
+ * What the server holds for `title`, or null. The optimistic row is on screen
+ * whether or not the write ever left the queue, so only this proves a sync.
+ */
+async function findOnServer(page: Page, title: string) {
+  const teamId = await getTeamIdByKey(page, getTeamKey(page));
+  const res = await gqlInPage<{
+    issues: {
+      nodes: Array<{ archivedAt: string | null; state: { name: string }; title: string }>;
+    };
+  }>(
+    page,
+    `query($teamId: ID!) {
+      issues(filter: { teamId: $teamId, includeSnoozed: true }, first: 200, includeArchived: true) {
+        nodes { title archivedAt state { name } }
+      }
+    }`,
+    { teamId },
+  );
+  expect(res.errors).toBeUndefined();
+  return res.data?.issues.nodes.find(issue => issue.title === title) ?? null;
+}
+
+const SYNC_TIMEOUT = { timeout: 30_000 };
 
 /**
  * Offline support: go offline → create issue → go online → verify synced.
@@ -46,8 +73,10 @@ test.describe('Offline Support', () => {
     // Go back online
     await context.setOffline(false);
 
-    // Wait for sync to complete — issue should still be visible (confirmed by server)
-    await expect(page.getByText(title)).toBeVisible({ timeout: 10000 });
+    await expect
+      .poll(async () => (await findOnServer(page, title))?.title, SYNC_TIMEOUT)
+      .toBe(title);
+    await expect(page.getByText(title)).toBeVisible();
   });
 
   // TransactionQueue persists each enqueue to IndexedDB and resumes on the
@@ -118,7 +147,11 @@ test.describe('Offline Support', () => {
     // Go back online
     await context.setOffline(false);
 
-    // Server-confirmed after reload
+    // Let the queue drain before reloading.
+    await expect
+      .poll(async () => (await findOnServer(page, issueTitle))?.state.name, SYNC_TIMEOUT)
+      .toBe('Done');
+
     await page.reload();
     await page.waitForSelector('[data-testid="issue-list-view"]');
     const doneGroupAfterReload = page
@@ -183,7 +216,12 @@ test.describe('Offline Support', () => {
     // Go online
     await context.setOffline(false);
 
-    // Reload — server-confirmed archive
+    // The row is absent while a reload is still hydrating, too, so ask the
+    // server before reloading.
+    await expect
+      .poll(async () => (await findOnServer(page, issueTitle))?.archivedAt, SYNC_TIMEOUT)
+      .toBeTruthy();
+
     await page.reload();
     await page.waitForSelector('[data-testid="issue-list-view"]');
     await expect(page.getByText(issueTitle)).toHaveCount(0, { timeout: 10000 });
@@ -237,7 +275,13 @@ test.describe('Offline Support', () => {
     // Go online
     await context.setOffline(false);
 
-    // Reload — all three should still be visible (server-confirmed)
+    for (const title of titles) {
+      await expect
+        .poll(async () => (await findOnServer(page, title))?.title, SYNC_TIMEOUT)
+        .toBe(title);
+    }
+
+    // Reload — all three should still be visible
     await page.reload();
     await page.waitForSelector('[data-testid="issue-list-view"]');
     for (const title of titles) {

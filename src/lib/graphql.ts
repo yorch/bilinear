@@ -1,8 +1,35 @@
+import { withSessionRetry } from './client-session';
+
+interface GqlResponse {
+  data?: Record<string, unknown>;
+  errors?: unknown[];
+}
+
+/**
+ * True when the server rejected the request because it carried no valid
+ * session. Requires that nothing ran (`data` empty), so a caller that repeats
+ * the request cannot apply part of a mutation twice.
+ */
+export function isUnauthenticatedResponse(res: GqlResponse): boolean {
+  const first = res.errors?.[0] as { extensions?: { code?: string } } | undefined;
+  return (
+    first?.extensions?.code === 'UNAUTHENTICATED' &&
+    Object.values(res.data ?? {}).every(value => value === null)
+  );
+}
+
 /**
  * Minimal fetch wrapper for GraphQL queries/mutations.
  * Use this in client components instead of Apollo Client.
+ *
+ * Inside a signed-in workspace an expired access token is renewed and the
+ * request repeated once; see `client-session.ts`.
  */
-export async function gql(query: string, variables: Record<string, unknown> = {}) {
+export function gql(query: string, variables: Record<string, unknown> = {}): Promise<GqlResponse> {
+  return withSessionRetry(() => post(query, variables), isUnauthenticatedResponse);
+}
+
+async function post(query: string, variables: Record<string, unknown>): Promise<GqlResponse> {
   const res = await fetch('/api/graphql', {
     body: JSON.stringify({ query, variables }),
     headers: { 'Content-Type': 'application/json' },
@@ -11,10 +38,7 @@ export async function gql(query: string, variables: Record<string, unknown> = {}
   if (!res.ok) {
     throw new Error(`GraphQL request failed: ${res.status} ${res.statusText}`);
   }
-  return res.json() as Promise<{
-    data?: Record<string, unknown>;
-    errors?: unknown[];
-  }>;
+  return res.json() as Promise<GqlResponse>;
 }
 
 export class GqlError extends Error {
@@ -26,11 +50,14 @@ export class GqlError extends Error {
    * caller to hand-roll its own guard.
    */
   readonly code?: string;
+  /** The rest of `extensions`, e.g. the `reason` that narrows a code. */
+  readonly extensions?: Record<string, unknown>;
 
-  constructor(message: string, code?: string) {
+  constructor(message: string, code?: string, extensions?: Record<string, unknown>) {
     super(message);
     this.name = 'GqlError';
     this.code = code;
+    this.extensions = extensions;
   }
 }
 
@@ -65,8 +92,15 @@ export async function gqlMutate(
 ): Promise<Record<string, unknown>> {
   const res = await gql(query, variables);
   if (res.errors?.length) {
-    const first = res.errors[0] as { extensions?: { code?: string }; message?: string };
-    throw new GqlError(first?.message ?? 'Request failed', first?.extensions?.code);
+    const first = res.errors[0] as {
+      extensions?: { code?: string; [key: string]: unknown };
+      message?: string;
+    };
+    throw new GqlError(
+      first?.message ?? 'Request failed',
+      first?.extensions?.code,
+      first?.extensions,
+    );
   }
   return res.data ?? {};
 }

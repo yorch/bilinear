@@ -11,6 +11,9 @@ import {
 } from '../../../test/fixtures';
 import { issueResolvers } from './issue';
 
+/** As the visibility lookup reads it: the caller has no membership in it. */
+const PRIVATE_TEAM = { id: 'private-team', memberships: [], organizationId: TEST_ORG.id };
+
 describe('issueResolvers', () => {
   let ctx: MockGraphQLContext;
 
@@ -20,6 +23,10 @@ describe('issueResolvers', () => {
     // no guest roles.
     ctx.prisma.team.findMany.mockResolvedValue([]);
     ctx.prisma.teamMemberRole.findMany.mockResolvedValue([]);
+    ctx.prisma.organizationMember.findMany.mockResolvedValue([
+      { userId: TEST_USER.id },
+      { userId: TEST_USER_2.id },
+    ]);
   });
 
   // ── Mutation.issueCreate ──────────────────────────────────────────────────
@@ -58,7 +65,7 @@ describe('issueResolvers', () => {
       );
 
       expect(result.success).toBe(true);
-      expect(result.issue).toEqual(TEST_ISSUE);
+      expect(result.issue).toMatchObject(TEST_ISSUE);
       expect(result.lastSyncId).toBe('1');
     });
 
@@ -311,9 +318,9 @@ describe('issueResolvers', () => {
           .spyOn(ctx.services.issueActivity, 'createMany')
           .mockResolvedValue(undefined as never);
         const status = vi
-          .spyOn(ctx.services.notification, 'createForStatusChange')
+          .spyOn(ctx.services.notification, 'createForStatusChanges')
           .mockResolvedValue(undefined as never);
-        const webhook = vi.spyOn(ctx.services.webhook, 'dispatchEvent');
+        const webhook = vi.spyOn(ctx.services.webhook, 'dispatchEvents');
         const result = await issueResolvers.Mutation.issueUpdate(
           null,
           { id: TEST_ISSUE.id, input: { teamId: OPS } },
@@ -334,28 +341,25 @@ describe('issueResolvers', () => {
 
       it('notifies the implicit status change', async () => {
         const { status } = await move();
-        expect(status).toHaveBeenCalledWith(
-          TEST_ORG.id,
-          TEST_ISSUE.id,
-          TEST_USER.id,
-          OLD_STATE,
-          'ops-state',
-        );
+        expect(status).toHaveBeenCalledWith(TEST_ORG.id, TEST_USER.id, [
+          expect.objectContaining({ newStatus: 'ops-state', oldStatus: OLD_STATE }),
+        ]);
       });
 
       it('dispatches the webhook to the destination team AND the team it left', async () => {
         const { webhook } = await move();
-        await vi.waitFor(() => expect(webhook).toHaveBeenCalledTimes(2));
-        const calls = webhook.mock.calls;
-        expect(calls.some(c => c[3] === OPS && !c[4])).toBe(true);
-        expect(calls.some(c => c[3] === TEST_TEAM.id && c[4]?.teamScopedOnly === true)).toBe(true);
+        await vi.waitFor(() => expect(webhook).toHaveBeenCalledTimes(1));
+        const items = webhook.mock.calls[0][2];
+        expect(items).toHaveLength(2);
+        expect(items.some(i => i.teamId === OPS && !i.teamScopedOnly)).toBe(true);
+        expect(items.some(i => i.teamId === TEST_TEAM.id && i.teamScopedOnly)).toBe(true);
       });
 
       it('sends the team the issue LEFT only a redacted "moved out" event, never the post-move row', async () => {
         const { webhook } = await move();
-        await vi.waitFor(() => expect(webhook).toHaveBeenCalledTimes(2));
-        const oldTeamCall = webhook.mock.calls.find(c => c[4]?.teamScopedOnly === true);
-        const payload = oldTeamCall?.[2] as Record<string, unknown>;
+        await vi.waitFor(() => expect(webhook).toHaveBeenCalledTimes(1));
+        const items = webhook.mock.calls[0][2];
+        const payload = items.find(i => i.teamScopedOnly)?.data as Record<string, unknown>;
         expect(payload).toEqual({
           id: TEST_ISSUE.id,
           identifier: TEST_ISSUE.identifier,
@@ -367,18 +371,20 @@ describe('issueResolvers', () => {
         expect(JSON.stringify(payload)).not.toContain('OPS-7');
         expect(payload).not.toHaveProperty('stateId');
         // The destination (and org-wide) hook still gets the full row.
-        const newTeamCall = webhook.mock.calls.find(c => c[3] === OPS && !c[4]);
-        expect(newTeamCall?.[2]).toMatchObject({ identifier: 'OPS-7', teamId: OPS });
+        expect(items.find(i => i.teamId === OPS)?.data).toMatchObject({
+          identifier: 'OPS-7',
+          teamId: OPS,
+        });
       });
 
       it('a move into a PRIVATE team sends org-wide hooks the redacted event, not the row', async () => {
         vi.spyOn(ctx.services.webhook, 'isTeamPrivate').mockResolvedValue(true);
         const { webhook } = await move();
-        await vi.waitFor(() => expect(webhook).toHaveBeenCalledTimes(2));
-        const oldTeamCall = webhook.mock.calls.find(c => c[3] === TEST_TEAM.id);
+        await vi.waitFor(() => expect(webhook).toHaveBeenCalledTimes(1));
+        const oldTeam = webhook.mock.calls[0][2].find(i => i.teamId === TEST_TEAM.id);
         // Not scoped-only: org-wide hooks must still learn the issue left.
-        expect(oldTeamCall?.[4]?.teamScopedOnly).toBe(false);
-        expect(oldTeamCall?.[2]).toMatchObject({ movedOut: true });
+        expect(oldTeam?.teamScopedOnly).toBe(false);
+        expect(oldTeam?.data).toMatchObject({ movedOut: true });
       });
 
       it('reports the labels dropped by the move', async () => {
@@ -422,13 +428,6 @@ describe('issueResolvers', () => {
         teamId: TEST_TEAM.id,
         userId: TEST_USER.id,
       });
-      ctx.prisma.notificationSubscription.findUnique.mockResolvedValue(null);
-      // autoSubscribe is idempotent via upsert (avoids a P2002 race).
-      ctx.prisma.notificationSubscription.upsert.mockResolvedValue({
-        active: true,
-        issueId: TEST_ISSUE.id,
-        userId: TEST_USER.id,
-      });
 
       await issueResolvers.Mutation.issueUpdate(
         null,
@@ -436,7 +435,13 @@ describe('issueResolvers', () => {
         ctx as never,
       );
 
-      await vi.waitFor(() => expect(ctx.prisma.notificationSubscription.upsert).toHaveBeenCalled());
+      await vi.waitFor(() =>
+        expect(ctx.prisma.notificationSubscription.createMany).toHaveBeenCalledWith(
+          expect.objectContaining({
+            data: [expect.objectContaining({ issueId: TEST_ISSUE.id, userId: TEST_USER.id })],
+          }),
+        ),
+      );
     });
 
     it('notifies and subscribes the new assignee when assigneeId changes', async () => {
@@ -455,26 +460,6 @@ describe('issueResolvers', () => {
         role: 'member',
         userId: TEST_USER_2.id,
       });
-      ctx.prisma.notificationSubscription.findUnique.mockResolvedValue(null);
-      ctx.prisma.notificationSubscription.create.mockResolvedValue({
-        active: true,
-        issueId: TEST_ISSUE.id,
-        userId: TEST_USER_2.id,
-      });
-      ctx.prisma.notification.create.mockResolvedValue({
-        actorId: TEST_USER.id,
-        createdAt: new Date(),
-        data: {},
-        id: 'notif-2',
-        issueId: TEST_ISSUE.id,
-        organizationId: TEST_ISSUE.organizationId,
-        read: false,
-        readAt: null,
-        snoozedUntilAt: null,
-        type: 'ISSUE_ASSIGNED',
-        updatedAt: new Date(),
-        userId: TEST_USER_2.id,
-      });
 
       await issueResolvers.Mutation.issueUpdate(
         null,
@@ -483,14 +468,9 @@ describe('issueResolvers', () => {
       );
 
       await vi.waitFor(() =>
-        expect(ctx.prisma.notification.create).toHaveBeenCalledWith(
-          expect.objectContaining({
-            data: expect.objectContaining({
-              type: 'ISSUE_ASSIGNED',
-              userId: TEST_USER_2.id,
-            }),
-          }),
-        ),
+        expect(ctx.prisma.notification.createMany).toHaveBeenCalledWith({
+          data: [expect.objectContaining({ type: 'ISSUE_ASSIGNED', userId: TEST_USER_2.id })],
+        }),
       );
     });
 
@@ -512,28 +492,10 @@ describe('issueResolvers', () => {
         teamId: TEST_TEAM.id,
         userId: TEST_USER.id,
       });
-      ctx.prisma.notificationSubscription.findUnique.mockResolvedValue(null);
-      ctx.prisma.notificationSubscription.create.mockResolvedValue({
-        active: true,
-        issueId: TEST_ISSUE.id,
-        userId: TEST_USER.id,
-      });
       // Subscriber list (excluding the actor who made the change)
-      ctx.prisma.notificationSubscription.findMany.mockResolvedValue([{ userId: TEST_USER_2.id }]);
-      ctx.prisma.notification.create.mockResolvedValue({
-        actorId: TEST_USER.id,
-        createdAt: new Date(),
-        data: {},
-        id: 'notif-3',
-        issueId: TEST_ISSUE.id,
-        organizationId: TEST_ISSUE.organizationId,
-        read: false,
-        readAt: null,
-        snoozedUntilAt: null,
-        type: 'ISSUE_STATUS_CHANGED',
-        updatedAt: new Date(),
-        userId: TEST_USER_2.id,
-      });
+      ctx.prisma.notificationSubscription.findMany.mockResolvedValue([
+        { issueId: TEST_ISSUE.id, userId: TEST_USER_2.id },
+      ]);
 
       await issueResolvers.Mutation.issueUpdate(
         null,
@@ -598,6 +560,109 @@ describe('issueResolvers', () => {
       await expect(
         issueResolvers.Mutation.issueUpdate(null, { id: TEST_ISSUE.id, input: {} }, ctx as never),
       ).rejects.toMatchObject({ extensions: { code: 'NOT_FOUND' } });
+    });
+  });
+
+  describe('Mutation.issuesBulkUpdate', () => {
+    const member = {
+      team: { organizationId: TEST_ORG.id },
+      teamId: TEST_TEAM.id,
+      userId: TEST_USER.id,
+    };
+
+    it('gives every changed row the side effects of a single update, batched', async () => {
+      const before = { ...TEST_ISSUE, labelAssignments: [] };
+      const rows = ['a', 'b'].map(id => ({ ...before, id, priority: 1 }));
+      ctx.prisma.issue.findMany.mockResolvedValue(rows);
+      ctx.prisma.teamMembership.findUnique.mockResolvedValue(member);
+      ctx.prisma.teamMembership.findMany.mockResolvedValue([member]);
+      vi.spyOn(ctx.services.issue, 'bulkUpdate').mockResolvedValue({
+        changes: rows.map(after => ({ after, before: { ...before, id: after.id } })),
+        issues: rows,
+      } as never);
+      const activity = vi
+        .spyOn(ctx.services.issueActivity, 'createMany')
+        .mockResolvedValue({ count: 2 });
+      const webhook = vi.spyOn(ctx.services.webhook, 'dispatchEvents');
+      const automation = vi
+        .spyOn(ctx.services.automation, 'evaluateForIssues')
+        .mockResolvedValue(undefined);
+
+      await issueResolvers.Mutation.issuesBulkUpdate(
+        null,
+        { ids: ['a', 'b'], input: { priority: 1 } },
+        ctx as never,
+      );
+
+      await vi.waitFor(() => expect(webhook).toHaveBeenCalledTimes(1));
+      expect(webhook.mock.calls[0][2]).toHaveLength(2);
+      expect(activity).toHaveBeenCalledTimes(1);
+      expect(activity.mock.calls[0][0].map(a => a.issueId)).toEqual(['a', 'b']);
+      expect(automation).toHaveBeenCalledTimes(1);
+      expect(automation.mock.calls[0][1].map(e => e.issue.id)).toEqual(['a', 'b']);
+      expect(automation.mock.calls[0][1][0].changes).toEqual({
+        priority: { newValue: 1, oldValue: TEST_ISSUE.priority },
+      });
+    });
+  });
+
+  describe('linking to a parent the caller cannot see', () => {
+    const HIDDEN = {
+      ...TEST_ISSUE,
+      id: '00000000-0000-4000-8000-0000000000f1',
+      teamId: 'private-team',
+    };
+
+    beforeEach(() => {
+      ctx.prisma.issue.findUnique.mockResolvedValue(TEST_ISSUE);
+      ctx.prisma.issue.findMany.mockImplementation(
+        async ({ where }: { where: { id: { in: string[] } } }) =>
+          [HIDDEN, TEST_ISSUE].filter(i => where.id.in.includes(i.id)),
+      );
+      ctx.prisma.teamMembership.findUnique.mockResolvedValue({
+        team: { organizationId: TEST_ORG.id },
+      });
+      ctx.prisma.teamMembership.findMany.mockResolvedValue([
+        { team: { organizationId: TEST_ORG.id }, teamId: TEST_TEAM.id, userId: TEST_USER.id },
+      ]);
+      ctx.prisma.team.findMany.mockResolvedValue([PRIVATE_TEAM]);
+    });
+
+    const input = { parentId: HIDDEN.id };
+    it.each([
+      [
+        'issueCreate',
+        () =>
+          issueResolvers.Mutation.issueCreate(
+            null,
+            { input: { ...input, teamId: TEST_TEAM.id, title: 't' } },
+            ctx as never,
+          ),
+      ],
+      [
+        'issueUpdate',
+        () => issueResolvers.Mutation.issueUpdate(null, { id: TEST_ISSUE.id, input }, ctx as never),
+      ],
+      [
+        'issuesBulkUpdate',
+        () =>
+          issueResolvers.Mutation.issuesBulkUpdate(
+            null,
+            { ids: [TEST_ISSUE.id], input },
+            ctx as never,
+          ),
+      ],
+    ])('%s answers as if the parent did not exist', async (_name, run) => {
+      const create = vi.spyOn(ctx.services.issue, 'create');
+      const update = vi.spyOn(ctx.services.issue, 'update');
+      const bulk = vi.spyOn(ctx.services.issue, 'bulkUpdate');
+      await expect(run()).rejects.toMatchObject({
+        extensions: { code: 'BAD_USER_INPUT' },
+        message: expect.stringContaining('parentId'),
+      });
+      for (const write of [create, update, bulk]) {
+        expect(write).not.toHaveBeenCalled();
+      }
     });
   });
 
@@ -863,6 +928,20 @@ describe('issueResolvers', () => {
 
       expect(result).toEqual(parent);
     });
+
+    it('returns null when the parent is in a private team the caller is not in', async () => {
+      const parent = { ...TEST_ISSUE, id: 'parent-1', teamId: 'private-team' };
+      ctx.prisma.issue.findMany.mockResolvedValue([parent]);
+      ctx.prisma.team.findMany.mockResolvedValue([PRIVATE_TEAM]);
+
+      expect(
+        await issueResolvers.Issue.parent(
+          { ...TEST_ISSUE, parentId: 'parent-1' } as never,
+          {},
+          ctx as never,
+        ),
+      ).toBeNull();
+    });
   });
 
   describe('Issue.children', () => {
@@ -880,7 +959,7 @@ describe('issueResolvers', () => {
       );
     });
 
-    it('narrows to own-work children for a guest, against the batched result', async () => {
+    it('narrows to children the caller may see (guest own work, no private team), against the batched result', async () => {
       const own = {
         ...TEST_ISSUE,
         assigneeId: TEST_USER.id,
@@ -895,14 +974,19 @@ describe('issueResolvers', () => {
         id: 'child-other',
         parentId: TEST_ISSUE.id,
       };
-      ctx.prisma.issue.findMany.mockResolvedValue([own, other]);
-      // The guest check is batched too (guestByTeamUser) — it reads
-      // membership + role via findMany, never the per-row findUnique.
+      const hidden = { ...own, id: 'child-hidden', teamId: 'private-team' };
+      ctx.prisma.issue.findMany.mockResolvedValue([own, other, hidden]);
+      ctx.prisma.team.findMany.mockResolvedValue([PRIVATE_TEAM]);
       ctx.prisma.teamMembership.findMany.mockResolvedValue([
         { team: { organizationId: TEST_ORG.id }, teamId: TEST_ISSUE.teamId, userId: TEST_USER.id },
       ]);
       ctx.prisma.teamMemberRole.findMany.mockResolvedValue([
-        { role: 'guest', teamId: TEST_ISSUE.teamId, userId: TEST_USER.id },
+        {
+          role: 'guest',
+          team: { organizationId: TEST_ORG.id },
+          teamId: TEST_ISSUE.teamId,
+          userId: TEST_USER.id,
+        },
       ]);
 
       const result = await issueResolvers.Issue.children(TEST_ISSUE as never, {}, ctx as never);
@@ -915,7 +999,7 @@ describe('issueResolvers', () => {
       expect(ctx.prisma.teamMemberRole.findUnique).not.toHaveBeenCalled();
     });
 
-    it('resolves the guest check once for many children of the same team', async () => {
+    it('resolves visibility once for many issues', async () => {
       ctx.prisma.issue.findMany.mockResolvedValue([]);
       ctx.prisma.teamMembership.findMany.mockResolvedValue([]);
       ctx.prisma.teamMemberRole.findMany.mockResolvedValue([]);
@@ -926,7 +1010,7 @@ describe('issueResolvers', () => {
         ),
       );
 
-      expect(ctx.prisma.teamMembership.findMany).toHaveBeenCalledTimes(1);
+      expect(ctx.prisma.team.findMany).toHaveBeenCalledTimes(1);
       expect(ctx.prisma.teamMemberRole.findMany).toHaveBeenCalledTimes(1);
       expect(ctx.prisma.teamMembership.findUnique).not.toHaveBeenCalled();
     });

@@ -22,6 +22,7 @@ node_modules
 data
 uploads
 tests
+playwright.config.ts
 docs
 playwright-report
 test-results

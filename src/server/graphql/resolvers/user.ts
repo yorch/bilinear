@@ -1,8 +1,14 @@
-import crypto from 'node:crypto';
 import { GraphQLError } from 'graphql';
 import type { User } from '../../../generated/prisma';
+import { createCalendarFeedToken, feedTokenOrgId } from '../../lib/calendar-feed-token';
 import { env } from '../../lib/env';
-import { requireAuth, requireUserId } from '../../middleware/auth';
+import {
+  boundOrgId,
+  refuseImpersonation,
+  requireAuth,
+  requireSessionAuth,
+  requireUserId,
+} from '../../middleware/auth';
 import { USER_SYNC_OMIT } from '../../services/sync.service';
 import type { GraphQLContext } from '../context';
 
@@ -11,6 +17,21 @@ function buildCalendarFeedUrl(token: string | null, appUrl: string): string | nu
     return null;
   }
   return `${appUrl}/api/cycles/feed/${token}.ics`;
+}
+
+/**
+ * A person's name, avatar, email switch and calendar feed are shared by every workspace they
+ * belong to, so a credential that is only good for one org may touch them only
+ * while there is no other org to affect.
+ */
+async function refuseIfReachesOtherOrgs(ctx: GraphQLContext, userId: string): Promise<void> {
+  const orgId = boundOrgId(ctx);
+  if (orgId && (await ctx.services.user.belongsToOtherOrg(userId, orgId))) {
+    throw new GraphQLError(
+      'This setting is shared with your other workspaces. Sign in with email to change it.',
+      { extensions: { code: 'FORBIDDEN', reason: 'SSO_BOUND' } },
+    );
+  }
 }
 
 export const userResolvers = {
@@ -29,11 +50,8 @@ export const userResolvers = {
       // be able to mint a long-lived personal API key for that user, which
       // would outlive the 30-min impersonation token and grant persistent,
       // unaudited access as the target.
-      if (ctx.impersonatorId) {
-        throw new GraphQLError('Cannot create API tokens while impersonating', {
-          extensions: { code: 'FORBIDDEN' },
-        });
-      }
+      refuseImpersonation(ctx);
+      requireSessionAuth(ctx);
       try {
         // Bind the key to the org this session is currently in. For a
         // multi-org account that's the only defensible choice — a key is
@@ -53,13 +71,24 @@ export const userResolvers = {
 
     apiTokenRevoke: async (_parent: unknown, { id }: { id: string }, ctx: GraphQLContext) => {
       requireAuth(ctx);
+      requireSessionAuth(ctx);
       await ctx.services.auth.revokeApiToken(ctx.userId, ctx.orgId, id);
       return { success: true };
     },
 
     userCalendarFeedTokenRotate: async (_parent: unknown, _args: unknown, ctx: GraphQLContext) => {
       requireAuth(ctx);
-      const token = crypto.randomBytes(32).toString('hex');
+      refuseImpersonation(ctx);
+      requireSessionAuth(ctx);
+      if (ctx.ssoOrgId) {
+        // Replacing a feed that covers other workspaces would silently break it.
+        const current = await ctx.services.user.findById(ctx.userId);
+        const existing = current?.calendarFeedToken;
+        if (existing && feedTokenOrgId(existing) !== ctx.ssoOrgId) {
+          await refuseIfReachesOtherOrgs(ctx, ctx.userId);
+        }
+      }
+      const token = createCalendarFeedToken(ctx.ssoOrgId ?? null);
       const user = await ctx.prisma.user.update({
         data: { calendarFeedToken: token },
         where: { id: ctx.userId },
@@ -111,6 +140,7 @@ export const userResolvers = {
       ctx: GraphQLContext,
     ) => {
       requireAuth(ctx);
+      await refuseIfReachesOtherOrgs(ctx, ctx.userId);
       const user = await ctx.prisma.user.update({
         data: { emailNotificationsEnabled },
         where: { id: ctx.userId },
@@ -127,6 +157,7 @@ export const userResolvers = {
       // workspace exists, when the session has a user but no org.
       requireUserId(ctx);
       const userId = ctx.userId;
+      await refuseIfReachesOtherOrgs(ctx, userId);
       const memberships = await ctx.services.user.listOrganizationsForUser(userId);
       // The update and every workspace's SyncAction commit together: a person
       // is visible in each workspace they belong to, so a partial fan-out
@@ -206,7 +237,13 @@ export const userResolvers = {
   User: {
     avatarBackgroundColor: (user: User) => user.avatarBgColor,
     calendarFeedUrl: (user: User, _args: unknown, ctx: GraphQLContext) => {
-      if (user.id !== ctx.userId) {
+      if (user.id !== ctx.userId || ctx.impersonatorId) {
+        return null;
+      }
+      // The URL is a standing credential: an org-bound session only gets one
+      // that covers its own org.
+      const orgId = boundOrgId(ctx);
+      if (orgId && user.calendarFeedToken && feedTokenOrgId(user.calendarFeedToken) !== orgId) {
         return null;
       }
       return buildCalendarFeedUrl(user.calendarFeedToken ?? null, env.APP_URL);

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createMockContext, type MockGraphQLContext } from '../../../test/context-mock';
 import { TEST_ISSUE, TEST_ORG, TEST_TEAM, TEST_USER } from '../../../test/fixtures';
 import { searchResolvers } from './search';
@@ -39,6 +39,14 @@ describe('searchResolvers', () => {
       expect(result.nodes[0].id).toBe(TEST_ISSUE.id);
       expect(result.totalCount).toBe(1);
       expect(result.pageInfo.hasNextPage).toBe(false);
+    });
+
+    it('clamps `first` at both ends', async () => {
+      const search = vi.spyOn(ctx.services.search, 'searchIssues').mockResolvedValue([]);
+      for (const first of [-5, 1_000_000]) {
+        await searchResolvers.Query.searchIssues(null, { first, query: 'x' }, ctx as never);
+      }
+      expect(search.mock.calls.map(c => c[2])).toEqual([1, 200]);
     });
 
     it('returns empty connection for no matches', async () => {

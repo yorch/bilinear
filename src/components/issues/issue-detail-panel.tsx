@@ -2,7 +2,7 @@
 
 import { ArrowLeft, Bell, BellOff } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useHotkeys } from '@/hooks/use-hotkeys';
 import { useTranslations } from '@/hooks/use-translations';
 import { gql } from '@/lib/graphql';
@@ -16,13 +16,18 @@ import { cn, TOUCH_TARGET } from '@/lib/utils';
 import type { IssueDetail, IssueLabel, IssueUser, WorkflowState } from '@/types/issues';
 import { IssueActionsMenu } from './issue-actions-menu';
 import { IssueDetailContent } from './issue-detail-content';
+import type { OpenProperty } from './issue-row';
 
-interface IssueDetailPanelProps {
+export interface IssueDetailPanelProps {
   breadcrumb?: { label: string; onNavigate: () => void } | null;
   issue: IssueDetail | null;
   labels: IssueLabel[];
   onClose: () => void;
+  /** Called when the picker opened through `openProperty` closes. */
+  onPropertyClose?: () => void;
   onUpdate: (id: string, patch: Record<string, unknown>) => void;
+  /** Open this property's picker immediately (keyboard shortcut). */
+  openProperty?: OpenProperty;
   states: WorkflowState[];
   users: IssueUser[];
 }
@@ -144,7 +149,9 @@ export const IssueDetailPanel = observer(function IssueDetailPanel({
   users,
   labels,
   onClose,
+  onPropertyClose,
   onUpdate,
+  openProperty,
 }: IssueDetailPanelProps) {
   const t = useTranslations();
   const { subscribed, toggle } = useIssueSubscription(issue?.id);
@@ -161,6 +168,26 @@ export const IssueDetailPanel = observer(function IssueDetailPanel({
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
 
+  // Move focus into the panel so it is announced and Tab starts inside it, then
+  // hand it back on close, unless focus has already gone somewhere on purpose. A
+  // picker opened with the panel may have claimed focus first.
+  const panelRef = useRef<HTMLDivElement>(null);
+  const isOpen = issue !== null;
+  useEffect(() => {
+    if (!isOpen) {
+      return;
+    }
+    const previous = document.activeElement as HTMLElement | null;
+    if (!panelRef.current?.contains(previous)) {
+      panelRef.current?.focus({ preventScroll: true });
+    }
+    return () => {
+      if (document.activeElement === document.body && previous?.isConnected) {
+        previous.focus({ preventScroll: true });
+      }
+    };
+  }, [isOpen]);
+
   if (!issue) {
     return null;
   }
@@ -173,8 +200,12 @@ export const IssueDetailPanel = observer(function IssueDetailPanel({
       {/* Panel — full-screen sheet below md (no room for a side panel on a
           phone-width viewport); the fixed 480px side panel returns at md+. */}
       <div
-        className="fixed inset-0 z-40 flex h-full w-full flex-col border-l border-border bg-card shadow-e3 md:inset-y-0 md:right-0 md:left-auto md:w-[480px]"
+        aria-label={`${issue.identifier} ${issue.title}`}
+        className="fixed inset-0 z-40 flex h-full w-full flex-col border-l border-border bg-card shadow-e3 outline-none md:inset-y-0 md:right-0 md:left-auto md:w-[480px]"
         data-testid="issue-detail-panel"
+        ref={panelRef}
+        role="dialog"
+        tabIndex={-1}
       >
         {/* Header */}
         <div className="flex items-center justify-between border-b border-border px-4 py-3">
@@ -217,11 +248,16 @@ export const IssueDetailPanel = observer(function IssueDetailPanel({
 
         {/* Scrollable body */}
         <div className="flex-1 overflow-y-auto">
+          {/* Keyed so a draft comment, an upload or an AI answer in flight stays
+              with the issue it was started on. */}
           <IssueDetailContent
             issue={issue}
+            key={issue.id}
             labels={labels}
             layout="panel"
+            onPropertyClose={onPropertyClose}
             onUpdate={onUpdate}
+            openProperty={openProperty}
             states={states}
             users={users}
           />

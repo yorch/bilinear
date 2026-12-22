@@ -56,16 +56,28 @@ export interface AccessTokenPayload {
    */
   impersonatorId?: string;
   orgId: string;
+  /**
+   * Set only on sessions that began with a SAML assertion: the organization
+   * whose identity provider vouched for the user. That provider is controlled
+   * by the workspace's own admins, so its word is good for that workspace and
+   * nothing else — the session can never enter another org, create one, or use
+   * platform-admin powers. Absent on ordinary sessions.
+   */
+  ssoOrgId?: string;
   userId: string;
 }
 
 export interface RefreshTokenPayload {
+  /** See `AccessTokenPayload.ssoOrgId`. Carried here so rotation keeps it. */
+  ssoOrgId?: string;
   tokenId: string;
   userId: string;
 }
 
 export interface WsTicketPayload {
   orgId: string;
+  /** The session may stay in an org that enforces SSO. See `isSsoExempt`. */
+  ssoExempt: boolean;
   userId: string;
 }
 
@@ -115,6 +127,7 @@ export async function verifyAccessToken(token: string): Promise<AccessTokenPaylo
   return {
     impersonatorId: typeof payload.impersonatorId === 'string' ? payload.impersonatorId : undefined,
     orgId: payload.orgId as string,
+    ssoOrgId: typeof payload.ssoOrgId === 'string' ? payload.ssoOrgId : undefined,
     userId: payload.userId as string,
   };
 }
@@ -129,6 +142,7 @@ export async function verifyRefreshToken(token: string): Promise<RefreshTokenPay
   }
 
   return {
+    ssoOrgId: typeof payload.ssoOrgId === 'string' ? payload.ssoOrgId : undefined,
     tokenId: payload.tokenId as string,
     userId: payload.userId as string,
   };
@@ -165,6 +179,7 @@ export async function verifyWsTicket(token: string): Promise<WsTicketPayload> {
 
   return {
     orgId: payload.orgId as string,
+    ssoExempt: payload.ssoExempt === true,
     userId: payload.userId as string,
   };
 }

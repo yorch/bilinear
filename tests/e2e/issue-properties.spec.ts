@@ -110,25 +110,18 @@ test.describe('Issue Properties via Keyboard', () => {
     await expect(cycleSearch).not.toBeVisible({ timeout: 5_000 });
   });
 
-  // ProjectSelect is not rendered inside IssueRow today (only the standalone
-  // detail panel surfaces project for an issue). Pressing Shift+P sets the
-  // page's openProperty='project' but no in-row component reads it, so
-  // there's nothing to assert against. Skip until a project popover is
-  // wired into the row.
-  test.skip('Shift+P opens the project selector and dismisses on outside click', async ({
-    page,
-  }) => {
+  // No row has a project cell, so the shortcut opens the detail panel with its
+  // project picker already open.
+  test('Shift+P opens the project selector in the detail panel', async ({ page }) => {
     await page.keyboard.press('Shift+p');
     const projectSearch = page.getByPlaceholder('Search projects...');
     await expect(projectSearch).toBeVisible({ timeout: 5_000 });
-    await dismissPopover(page);
-    await expect(projectSearch).not.toBeVisible({ timeout: 5_000 });
+    await expect(page.getByTestId('issue-detail-panel')).toBeVisible();
   });
 
   // EstimatePicker is conditionally rendered: only when the team has an
   // `estimationType` other than 'notUsed'. The seeded ENG team has none, so
-  // pressing Shift+E sets openProperty='estimate' but no row component reads
-  // it. Skip until the seed configures an estimation type.
+  // Shift+E deliberately does nothing. Skip until the seed configures an estimation type.
   test.skip('Shift+E opens the estimate picker and dismisses on outside click', async ({
     page,
   }) => {

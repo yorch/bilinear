@@ -11,11 +11,13 @@ import zlib from 'node:zlib';
 import { DOMParser } from '@xmldom/xmldom';
 import { SignedXml } from 'xml-crypto';
 import type { PrismaClient, SamlConfiguration } from '../../generated/prisma';
+import { normalizeEmail } from '../lib/email-address';
 import { childLogger } from '../lib/logger';
-import { joinOrganization } from '../lib/membership-sync';
+import { announceJoin, ensureMembership } from '../lib/membership-sync';
 import { redis } from '../lib/redis';
+import { InviteNotFoundError, OrganizationInviteService } from './organization-invite.service';
 import { SyncService } from './sync.service';
-import { isFirstUser } from './user.service';
+import { deriveInitials, isFirstUser, UserService } from './user.service';
 
 const log = childLogger({ module: 'saml', service: 'SamlService' });
 
@@ -510,6 +512,7 @@ export class SamlService {
     input: SamlConfigInput,
   ): Promise<SamlConfiguration> {
     log.info({ orgId }, 'Saving SAML configuration');
+    assertUsableIdpUrl(input.idpSsoUrl);
 
     // Preserve the existing cert when not re-supplied (e.g. edit without re-entering the PEM).
     let idpCert = input.idpCert;
@@ -612,12 +615,11 @@ export class SamlService {
     const deflated = zlib.deflateRawSync(Buffer.from(authnRequest, 'utf8'));
     const encoded = deflated.toString('base64');
 
-    const params = new URLSearchParams({
-      RelayState: relayState,
-      SAMLRequest: encoded,
-    });
-
-    return `${config.idpSsoUrl}?${params.toString()}`;
+    // Some IdP endpoints already carry a query (tenant or app id): add to it.
+    const url = new URL(config.idpSsoUrl);
+    url.searchParams.set('RelayState', relayState);
+    url.searchParams.set('SAMLRequest', encoded);
+    return url.toString();
   }
 
   // -------------------------------------------------------------------------
@@ -708,47 +710,111 @@ export class SamlService {
       ) ??
       email.split('@')[0];
 
-    return { email: email.toLowerCase(), name, nameId };
+    return { email: normalizeEmail(email), name, nameId };
   }
 
   // -------------------------------------------------------------------------
-  // JIT provisioning
+  // Sign-in
   // -------------------------------------------------------------------------
 
-  async jitProvisionUser(
-    prisma: PrismaClient,
+  /**
+   * Resolve a validated assertion to the user it may sign in, joining them to
+   * the org if they are entitled to it.
+   *
+   * The identity provider belongs to the workspace, not to this deployment:
+   * whoever owns a workspace can configure one that asserts any address they
+   * like. So an assertion alone never attaches an existing account to the org —
+   * that needs a membership or an invitation. Only an address with no account
+   * at all may be provisioned from the assertion, and only with JIT on. An
+   * account nobody has ever signed in to counts as none
+   * (`UserService.claimUnusedSignUp`).
+   *
+   * Throws `SamlAccessDeniedError` otherwise, having written nothing.
+   */
+  async resolveSsoUser(
     orgId: string,
     claims: SamlUserClaims,
+    opts: { jitProvisioning: boolean },
   ): Promise<{ isNew: boolean; userId: string }> {
-    const existing = await prisma.user.findUnique({ where: { email: claims.email } });
-
-    if (existing) {
-      // Ensure org membership exists
-      await ensureOrgMembership(prisma, orgId, existing.id);
-      // Log by userId/orgId only — the email is PII and the user id is enough
-      // to correlate an SSO login without persisting an address in log storage.
-      log.info({ orgId, userId: existing.id }, 'SSO login — existing user');
-      return { isNew: false, userId: existing.id };
-    }
-
-    // Create new user. Bootstrap the platform admin if this is the very first
-    // account in the deployment (an enterprise install whose first login is
-    // SSO must still end up with an operator — see UserService.isFirstUser).
-    const initials = deriveInitials(claims.name);
-    const platformAdmin = await isFirstUser(prisma);
-    const user = await prisma.user.create({
-      data: {
-        displayName: claims.name,
-        email: claims.email,
-        initials,
-        isPlatformAdmin: platformAdmin,
-        name: claims.name,
-      },
+    const existing = await this.prisma.user.findUnique({
+      select: { active: true, id: true },
+      where: { email: claims.email },
     });
 
-    await ensureOrgMembership(prisma, orgId, user.id);
-    log.info({ orgId, userId: user.id }, 'SSO login — new user provisioned');
-    return { isNew: true, userId: user.id };
+    if (existing) {
+      if (!existing.active) {
+        throw new SamlAccessDeniedError('account deactivated');
+      }
+      const member = await this.prisma.organizationMember.findUnique({
+        select: { id: true },
+        where: { organizationId_userId: { organizationId: orgId, userId: existing.id } },
+      });
+      if (member) {
+        // Log by userId/orgId only — the email is PII and the user id is enough
+        // to correlate an SSO login without persisting an address in log storage.
+        log.info({ orgId, userId: existing.id }, 'SSO login — existing user');
+        return { isNew: false, userId: existing.id };
+      }
+    }
+
+    // The account and the membership commit together: an account left behind
+    // without one would be refused as a stranger's on the next attempt.
+    const joined = await this.prisma.$transaction(async tx => {
+      const client = tx as unknown as PrismaClient;
+      const invites = new OrganizationInviteService(client);
+      const invite = await invites.findLiveByEmail(orgId, claims.email);
+      if (!invite && !opts.jitProvisioning) {
+        throw new SamlAccessDeniedError(existing ? 'not a member and not invited' : 'no account');
+      }
+      const isNew =
+        !existing || (await new UserService(client).claimUnusedSignUp(existing.id, claims.name));
+      if (!invite && !isNew) {
+        throw new SamlAccessDeniedError('not a member and not invited');
+      }
+
+      // Bootstrap the platform admin if this is the very first account in the
+      // deployment (an enterprise install whose first login is SSO must still
+      // end up with an operator — see UserService.isFirstUser). An SSO session
+      // cannot use that power; the operator signs in by email for it.
+      const { id: userId } =
+        existing ??
+        (await tx.user.create({
+          data: {
+            displayName: claims.name,
+            email: claims.email,
+            initials: deriveInitials(claims.name),
+            isPlatformAdmin: await isFirstUser(client),
+            name: claims.name,
+          },
+        }));
+
+      if (!invite) {
+        return {
+          ...(await ensureMembership(client, orgId, userId, 'member')),
+          invited: false,
+          isNew,
+          userId,
+        };
+      }
+      try {
+        return { ...(await invites.claim(invite, userId)), invited: true, isNew, userId };
+      } catch (err) {
+        if (err instanceof InviteNotFoundError) {
+          throw new SamlAccessDeniedError('invitation no longer valid');
+        }
+        throw err;
+      }
+    });
+
+    // The roster is synced: without the broadcast the new member is invisible
+    // to every client already running. After the commit, so none of them hears
+    // of a join that was rolled back.
+    const { created, invited, isNew, membership, userId } = joined;
+    if (created) {
+      await announceJoin(this.prisma, new SyncService(this.prisma, redis), orgId, membership);
+    }
+    log.info({ invited, isNew, orgId, userId }, 'SSO login — joined');
+    return { isNew, userId };
   }
 }
 
@@ -756,23 +822,21 @@ export class SamlService {
 // Helpers
 // ---------------------------------------------------------------------------
 
-async function ensureOrgMembership(
-  prisma: PrismaClient,
-  orgId: string,
-  userId: string,
-): Promise<void> {
-  // JIT provisioning is a real join, and the roster is synced — without the
-  // broadcast the new member is invisible to every client already running,
-  // which for a warm Dexie cache means invisible permanently.
-  await joinOrganization(prisma, new SyncService(prisma, redis), orgId, userId, 'member');
-}
-
-function deriveInitials(name: string): string {
-  const parts = name.trim().split(/\s+/);
-  if (parts.length === 1) {
-    return (parts[0] ?? '').slice(0, 2).toUpperCase();
+/** The browser is redirected here with a sign-in request, so it must be https. */
+function assertUsableIdpUrl(value: string): void {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new SamlInvalidConfigError('IdP SSO URL must be a valid https URL');
   }
-  return ((parts[0]?.[0] ?? '') + (parts[parts.length - 1]?.[0] ?? '')).toUpperCase();
+  const localDev =
+    process.env.NODE_ENV !== 'production' &&
+    url.protocol === 'http:' &&
+    ['127.0.0.1', 'localhost'].includes(url.hostname);
+  if (url.protocol !== 'https:' && !localDev) {
+    throw new SamlInvalidConfigError('IdP SSO URL must be a valid https URL');
+  }
 }
 
 function escapeXml(value: string): string {
@@ -799,6 +863,21 @@ export class SamlNotEnabledError extends Error {
   constructor() {
     super('SAML SSO is not enabled for this organization');
     this.name = 'SamlNotEnabledError';
+  }
+}
+
+export class SamlInvalidConfigError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'SamlInvalidConfigError';
+  }
+}
+
+/** A valid assertion for someone this org may not sign in. `reason` is for logs only. */
+export class SamlAccessDeniedError extends Error {
+  constructor(readonly reason: string) {
+    super('This account does not have access to the workspace');
+    this.name = 'SamlAccessDeniedError';
   }
 }
 

@@ -15,10 +15,13 @@ import { FavoriteToggle } from '@/components/layouts/favorite-toggle';
 import { type GanttItem, GanttView } from '@/components/roadmap/gantt-view';
 import { ConfirmDialog } from '@/components/shared/confirm-dialog';
 import { PromptDialog } from '@/components/shared/prompt-dialog';
+import { SyncErrorState } from '@/components/shared/sync-error-state';
 import { Button } from '@/components/ui/button';
 import { PageHeader, Toolbar } from '@/components/ui/page-header';
 import { POPOVER_ITEM_CLASS, SelectPopover } from '@/components/ui/select-popover';
 import { IssueListSkeleton } from '@/components/ui/skeleton';
+import { createCustomView } from '@/components/views/create-custom-view';
+import { SaveViewModal } from '@/components/views/save-view-modal';
 import {
   coerceBoardGroupBy,
   coerceListGroupBy,
@@ -172,6 +175,7 @@ const CustomViewPage = observer(function CustomViewPage() {
     closeDetail,
     deleteDialogProps,
     detailIssue,
+    detailOpenProperty,
     handleArchive,
     handleArchiveMany,
     handleDeleteMany,
@@ -180,6 +184,7 @@ const CustomViewPage = observer(function CustomViewPage() {
     requestDelete,
     selectedId,
     setBoardGroupBy,
+    setDetailOpenProperty,
     setOpenProperty,
     setSelectedId,
     setSwimlaneBy,
@@ -223,9 +228,14 @@ const CustomViewPage = observer(function CustomViewPage() {
     orderOverride !== null ||
     groupingModified;
 
+  // The server lets only its creator change or delete a view. Everyone else can
+  // still adjust it locally and keep the result as a view of their own.
+  const isCreator = Boolean(view) && view?.creatorId === userStore.currentUser?.id;
+
   // ── View actions ────────────────────────────────────────────────────────────
 
   const [renaming, setRenaming] = useState(false);
+  const [savingAsNew, setSavingAsNew] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
 
   const updateView = useCallback(
@@ -312,6 +322,10 @@ const CustomViewPage = observer(function CustomViewPage() {
     return <IssueListSkeleton />;
   }
 
+  if (syncStore.status === 'error' && (!view || !team)) {
+    return <SyncErrorState message={t('issues.failedToLoad')} />;
+  }
+
   if (!view || !team) {
     return (
       <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
@@ -345,38 +359,40 @@ const CustomViewPage = observer(function CustomViewPage() {
             )}
             <ViewToggle mode={viewMode} onChange={setViewMode} />
             <FavoriteToggle entityId={view.id} entityType="CustomView" />
-            <SelectPopover
-              align="right"
-              panelClassName="w-48 py-1"
-              panelDataTestId="view-menu"
-              triggerChildren={<MoreHorizontal className="h-4 w-4" />}
-              triggerClassName={cn(
-                'rounded-md p-1.5 text-muted-foreground hover:bg-accent hover:text-foreground',
-                TOUCH_TARGET_SQUARE,
-              )}
-              triggerTitle={t('customViews.viewMenu')}
-            >
-              {close => (
-                <>
-                  {menuActions.map(action => (
-                    <button
-                      className={cn(
-                        POPOVER_ITEM_CLASS,
-                        action.danger && 'text-danger-subtle-foreground',
-                      )}
-                      key={action.key}
-                      onClick={() => {
-                        close();
-                        runMenuAction(action.key);
-                      }}
-                      type="button"
-                    >
-                      {action.label}
-                    </button>
-                  ))}
-                </>
-              )}
-            </SelectPopover>
+            {isCreator && (
+              <SelectPopover
+                align="right"
+                panelClassName="w-48 py-1"
+                panelDataTestId="view-menu"
+                triggerChildren={<MoreHorizontal className="h-4 w-4" />}
+                triggerClassName={cn(
+                  'rounded-md p-1.5 text-muted-foreground hover:bg-accent hover:text-foreground',
+                  TOUCH_TARGET_SQUARE,
+                )}
+                triggerTitle={t('customViews.viewMenu')}
+              >
+                {close => (
+                  <>
+                    {menuActions.map(action => (
+                      <button
+                        className={cn(
+                          POPOVER_ITEM_CLASS,
+                          action.danger && 'text-danger-subtle-foreground',
+                        )}
+                        key={action.key}
+                        onClick={() => {
+                          close();
+                          runMenuAction(action.key);
+                        }}
+                        type="button"
+                      >
+                        {action.label}
+                      </button>
+                    ))}
+                  </>
+                )}
+              </SelectPopover>
+            )}
             <Button onClick={() => uiStore.openCreateIssueModal()} size="sm" type="button">
               <Plus className="h-3.5 w-3.5" />
               {t('issues.newIssue')}
@@ -408,9 +424,15 @@ const CustomViewPage = observer(function CustomViewPage() {
             <Button onClick={handleResetChanges} size="sm" type="button" variant="ghost">
               {t('customViews.resetChanges')}
             </Button>
-            <Button onClick={handleUpdateFilters} size="sm" type="button">
-              {t('common.save')}
-            </Button>
+            {isCreator ? (
+              <Button onClick={handleUpdateFilters} size="sm" type="button">
+                {t('common.save')}
+              </Button>
+            ) : (
+              <Button onClick={() => setSavingAsNew(true)} size="sm" type="button">
+                {t('customViews.saveAsNew')}
+              </Button>
+            )}
           </div>
         )}
       </Toolbar>
@@ -465,8 +487,11 @@ const CustomViewPage = observer(function CustomViewPage() {
         ) : (
           <BoardView
             groupBy={boardGroupBy}
+            hasActiveFilters={filterSet.conditions.length > 0}
             issues={issues}
             labels={labels}
+            onBulkUpdate={handleBulkUpdate}
+            onClearFilters={() => setFilterSet(createEmptyFilterSet())}
             onOpen={handleOpen}
             onSelect={setSelectedId}
             onUpdate={handleUpdate}
@@ -483,7 +508,9 @@ const CustomViewPage = observer(function CustomViewPage() {
         issue={detailIssue}
         labels={labels}
         onClose={closeDetail}
+        onPropertyClose={() => setDetailOpenProperty(null)}
         onUpdate={handleUpdate}
+        openProperty={detailOpenProperty}
         states={states}
         users={users}
       />
@@ -499,6 +526,25 @@ const CustomViewPage = observer(function CustomViewPage() {
         onSubmit={handleRename}
         open={renaming}
         title={t('customViews.rename')}
+      />
+
+      <SaveViewModal
+        initialFilters={filterSet}
+        initialGroupBy={
+          viewMode === 'board' ? boardGroupBy : viewMode === 'list' ? listGroupBy : undefined
+        }
+        initialLayout={viewMode}
+        initialSort={orderOverride === null ? storedSort : orderByToSort(orderOverride)}
+        onClose={() => setSavingAsNew(false)}
+        onSubmit={async input => {
+          const createdId = await createCustomView(input, teamId);
+          toast.success(t('issues.viewSaved'));
+          if (createdId) {
+            router.push(`${teamPath}/view/${createdId}`);
+          }
+        }}
+        open={savingAsNew}
+        teamId={teamId ?? undefined}
       />
 
       {/* Delete view confirmation */}

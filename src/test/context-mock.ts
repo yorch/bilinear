@@ -20,6 +20,7 @@ import type { SyncActionType } from '../server/services/sync.service';
 import { TeamService } from '../server/services/team.service';
 import { TriageService } from '../server/services/triage.service';
 import { UserService } from '../server/services/user.service';
+import type { WebhookEventItem } from '../server/services/webhook.service';
 import { WorkflowStateService } from '../server/services/workflow-state.service';
 import { TEST_ORG, TEST_USER } from './fixtures';
 import { createMockPrisma, type MockPrismaClient } from './prisma-mock';
@@ -61,6 +62,10 @@ class MockSyncService {
 // only needs `dispatchEvent` to resolve without throwing. Returning an empty
 // array mirrors the "no subscribers" path.
 class MockWebhookService {
+  async dispatchEvents(_orgId: string, _event: string, _items: readonly WebhookEventItem[]) {
+    return [];
+  }
+
   async dispatchEvent(
     _orgId: string,
     _event: string,
@@ -144,7 +149,8 @@ export function createMockContext(
       analytics: new AnalyticsService(prisma as never),
       auditLog: new AuditLogService(prisma as never),
       auth: new AuthService(prisma as never, userService),
-      automation: new AutomationService(prisma as never),
+      // Bare: no resolver test runs a rule's actions, which are what use deps.
+      automation: new AutomationService(prisma as never, {} as never),
       initiative: new InitiativeService(prisma as never),
       issue: new IssueService(prisma as never),
       issueActivity: new IssueActivityService(prisma as never),

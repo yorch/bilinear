@@ -129,7 +129,10 @@ pulse means "live" (connection status, pending write), not "loading".
 - Use the `useStore()` hook (from StoreProvider context) to access RootStore —
   never import `getRootStore()` directly. No Redux/Zustand/React Query/SWR; use
   `useState` for ephemeral local UI state only.
-- Use `store.pool.size` as a `useMemo` dependency, not the Map itself.
+- Use `store.pool.size` as a `useMemo` dependency, not the Map itself — and only
+  when the result depends on membership alone. A field edit, a re-parent and the
+  temp-row -> server-row swap keep the size constant, so anything that filters or
+  sorts on row fields must be computed inline under `observer()`.
 - `TransactionQueue` instances share a singleton in-memory FIFO backed by an
   IndexedDB `pendingTransactions` table. `new TransactionQueue()` per component
   mount with `useMemo(() => new TransactionQueue(), [])` is still the convention

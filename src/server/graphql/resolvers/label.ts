@@ -1,8 +1,15 @@
 import { GraphQLError } from 'graphql';
 import type { IssueLabel } from '../../../generated/prisma';
-import { requireAuth, requireOrgRole, requireTeamMember } from '../../middleware/auth';
+import { isTeamVisible } from '../../lib/entity-visibility';
+import {
+  isOrgAdmin,
+  requireAuth,
+  requireOrgRole,
+  requireTeamMemberNotGuest,
+} from '../../middleware/auth';
 import type { LabelCreateInput, LabelUpdateInput } from '../../services/label.service';
 import type { GraphQLContext } from '../context';
+import { getRequestVisibility } from '../request-visibility';
 
 function handleLabelError(err: unknown): never {
   const error = err as Error;
@@ -15,8 +22,16 @@ function handleLabelError(err: unknown): never {
   throw err;
 }
 
+/** Whether the caller may see a label scoped to `teamId` (null = workspace label). */
+async function canSeeLabelTeam(
+  ctx: GraphQLContext,
+  teamId: string | null | undefined,
+): Promise<boolean> {
+  return !teamId || isOrgAdmin(ctx) || isTeamVisible(await getRequestVisibility(ctx), teamId);
+}
+
 /**
- * Authorize a label write. Team-scoped labels require team membership;
+ * Authorize a label write. Team-scoped labels require non-guest team membership;
  * workspace-scoped labels (no teamId) apply org-wide, so — like workspace
  * custom fields — they are owner/admin-only.
  */
@@ -25,7 +40,7 @@ async function requireLabelWriteAccess(
   teamId: string | null | undefined,
 ): Promise<void> {
   if (teamId) {
-    await requireTeamMember(ctx.prisma, teamId, ctx.userId, ctx.orgId);
+    await requireTeamMemberNotGuest(ctx.prisma, teamId, ctx.userId, ctx.orgId);
   } else {
     requireOrgRole(ctx, ['owner', 'admin']);
   }
@@ -33,13 +48,18 @@ async function requireLabelWriteAccess(
 
 export const labelResolvers = {
   IssueLabel: {
-    children: async (label: IssueLabel, _args: unknown, ctx: GraphQLContext) =>
-      ctx.loaders.childrenByLabelParentId.load(label.id),
+    // A workspace group can hold labels scoped to a team the caller can't see.
+    children: async (label: IssueLabel, _args: unknown, ctx: GraphQLContext) => {
+      const children = await ctx.loaders.childrenByLabelParentId.load(label.id);
+      const visible = await Promise.all(children.map(child => canSeeLabelTeam(ctx, child.teamId)));
+      return children.filter((_, i) => visible[i]);
+    },
     parent: async (label: IssueLabel, _args: unknown, ctx: GraphQLContext) => {
       if (!label.parentId) {
         return null;
       }
-      return ctx.services.label.findById(label.parentId);
+      const parent = await ctx.services.label.findById(label.parentId);
+      return parent && (await canSeeLabelTeam(ctx, parent.teamId)) ? parent : null;
     },
   },
   Mutation: {
@@ -137,7 +157,10 @@ export const labelResolvers = {
     labels: async (_parent: unknown, args: { teamId?: string }, ctx: GraphQLContext) => {
       requireAuth(ctx);
 
-      const labels = await ctx.services.label.findByOrgId(ctx.orgId, args.teamId);
+      // A private team's own labels are withheld from outsiders; the workspace
+      // labels that come back alongside them are not a secret.
+      const teamId = (await canSeeLabelTeam(ctx, args.teamId)) ? args.teamId : undefined;
+      const labels = await ctx.services.label.findByOrgId(ctx.orgId, teamId);
       const edges = labels.map(node => ({ cursor: node.id, node }));
 
       return {

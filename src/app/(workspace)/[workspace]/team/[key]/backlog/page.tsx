@@ -19,6 +19,7 @@ import { SyncErrorState } from '@/components/shared/sync-error-state';
 import { Button } from '@/components/ui/button';
 import { PageHeader, Toolbar } from '@/components/ui/page-header';
 import { IssueListSkeleton } from '@/components/ui/skeleton';
+import { createCustomView } from '@/components/views/create-custom-view';
 import { type SaveViewInput, SaveViewModal } from '@/components/views/save-view-modal';
 import { type ListOrderBy, orderByToSort } from '@/components/views/view-layout';
 import { useDocumentTitle } from '@/hooks/use-document-title';
@@ -35,24 +36,14 @@ import {
   createEmptyFilterSet,
   type FilterSet,
 } from '@/lib/filter-engine';
-import { gql } from '@/lib/graphql';
 import { buildBacklogViewFilters } from '@/lib/issue-list-visibility';
 import { toIssueDetail, toIssueLabels, toIssueUsers } from '@/lib/issue-mappers';
 import { buildIssueHref } from '@/lib/issue-nav';
+import { compareManualOrder } from '@/lib/issue-order';
 import { toast } from '@/lib/toast';
 import { cn, TOUCH_TARGET_SQUARE } from '@/lib/utils';
 import { useStore } from '@/providers/store-provider';
 import type { IssueDetail, IssueLabel, IssueUser } from '@/types/issues';
-
-const CUSTOM_VIEW_CREATE_MUTATION = `
-  mutation CustomViewCreate($input: CustomViewCreateInput!) {
-    customViewCreate(input: $input) {
-      success
-      lastSyncId
-      customView { id name }
-    }
-  }
-`;
 
 /**
  * What "backlog" means: issues in the team's `backlog`-category workflow states
@@ -125,7 +116,7 @@ const BacklogPage = observer(function BacklogPage() {
         if (posA !== posB) {
           return posA - posB;
         }
-        return a.sortOrder - b.sortOrder;
+        return compareManualOrder(a, b);
       });
   })();
 
@@ -167,6 +158,7 @@ const BacklogPage = observer(function BacklogPage() {
     closeDetail,
     deleteDialogProps,
     detailIssue,
+    detailOpenProperty,
     handleArchive,
     handleArchiveMany,
     handleDeleteMany,
@@ -175,6 +167,7 @@ const BacklogPage = observer(function BacklogPage() {
     requestDelete,
     selectedId,
     setBoardGroupBy,
+    setDetailOpenProperty,
     setOpenProperty,
     setSelectedId,
     setSwimlaneBy,
@@ -388,8 +381,11 @@ const BacklogPage = observer(function BacklogPage() {
         ) : (
           <BoardView
             groupBy={boardGroupBy}
+            hasActiveFilters={filterSet.conditions.length > 0}
             issues={issues}
             labels={labels}
+            onBulkUpdate={handleBulkUpdate}
+            onClearFilters={() => setFilterSet(createEmptyFilterSet())}
             onOpen={handleOpen}
             onSelect={setSelectedId}
             onUpdate={handleUpdate}
@@ -406,7 +402,9 @@ const BacklogPage = observer(function BacklogPage() {
         issue={detailIssue}
         labels={labels}
         onClose={closeDetail}
+        onPropertyClose={() => setDetailOpenProperty(null)}
         onUpdate={handleUpdate}
+        openProperty={detailOpenProperty}
         states={states}
         users={users}
       />
@@ -425,15 +423,10 @@ const BacklogPage = observer(function BacklogPage() {
         initialSort={orderByToSort(orderBy)}
         onClose={() => setSaveViewOpen(false)}
         onSubmit={async (input: SaveViewInput) => {
-          const res = await gql(CUSTOM_VIEW_CREATE_MUTATION, { input: { ...input, teamId } });
-          if (res.errors?.length) {
-            throw new Error((res.errors[0] as { message: string }).message);
-          }
-          const created = (res.data as { customViewCreate?: { customView?: { id?: string } } })
-            ?.customViewCreate?.customView;
+          const createdId = await createCustomView(input, teamId);
           toast.success(t('issues.viewSaved'));
-          if (created?.id) {
-            router.push(`/${workspace}/team/${teamKey}/view/${created.id}`);
+          if (createdId) {
+            router.push(`/${workspace}/team/${teamKey}/view/${createdId}`);
           }
         }}
         open={saveViewOpen}

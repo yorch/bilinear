@@ -26,7 +26,9 @@ vi.mock('../properties/assignee-select', () => ({
 vi.mock('../properties/cycle-select', () => ({ CycleSelect: () => <span data-cell="cycle" /> }));
 vi.mock('../properties/due-date-picker', () => ({ DueDatePicker: () => <span data-cell="due" /> }));
 vi.mock('../properties/estimate-picker', () => ({
-  EstimatePicker: () => <span data-cell="estimate" />,
+  EstimatePicker: ({ onChange }: { onChange: (v: number | null) => void }) => (
+    <button data-cell="estimate" onClick={() => onChange(null)} type="button" />
+  ),
 }));
 vi.mock('../properties/label-select', () => ({ LabelSelect: () => <span data-cell="labels" /> }));
 vi.mock('../properties/priority-select', () => ({
@@ -271,5 +273,14 @@ describe('IssueRow list-column and touch fixes', () => {
   it('marks the cursor row with aria-current', () => {
     expect(renderRow({ selected: true }).row.getAttribute('aria-current')).toBe('true');
     expect(renderRow({ selected: false }).row.hasAttribute('aria-current')).toBe(false);
+  });
+});
+
+describe('IssueRow estimate', () => {
+  it('sends null, not undefined, to clear an estimate: undefined never reaches the server', () => {
+    const onUpdate = vi.fn();
+    const { row } = renderRow({ estimationType: 'fibonacci', onUpdate });
+    fireEvent.click(row.querySelector('[data-cell="estimate"]') as HTMLElement);
+    expect(onUpdate).toHaveBeenCalledWith('issue-1', { estimate: null });
   });
 });

@@ -6,7 +6,27 @@ const withBundleAnalyzer = bundleAnalyzer({
   enabled: process.env.ANALYZE === 'true',
 });
 
+/**
+ * Sent on every response. Only framing is restricted by CSP: a script or
+ * connect policy would have to account for the sync/Yjs sockets, embeds and
+ * the service worker, none of which this touches. Pages may still embed other
+ * sites; other sites may not embed them.
+ */
+const securityHeaders = [
+  { key: 'Content-Security-Policy', value: "frame-ancestors 'none'" },
+  // The same rule for browsers without frame-ancestors.
+  { key: 'X-Frame-Options', value: 'DENY' },
+  { key: 'X-Content-Type-Options', value: 'nosniff' },
+  { key: 'Referrer-Policy', value: 'strict-origin-when-cross-origin' },
+  // Browsers ignore this over plain http. No includeSubDomains: a self-hosted
+  // deployment doesn't own its siblings.
+  ...(process.env.NODE_ENV === 'production'
+    ? [{ key: 'Strict-Transport-Security', value: 'max-age=31536000' }]
+    : []),
+];
+
 const nextConfig: NextConfig = {
+  headers: async () => [{ headers: securityHeaders, source: '/:path*' }],
   output: 'standalone',
   // Keep pino and its pretty-print transport out of the webpack/turbopack
   // server bundle. pino-pretty runs in a worker thread (via thread-stream);

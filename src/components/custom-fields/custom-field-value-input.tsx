@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import { DateField } from '@/components/ui/date-field';
 import { SimpleSelect } from '@/components/ui/select';
 import { useFormatters } from '@/hooks/use-formatters';
 import { useTranslations } from '@/hooks/use-translations';
@@ -66,11 +67,9 @@ export function CustomFieldValueInput({
       );
     case 'date':
       return (
-        <input
-          aria-label={definition.name}
-          className="rounded-md border border-border bg-card px-2 py-1 text-xs"
-          onChange={e => onSave(e.target.value || null)}
-          type="date"
+        <DateField
+          ariaLabel={definition.name}
+          onChange={v => onSave(v || null)}
           value={typeof value === 'string' ? value : ''}
         />
       );

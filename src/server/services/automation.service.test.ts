@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createMockPrisma, type MockPrismaClient } from '../../test/prisma-mock';
 import {
   ACTION_TYPES,
@@ -11,10 +11,30 @@ import {
 describe('AutomationService', () => {
   let prisma: MockPrismaClient;
   let service: AutomationService;
+  // biome-ignore lint/suspicious/noExplicitAny: bag of spies
+  let deps: Record<string, Record<string, any>>;
 
   beforeEach(() => {
     prisma = createMockPrisma();
-    service = new AutomationService(prisma as never);
+    deps = {
+      comment: { create: vi.fn() },
+      issue: { update: vi.fn().mockResolvedValue({ cascaded: [], changes: [], issue: {} }) },
+      issueActivity: { createMany: vi.fn() },
+      notification: {
+        autoSubscribeMany: vi.fn(),
+        createForIssueAssignments: vi.fn(),
+        createForStatusChanges: vi.fn(),
+        notifyCommentSubscribers: vi.fn().mockResolvedValue({ count: 0 }),
+        notifyMentions: vi.fn().mockResolvedValue(undefined),
+      },
+      sync: { createSyncAction: vi.fn(), publish: vi.fn(), recordSyncAction: vi.fn() },
+      webhook: {
+        dispatchEvent: vi.fn().mockResolvedValue([]),
+        dispatchEvents: vi.fn().mockResolvedValue([]),
+        isTeamPrivate: vi.fn(),
+      },
+    };
+    service = new AutomationService(prisma as never, deps as never);
   });
 
   describe('validation', () => {
@@ -100,7 +120,7 @@ describe('AutomationService', () => {
     it('is a no-op when no rules match', async () => {
       prisma.automationRule.findMany.mockResolvedValue([]);
       await service.evaluateForIssue('org-1', { issue, type: 'issue_created' }, 'user-1');
-      expect(prisma.issue.update).not.toHaveBeenCalled();
+      expect(deps.issue.update).not.toHaveBeenCalled();
     });
 
     it('executes set_priority action when trigger and conditions match', async () => {
@@ -114,15 +134,16 @@ describe('AutomationService', () => {
           triggerType: 'issue_created',
         },
       ]);
-      prisma.issue.update.mockResolvedValue({ ...issue, priority: 1 });
       prisma.automationRule.update.mockResolvedValue({});
 
       await service.evaluateForIssue('org-1', { issue, type: 'issue_created' }, 'user-1');
 
-      expect(prisma.issue.update).toHaveBeenCalledWith({
-        data: { priority: 1 },
-        where: { id: 'issue-1' },
-      });
+      expect(deps.issue.update).toHaveBeenCalledWith(
+        'issue-1',
+        { priority: 1 },
+        expect.any(Function),
+        expect.anything(),
+      );
       expect(prisma.automationRule.update).toHaveBeenCalledWith({
         data: { lastRunAt: expect.any(Date), runCount: { increment: 1 } },
         where: { id: 'rule-1' },
@@ -146,7 +167,7 @@ describe('AutomationService', () => {
         service.evaluateForIssue('org-1', { issue, type: 'issue_created' }, 'user-1'),
       ).resolves.toBeUndefined();
 
-      expect(prisma.issue.update).not.toHaveBeenCalled();
+      expect(deps.issue.update).not.toHaveBeenCalled();
       expect(prisma.automationRule.update).not.toHaveBeenCalled();
     });
 
@@ -164,7 +185,7 @@ describe('AutomationService', () => {
 
       await service.evaluateForIssue('org-1', { issue, type: 'issue_created' }, 'user-1');
 
-      expect(prisma.issue.update).not.toHaveBeenCalled();
+      expect(deps.issue.update).not.toHaveBeenCalled();
     });
 
     it('matches trigger config on state change rules', async () => {
@@ -178,7 +199,6 @@ describe('AutomationService', () => {
           triggerType: 'issue_state_changed',
         },
       ]);
-      prisma.issue.update.mockResolvedValue(issue);
       prisma.automationRule.update.mockResolvedValue({});
 
       // newValue matches → fires
@@ -191,10 +211,10 @@ describe('AutomationService', () => {
         },
         'user-1',
       );
-      expect(prisma.issue.update).toHaveBeenCalledTimes(1);
+      expect(deps.issue.update).toHaveBeenCalledTimes(1);
 
       // newValue does not match → does not fire
-      prisma.issue.update.mockClear();
+      deps.issue.update.mockClear();
       await service.evaluateForIssue(
         'org-1',
         {
@@ -204,7 +224,7 @@ describe('AutomationService', () => {
         },
         'user-1',
       );
-      expect(prisma.issue.update).not.toHaveBeenCalled();
+      expect(deps.issue.update).not.toHaveBeenCalled();
     });
 
     it('refuses set_state to a workflow state from a different team', async () => {
@@ -223,7 +243,127 @@ describe('AutomationService', () => {
 
       await service.evaluateForIssue('org-1', { issue, type: 'issue_created' }, 'user-1');
 
-      expect(prisma.issue.update).not.toHaveBeenCalled();
+      expect(deps.issue.update).not.toHaveBeenCalled();
+    });
+
+    const rule = (over: Record<string, unknown>) => ({
+      actions: [{ config: { priority: 1 }, type: 'set_priority' }],
+      conditions: null,
+      createdById: 'author-1',
+      enabled: true,
+      id: 'rule-x',
+      triggerConfig: {},
+      triggerType: 'issue_created',
+      ...over,
+    });
+
+    it('post_comment creates a real comment as the rule author and announces it', async () => {
+      const comment = { authorId: 'author-1', body: 'Thanks!', id: 'c1', issueId: issue.id };
+      deps.comment.create.mockResolvedValue(comment);
+      prisma.automationRule.findMany.mockResolvedValue([
+        rule({ actions: [{ config: { body: 'Thanks!' }, type: 'post_comment' }] }),
+      ]);
+
+      await service.evaluateForIssue('org-1', { issue, type: 'issue_created' }, 'user-1');
+
+      expect(deps.comment.create).toHaveBeenCalledWith('author-1', {
+        body: 'Thanks!',
+        issueId: issue.id,
+      });
+      expect(deps.sync.createSyncAction).toHaveBeenCalledWith(
+        'org-1',
+        'I',
+        'Comment',
+        'c1',
+        comment,
+      );
+      expect(deps.notification.notifyCommentSubscribers).toHaveBeenCalled();
+      expect(deps.webhook.dispatchEvent).toHaveBeenCalledWith(
+        'org-1',
+        'comment.created',
+        comment,
+        'team-1',
+      );
+    });
+
+    it('set_state broadcasts the issues its cascade closed, not only its own', async () => {
+      const closed = { ...issue, stateId: 'done' };
+      const parent = { ...issue, id: 'parent-1', stateId: 'done' };
+      deps.sync.recordSyncAction.mockImplementation(
+        async (_tx: unknown, _org: string, _a: string, _m: string, id: string) => ({ id }),
+      );
+      deps.issue.update.mockImplementation(async (_id: string, _input: unknown, hook: never) => {
+        await (hook as (tx: unknown, r: unknown) => Promise<void>)(
+          {},
+          {
+            cascaded: [parent],
+            issue: closed,
+          },
+        );
+        const changes = [
+          { after: closed, before: issue },
+          { after: parent, before: { ...parent, stateId: 'state-1' } },
+        ];
+        return { cascaded: [parent], changes, issue: closed };
+      });
+      prisma.workflowState.findFirst.mockResolvedValue({ id: 'done' });
+      prisma.automationRule.findMany.mockResolvedValue([
+        rule({ actions: [{ config: { stateId: 'done' }, type: 'set_state' }] }),
+      ]);
+
+      await service.evaluateForIssue('org-1', { issue, type: 'issue_created' }, 'user-1');
+
+      expect(deps.sync.publish.mock.calls.map(([a]: [{ id: string }]) => a.id)).toEqual([
+        'issue-1',
+        'parent-1',
+      ]);
+      expect(deps.issueActivity.createMany.mock.calls[0][0]).toEqual([
+        expect.objectContaining({ field: 'stateId', issueId: 'issue-1' }),
+        expect.objectContaining({ field: 'stateId', issueId: 'parent-1' }),
+      ]);
+      // A rule's own writes must not come back as triggers.
+      expect(prisma.automationRule.findMany).toHaveBeenCalledTimes(1);
+    });
+
+    it('add_label adds to the labels instead of replacing them', async () => {
+      prisma.issueLabel.findFirst.mockResolvedValue({ id: 'bug' });
+      prisma.automationRule.findMany.mockResolvedValue([
+        rule({ actions: [{ config: { labelId: 'bug' }, type: 'add_label' }] }),
+      ]);
+      await service.evaluateForIssue('org-1', { issue, type: 'issue_created' }, 'user-1');
+      expect(deps.issue.update.mock.calls[0][1]).toEqual({ addLabelIds: ['bug'] });
+    });
+
+    it('loads rules once for a batch and keeps each to its own team and trigger', async () => {
+      const other = { ...issue, id: 'issue-2', teamId: 'team-2' };
+      prisma.automationRule.findMany.mockResolvedValue([rule({ teamId: 'team-2' })]);
+      await service.evaluateForIssues(
+        'org-1',
+        [
+          { issue, type: 'issue_created' },
+          { issue: other, type: 'issue_created' },
+          { issue: other, type: 'comment_created' },
+        ],
+        null,
+      );
+      expect(prisma.automationRule.findMany).toHaveBeenCalledTimes(1);
+      expect(deps.issue.update.mock.calls.map((c: unknown[]) => c[0])).toEqual(['issue-2']);
+    });
+
+    it('refuses conditions it cannot evaluate, on write and when already stored', async () => {
+      await expect(
+        service.create({
+          actions: [{ config: { priority: 1 }, type: 'set_priority' }],
+          conditions: { labelId: 'bug' } as never,
+          name: 'x',
+          organizationId: 'org-1',
+          triggerType: 'issue_created',
+        }),
+      ).rejects.toThrow(AutomationInvalidConfigError);
+
+      prisma.automationRule.findMany.mockResolvedValue([rule({ conditions: { labelId: 'bug' } })]);
+      await service.evaluateForIssue('org-1', { issue, type: 'issue_created' }, 'user-1');
+      expect(deps.issue.update).not.toHaveBeenCalled();
     });
 
     it('never throws — automation failures must not break caller', async () => {

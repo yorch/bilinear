@@ -44,6 +44,13 @@ describe('github webhook route', () => {
     }
   });
 
+  it('does not resolve a suspended or archived org', async () => {
+    await post(`${BASE}?org=real`, '{}');
+    expect(findOrg.mock.calls[0][0]).toMatchObject({
+      where: { archivedAt: null, suspendedAt: null, urlKey: 'real' },
+    });
+  });
+
   it('refuses an oversized declared Content-Length before reading or looking anything up', async () => {
     const res = await post(`${BASE}?org=real`, '{}', {
       'content-length': String(GITHUB_WEBHOOK_MAX_BYTES + 1),

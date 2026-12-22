@@ -113,7 +113,7 @@ export const CreateIssueModal = observer(function CreateIssueModal({
   onTeamChange,
 }: CreateIssueModalProps) {
   const t = useTranslations();
-  const { teamStore } = useStore();
+  const { labelStore, teamStore } = useStore();
   // Estimation is a per-team setting; the picker only appears when it is on.
   const estimationType =
     (teamId ? teamStore.findById(teamId) : null)?.issueEstimationType ?? 'notUsed';
@@ -170,10 +170,8 @@ export const CreateIssueModal = observer(function CreateIssueModal({
     [patchForm],
   );
 
-  // Reset form state when the modal opens, and reset just stateId when the
-  // team changes via the in-modal picker while already open (the previously-
-  // selected stateId almost certainly doesn't belong to the new team's
-  // states). Keyed on (open, teamId) rather than the MobX-derived
+  // Reset form state when the modal opens, and reset just the team-bound picks
+  // when the team changes via the in-modal picker while already open. Keyed on (open, teamId) rather than the MobX-derived
   // states/defaultStateId props directly — those get fresh array/value
   // identities on every unrelated re-render, and including them in the dep
   // array would wipe in-progress typing (`disabled={!title.trim()}` then
@@ -228,8 +226,19 @@ export const CreateIssueModal = observer(function CreateIssueModal({
     }
 
     if (prev.teamId !== teamId) {
-      // Already open, team switched via the picker — just the stateId needs resetting.
-      patchForm({ stateId: defaultStateId ?? states[0]?.id ?? '' });
+      // Already open, team switched via the picker. Status, cycle, estimate scale
+      // and team labels belong to the old team: the server refuses the create if
+      // they come along, after the modal has already closed on the draft.
+      setForm(prev => ({
+        ...prev,
+        cycleId: null,
+        estimate: null,
+        labelIds: prev.labelIds.filter(id => {
+          const labelTeamId = labelStore.findById(id)?.teamId;
+          return !labelTeamId || labelTeamId === teamId;
+        }),
+        stateId: defaultStateId ?? states[0]?.id ?? '',
+      }));
     }
   }, [open, teamId]);
 

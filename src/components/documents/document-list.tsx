@@ -346,17 +346,19 @@ export const DocumentList = observer(function DocumentList({
                     <Archive className="h-3.5 w-3.5" />
                     {t('documents.archive')}
                   </button>
-                  <button
-                    className={cn(POPOVER_ITEM_CLASS, 'text-danger-subtle-foreground')}
-                    onClick={() => {
-                      close();
-                      setAction({ id: doc.id, kind: 'delete', title: displayTitle });
-                    }}
-                    type="button"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                    {t('common.delete')}
-                  </button>
+                  {doc.creatorId === userStore.currentUser?.id && (
+                    <button
+                      className={cn(POPOVER_ITEM_CLASS, 'text-danger-subtle-foreground')}
+                      onClick={() => {
+                        close();
+                        setAction({ id: doc.id, kind: 'delete', title: displayTitle });
+                      }}
+                      type="button"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      {t('common.delete')}
+                    </button>
+                  )}
                 </>
               )}
             </SelectPopover>

@@ -8,6 +8,7 @@ import { cn } from '@/lib/utils';
 
 export function CommentComposer({
   placeholder,
+  onCancel,
   onSubmit,
   submitting,
   value,
@@ -18,6 +19,8 @@ export function CommentComposer({
   issueId,
 }: {
   placeholder: string;
+  /** Renders a Cancel button; for composers opened on demand. */
+  onCancel?: () => void;
   onSubmit: (body: string) => void;
   submitting: boolean;
   value: string;
@@ -72,7 +75,16 @@ export function CommentComposer({
       {/* The submit button appears with the toolbar: a disabled button under an
           untouched one-line field is pure furniture. */}
       {showSubmit && (
-        <div className="mt-2 flex justify-end">
+        <div className="mt-2 flex justify-end gap-2">
+          {onCancel && (
+            <button
+              className="rounded-md px-3 py-1.5 text-xs text-muted-foreground hover:bg-muted"
+              onClick={onCancel}
+              type="button"
+            >
+              {t('common.cancel')}
+            </button>
+          )}
           <button
             className={cn(
               'rounded-md px-3 py-1.5 text-xs font-medium text-primary-foreground transition-colors',

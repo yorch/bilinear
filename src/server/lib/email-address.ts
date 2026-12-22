@@ -15,6 +15,11 @@
 const MAX_EMAIL_LENGTH = 254;
 const EMAIL_RE = /^[^\s@]+@[^\s@.]+\.[^\s@]+$/;
 
+/** The form `users.email` is stored and looked up in: the column is case-sensitive. */
+export function normalizeEmail(email: string): string {
+  return email.trim().toLowerCase();
+}
+
 export function isValidEmail(email: unknown): email is string {
   return (
     typeof email === 'string' &&

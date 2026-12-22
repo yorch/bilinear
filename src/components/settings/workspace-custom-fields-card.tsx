@@ -2,6 +2,7 @@
 
 import { observer } from 'mobx-react-lite';
 import { useState } from 'react';
+import { FIELD_TYPE_LABEL_KEYS } from '@/components/custom-fields/field-types';
 import { NumberFormatPicker } from '@/components/custom-fields/number-format-picker';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -37,13 +38,7 @@ const WORKSPACE_CUSTOM_FIELD_CREATE_MUTATION = `
 `;
 
 /** Select types need options, which this card deliberately does not offer. */
-const SIMPLE_TYPES: readonly { labelKey: string; value: CustomFieldType }[] = [
-  { labelKey: 'customFields.fieldType.text', value: 'text' },
-  { labelKey: 'customFields.fieldType.number', value: 'number' },
-  { labelKey: 'customFields.fieldType.date', value: 'date' },
-  { labelKey: 'customFields.fieldType.url', value: 'url' },
-  { labelKey: 'customFields.fieldType.checkbox', value: 'checkbox' },
-];
+const SIMPLE_TYPES: readonly CustomFieldType[] = ['text', 'number', 'date', 'url', 'checkbox'];
 
 /**
  * Workspace-level custom field definitions: the ones every team sees.
@@ -134,7 +129,7 @@ export const WorkspaceCustomFieldsCard = observer(function WorkspaceCustomFields
             ariaLabel={t('customFields.type')}
             className="w-40"
             onChange={v => setType(v as CustomFieldType)}
-            options={SIMPLE_TYPES.map(o => ({ label: t(o.labelKey), value: o.value }))}
+            options={SIMPLE_TYPES.map(value => ({ label: t(FIELD_TYPE_LABEL_KEYS[value]), value }))}
             value={type}
           />
           {type === 'number' && (
@@ -161,7 +156,7 @@ export const WorkspaceCustomFieldsCard = observer(function WorkspaceCustomFields
               <li className="flex items-center gap-3 px-5 py-3" key={def.id}>
                 <span className="min-w-0 flex-1 truncate text-sm text-foreground">{def.name}</span>
                 <Badge tone="muted" variant="square">
-                  {def.type}
+                  {t(FIELD_TYPE_LABEL_KEYS[def.type])}
                 </Badge>
                 {def.required && <Badge tone="outline">{t('customFields.required')}</Badge>}
               </li>

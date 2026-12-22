@@ -15,6 +15,7 @@ import { RowsSkeleton } from '@/components/ui/skeleton';
 import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
 import { useDocumentTitle } from '@/hooks/use-document-title';
+import { useOrgRole } from '@/hooks/use-org-role';
 import { useRetryableFetch } from '@/hooks/use-retryable-fetch';
 import { useTranslations } from '@/hooks/use-translations';
 import { gqlMutate, gqlQuery } from '@/lib/graphql';
@@ -81,6 +82,10 @@ const RoadmapSettingsPage = observer(function RoadmapSettingsPage() {
   const t = useTranslations();
   useDocumentTitle(t('roadmap.settings.title'));
   const { projectStore, syncStore } = useStore();
+  // Both the roadmap form and the per-project toggles are owner/admin-only.
+  const { canManageOrg, role } = useOrgRole();
+  const roleResolved =
+    role !== undefined || (syncStore.status !== 'idle' && syncStore.status !== 'bootstrapping');
   const { workspace } = useParams<{ workspace: string }>();
 
   const [saving, setSaving] = useState(false);
@@ -209,13 +214,28 @@ const RoadmapSettingsPage = observer(function RoadmapSettingsPage() {
             {t('roadmap.settings.sectionHeading')}
           </h2>
           <div className="rounded-lg border border-border bg-card p-5">
-            {loading ? (
+            {loading || !roleResolved ? (
               <RowsSkeleton count={2} />
             ) : loadError ? (
               <InlineRetry
                 message={t('common.somethingWentWrong')}
                 onRetry={() => void loadRoadmap()}
               />
+            ) : !canManageOrg ? (
+              <div className="flex flex-col gap-2">
+                <p className="text-sm text-muted-foreground">{t('roadmap.settings.adminOnly')}</p>
+                {roadmap?.enabled && roadmapUrl && (
+                  <Link
+                    className="flex items-center gap-1 text-xs text-brand hover:text-brand-hover"
+                    href={roadmapUrl}
+                    rel="noopener noreferrer"
+                    target="_blank"
+                  >
+                    <ExternalLink className="h-3 w-3" />
+                    {t('roadmap.settings.viewPublicRoadmap')}
+                  </Link>
+                )}
+              </div>
             ) : (
               <form className="flex flex-col gap-5" onSubmit={handleSave}>
                 {/* Enabled toggle */}
@@ -399,18 +419,20 @@ const RoadmapSettingsPage = observer(function RoadmapSettingsPage() {
                           ? t('roadmap.settings.visible')
                           : t('roadmap.settings.hidden')}
                       </span>
-                      <Switch
-                        aria-label={`${project.name}: ${
-                          project.roadmapVisible
-                            ? t('roadmap.settings.removeFromRoadmap')
-                            : t('roadmap.settings.addToRoadmap')
-                        }`}
-                        checked={project.roadmapVisible}
-                        disabled={isToggling}
-                        onCheckedChange={() =>
-                          handleToggleProject(project.id, project.roadmapVisible)
-                        }
-                      />
+                      {canManageOrg && (
+                        <Switch
+                          aria-label={`${project.name}: ${
+                            project.roadmapVisible
+                              ? t('roadmap.settings.removeFromRoadmap')
+                              : t('roadmap.settings.addToRoadmap')
+                          }`}
+                          checked={project.roadmapVisible}
+                          disabled={isToggling}
+                          onCheckedChange={() =>
+                            handleToggleProject(project.id, project.roadmapVisible)
+                          }
+                        />
+                      )}
                     </li>
                   );
                 })}

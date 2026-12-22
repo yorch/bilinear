@@ -11,6 +11,7 @@ vi.mock('@/server/lib/prisma', () => ({
 }));
 vi.mock('@/server/lib/logger', () => ({ logger: { warn: vi.fn() } }));
 
+import { verifyAccessToken } from '@/server/lib/jwt';
 import { DELETE, POST } from './route';
 
 /**
@@ -88,6 +89,19 @@ describe('POST /api/auth/session', () => {
       request({ body: JSON.stringify(tokens), contentType: 'text/plain', origin: null }),
     );
     expect(res.status).toBe(415);
+    expect(res.cookies.getAll()).toEqual([]);
+  });
+
+  it('refuses to pair an SSO access token with an ordinary refresh token', async () => {
+    vi.mocked(verifyAccessToken).mockResolvedValueOnce({
+      orgId: 'org-1',
+      ssoOrgId: 'org-1',
+      userId: 'user-1',
+    } as never);
+    const res = await POST(
+      request({ body: tokens, contentType: 'application/json', origin: 'https://app.example.com' }),
+    );
+    expect(res.status).toBe(400);
     expect(res.cookies.getAll()).toEqual([]);
   });
 

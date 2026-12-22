@@ -18,11 +18,12 @@ const samlService = new SamlService(prisma);
 const RELAY_STATE_MAX_AGE = 5 * 60;
 
 /**
- * GET /api/auth/saml/initiate?org=<urlKey>&redirect=<path>
+ * GET /api/auth/saml/initiate?org=<urlKey>&redirect=<path>[&test=1]
  *
  * Builds a SAML AuthnRequest and redirects the browser to the IdP.
  * The org URL key and intended post-login redirect are stored in a
  * short-lived `saml_relay` cookie so the callback route can retrieve them.
+ * With `test=1` the callback reports the outcome instead of signing anyone in.
  */
 /**
  * Every "SSO can't start for this workspace" outcome — unknown key, SAML never
@@ -50,6 +51,7 @@ async function handleGet(req: NextRequest) {
   const orgKey = searchParams.get('org');
   const redirect = searchParams.get('redirect') ?? '/';
   const probe = searchParams.get('probe') === '1';
+  const test = searchParams.get('test') === '1';
   const startedAt = Date.now();
 
   // With no trusted client IP (TRUST_PROXY_HEADERS unset) everyone shares one
@@ -73,7 +75,7 @@ async function handleGet(req: NextRequest) {
   }
   const config = await samlService.getConfig(org?.id ?? NO_ORG_ID);
 
-  if (!orgKey || !org || !config?.enabled) {
+  if (!orgKey || !org || org.archivedAt || org.suspendedAt || !config?.enabled) {
     if (org) {
       log.warn({ orgId: org.id, orgKey }, config ? 'SAML not enabled' : 'SAML not configured');
     }
@@ -90,7 +92,9 @@ async function handleGet(req: NextRequest) {
 
   // RelayState encodes the org key and redirect target so the callback can
   // route the user correctly after a successful assertion.
-  const relayState = Buffer.from(JSON.stringify({ orgKey, redirect })).toString('base64url');
+  const relayState = Buffer.from(
+    JSON.stringify({ orgKey, redirect, ...(test ? { test } : {}) }),
+  ).toString('base64url');
 
   const samlConfig = {
     emailAttribute: config.emailAttribute,
@@ -101,7 +105,14 @@ async function handleGet(req: NextRequest) {
     nameAttribute: config.nameAttribute,
   };
 
-  const idpRedirectUrl = samlService.buildAuthnRequest(samlConfig, spEntityId, acsUrl, relayState);
+  let idpRedirectUrl: string;
+  try {
+    idpRedirectUrl = samlService.buildAuthnRequest(samlConfig, spEntityId, acsUrl, relayState);
+  } catch (err) {
+    // A stored IdP URL saving would refuse today: SSO can't start either way.
+    log.warn({ err, orgId: org.id, orgKey }, 'SAML IdP URL is unusable');
+    return unavailable(req, probe);
+  }
 
   log.info({ orgId: org.id, orgKey }, 'Redirecting to IdP for SAML SSO');
 

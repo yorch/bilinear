@@ -9,6 +9,7 @@ import { EmptyState } from '@/components/ui/empty-state';
 import { RowsSkeleton } from '@/components/ui/skeleton';
 import { useArchivedLoad } from '@/hooks/use-archived-load';
 import { useLoadMore } from '@/hooks/use-load-more';
+import { useOrgRole } from '@/hooks/use-org-role';
 import { useTranslations } from '@/hooks/use-translations';
 import { gqlMutate, gqlQuery } from '@/lib/graphql';
 import { toast } from '@/lib/toast';
@@ -74,6 +75,7 @@ const PROJECT_UNARCHIVE_MUTATION = `
 export const ProjectArchivedView = observer(function ProjectArchivedView() {
   const t = useTranslations();
   const { projectStore } = useStore();
+  const { canWriteContent } = useOrgRole();
   const [page, setPage] = useState<ArchivedPage>({ nextCursor: null, rows: [] });
   const fetched = page.rows;
   const [restoring, setRestoring] = useState<Set<string>>(new Set());
@@ -168,15 +170,17 @@ export const ProjectArchivedView = observer(function ProjectArchivedView() {
               {row.icon || <Target aria-hidden="true" className="h-3.5 w-3.5" />}
             </span>
             <span className="min-w-0 flex-1 truncate text-sm text-foreground">{row.name}</span>
-            <Button
-              disabled={restoring.has(row.id)}
-              onClick={() => void restore(row)}
-              size="sm"
-              variant="outline"
-            >
-              <Undo2 className="h-3.5 w-3.5" />
-              {t('common.restore')}
-            </Button>
+            {canWriteContent && (
+              <Button
+                disabled={restoring.has(row.id)}
+                onClick={() => void restore(row)}
+                size="sm"
+                variant="outline"
+              >
+                <Undo2 className="h-3.5 w-3.5" />
+                {t('common.restore')}
+              </Button>
+            )}
           </li>
         ))}
       </ul>

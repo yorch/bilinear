@@ -16,6 +16,9 @@ function createFakeTable() {
     put: vi.fn().mockResolvedValue(undefined),
     toArray: vi.fn().mockResolvedValue([]),
     where: vi.fn(() => ({
+      anyOf: vi.fn(() => ({
+        delete: vi.fn().mockResolvedValue(undefined),
+      })),
       equals: vi.fn(() => ({
         delete: vi.fn().mockResolvedValue(undefined),
       })),
@@ -76,7 +79,16 @@ vi.mock('./logger', () => ({
 }));
 
 // Imported after the mocks above so `sync-manager.ts` picks up the fakes.
-const { SyncManager } = await import('./sync-manager');
+const { SyncManager: RealSyncManager } = await import('./sync-manager');
+
+/** Every manager a test creates, stopped afterwards so no timer outlives it. */
+const created: InstanceType<typeof RealSyncManager>[] = [];
+class SyncManager extends RealSyncManager {
+  constructor(...args: ConstructorParameters<typeof RealSyncManager>) {
+    super(...args);
+    created.push(this);
+  }
+}
 
 function resetFakeDb() {
   for (const table of Object.values(fakeTables)) {
@@ -169,6 +181,7 @@ function createFakeStores() {
   // RootStore needs the method too — without it the bootstrap throws before it
   // reaches the store writes these tests assert on.
   stores.clearEntityPools = vi.fn();
+  stores.removeTeamData = vi.fn(() => new Set<string>());
   return stores as unknown as RootStore & { syncStore: typeof syncStore };
 }
 
@@ -235,8 +248,8 @@ function cursorParam(url: string): string {
   return decodeURIComponent(parsed.searchParams.get('lastSyncId') ?? '');
 }
 
-function jsonResponse(body: unknown, ok = true) {
-  return { json: async () => body, ok };
+function jsonResponse(body: unknown, ok = true, status = ok ? 200 : 400) {
+  return { json: async () => body, ok, status };
 }
 
 // biome-ignore lint/suspicious/noExplicitAny: private-member test access
@@ -254,6 +267,9 @@ describe('SyncManager', () => {
   });
 
   afterEach(() => {
+    for (const manager of created.splice(0)) {
+      manager.stop();
+    }
     vi.useRealTimers();
     vi.unstubAllGlobals();
   });
@@ -635,6 +651,8 @@ describe('SyncManager', () => {
           modelId: 'r-mine',
           modelName: 'IssueReminder',
         }),
+      ]);
+      await (manager as Instance).applyActions([
         makeAction({
           action: 'D',
           data: mine,
@@ -725,7 +743,7 @@ describe('SyncManager', () => {
       expect(stores.syncStore.setStatus).toHaveBeenCalledWith('connected');
     });
 
-    it('is not derailed by a concurrent live-WS applyActions() bumping the shared cursor mid-pagination (#92)', async () => {
+    it('is not derailed by a concurrent live WS batch mid-pagination (#92)', async () => {
       const stores = createFakeStores();
       const manager = new SyncManager(stores, createFakeWsClient() as unknown as WsClient);
 
@@ -760,7 +778,7 @@ describe('SyncManager', () => {
           // before this loop iteration's fetch happens. A real WS message
           // handler calls applyActions() the exact same way.
           secondCallCursor = cursorParam(url);
-          await (manager as Instance).applyActions([liveAction]);
+          await (manager as Instance).applyLive([liveAction]);
           return jsonResponse({ actions: [page2], hasMore: false });
         }
         throw new Error(`unexpected extra fetch call: ${url}`);
@@ -769,20 +787,13 @@ describe('SyncManager', () => {
 
       await (manager as Instance).deltaSync();
 
-      // The shared cursor was bumped to the live action's far-future value...
-      expect(stores.syncStore.lastSyncId).toBe(expectedCursor(liveAction.xactId, liveAction.id));
-
-      // ...but the SECOND page request must have used the LOCAL cursor
-      // (derived from page 1's own actions), not the concurrently-bumped
-      // shared value. This is the crux of the #92 fix.
+      // The SECOND page request must have used the cursor derived from page 1.
       expect(secondCallCursor).toBe(expectedCursor(page1.xactId, page1.id));
       expect(fetchMock).toHaveBeenCalledTimes(2);
 
-      // And the final "commit to shared cursor" step must never regress it:
-      // the backlog's own max (page2's cursor) is far behind the live value,
-      // so the shared cursor must be left at the live value, not overwritten
-      // backwards.
-      expect(stores.syncStore.lastSyncId).not.toBe(expectedCursor(page2.xactId, page2.id));
+      // And the live action, far ahead of the backlog, must not have moved the
+      // cursor past actions between it and page 2 that nobody delivered.
+      expect(stores.syncStore.lastSyncId).toBe(expectedCursor(page2.xactId, page2.id));
     });
 
     it('serializes concurrent applyActions calls (delta + live WS) through the mutex (#1.6)', async () => {
@@ -1116,6 +1127,312 @@ describe('SyncManager', () => {
   });
 
   // ─── Model dispatch ────────────────────────────────────────────────────────
+
+  describe('live batches and the delta cursor', () => {
+    function setup() {
+      const stores = createFakeStores();
+      const manager = new SyncManager(stores, createFakeWsClient() as unknown as WsClient);
+      return { manager: manager as Instance, stores };
+    }
+    const applied = (stores: RootStore) =>
+      (stores.issueStore.applySyncAction as ReturnType<typeof vi.fn>).mock.calls.map(c => c[2]?.v);
+
+    it('does not advance the cursor past actions the socket never delivered', async () => {
+      const { manager, stores } = setup();
+      await manager.applyLive([makeAction({ id: '9', xactId: '2000' })]);
+
+      expect(stores.syncStore.lastSyncId).toBe('0');
+      expect(fakeTables.syncMetadata.put).not.toHaveBeenCalled();
+    });
+
+    it('applies what the socket missed, skips what it delivered, and never goes back in time', async () => {
+      const { manager, stores } = setup();
+      const issue = (id: string, modelId: string, v: string) =>
+        makeAction({ data: { id: modelId, v }, id, modelId, xactId: `10${id}` });
+      await manager.applyLive([issue('3', 'a', 'a-new')]);
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () =>
+          jsonResponse({
+            actions: [
+              issue('1', 'a', 'a-old'),
+              issue('2', 'b', 'b-missed'),
+              issue('3', 'a', 'a-new'),
+            ],
+            hasMore: false,
+          }),
+        ),
+      );
+
+      await manager.deltaSync();
+
+      expect(applied(stores)).toEqual(['a-new', 'b-missed']);
+      expect(stores.syncStore.lastSyncId).toBe('103-3');
+      expect(fakeTables.syncMetadata.put).toHaveBeenCalledWith({
+        key: 'lastSyncId',
+        value: '103-3',
+      });
+      expect(manager.unconfirmed.ids.size).toBe(0);
+    });
+
+    it('ignores a push that trails the delta which already covered it', async () => {
+      const { manager, stores } = setup();
+      stores.syncStore.lastSyncId = '1002-2';
+      await manager.applyLive([
+        makeAction({ data: { id: 'a', v: 'old' }, id: '1', modelId: 'a', xactId: '1001' }),
+      ]);
+      expect(applied(stores)).toEqual([]);
+    });
+
+    it('repeats a team deletion so a missed older row does not outlive it', async () => {
+      const { manager, stores } = setup();
+      const gone = makeAction({
+        action: 'D',
+        data: null,
+        id: '2',
+        modelId: 't-1',
+        modelName: 'Team',
+        xactId: '1002',
+      });
+      await manager.applyLive([gone]);
+      await manager.applyActions([
+        makeAction({ data: { id: 'i', teamId: 't-1' }, id: '1', modelId: 'i', xactId: '1001' }),
+        gone,
+      ]);
+      expect(stores.removeTeamData).toHaveBeenCalledTimes(2);
+      const lastIssueWrite = (stores.issueStore.applySyncAction as ReturnType<typeof vi.fn>).mock
+        .invocationCallOrder[0];
+      expect(
+        (stores.removeTeamData as ReturnType<typeof vi.fn>).mock.invocationCallOrder[1],
+      ).toBeGreaterThan(lastIssueWrite);
+    });
+
+    it('leaves confirming to the backoff while deltas are failing', async () => {
+      vi.useFakeTimers();
+      const { manager } = setup();
+      const fetchMock = vi.fn().mockResolvedValue(jsonResponse({}, false, 503));
+      vi.stubGlobal('fetch', fetchMock);
+      const batch = (from: number) =>
+        Array.from({ length: 500 }, (_, i) =>
+          makeAction({ id: String(from + i), modelId: `m-${from + i}`, xactId: '2000' }),
+        );
+      await manager.applyLive(batch(1));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      await manager.applyLive(batch(1000));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('retries when the session could not be renewed for now', async () => {
+      vi.useFakeTimers();
+      const { manager } = setup();
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(jsonResponse({}, false, 401))
+        .mockResolvedValue(jsonResponse({ actions: [], hasMore: false }));
+      vi.stubGlobal('fetch', fetchMock);
+      await manager.deltaSync();
+      await vi.advanceTimersByTimeAsync(6_000);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+
+    it('does not persist a cursor past an action that calls for a reload', async () => {
+      const { manager } = setup();
+      const fetchMock = vi.fn(async (url: string) =>
+        url.includes('bootstrap')
+          ? jsonResponse({}, false, 503)
+          : jsonResponse({
+              actions: [makeAction({ data: { id: 't-9' }, modelId: 't-9', modelName: 'Team' })],
+              hasMore: true,
+            }),
+      );
+      vi.stubGlobal('fetch', fetchMock);
+      await manager.deltaSync();
+      await new Promise(resolve => setTimeout(resolve, 10));
+
+      expect(fetchMock.mock.calls.map(c => String(c[0]).split('?')[0])).toEqual([
+        '/api/sync/delta',
+        '/api/sync/bootstrap',
+      ]);
+      expect(fakeTables.syncMetadata.put).not.toHaveBeenCalledWith(
+        expect.objectContaining({ key: 'lastSyncId' }),
+      );
+    });
+
+    it('runs again when asked while a delta is in flight', async () => {
+      const { manager } = setup();
+      let release: (v: unknown) => void = () => {};
+      const fetchMock = vi
+        .fn()
+        .mockImplementationOnce(() => new Promise(resolve => (release = resolve)))
+        .mockResolvedValue(jsonResponse({ actions: [], hasMore: false }));
+      vi.stubGlobal('fetch', fetchMock);
+
+      const run = manager.deltaSync();
+      await manager.deltaSync();
+      release(jsonResponse({ actions: [], hasMore: false }));
+      await run;
+
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+
+    it('keeps the cached data on screen and retries when the server is failing', async () => {
+      vi.useFakeTimers();
+      const { manager, stores } = setup();
+      stores.teamStore.pool.set('t-1', {} as never);
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(jsonResponse({}, false, 503))
+        .mockResolvedValue(jsonResponse({ actions: [], hasMore: false }));
+      vi.stubGlobal('fetch', fetchMock);
+
+      await manager.deltaSync();
+      expect(stores.syncStore.setStatus).not.toHaveBeenCalledWith('error');
+      expect(fetchMock.mock.calls.map(c => String(c[0]))).not.toContain('/api/sync/bootstrap');
+
+      await vi.advanceTimersByTimeAsync(6_000);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+
+    it('shows the error page only when a failed bootstrap leaves nothing to show', async () => {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => jsonResponse({}, false, 500)),
+      );
+      const empty = setup();
+      await empty.manager.fullBootstrap();
+      expect(empty.stores.syncStore.setStatus).toHaveBeenCalledWith('error');
+
+      const warm = setup();
+      warm.stores.teamStore.pool.set('t-1', {} as never);
+      await warm.manager.fullBootstrap();
+      expect(warm.stores.syncStore.setStatus).not.toHaveBeenCalledWith('error');
+      expect(warm.manager.bootstrapOwed).toBe(true);
+    });
+  });
+
+  describe('batch reduction and team cascade', () => {
+    it('leaves a row that was deleted and re-inserted in one batch in the cache', async () => {
+      const manager = new SyncManager(
+        createFakeStores(),
+        createFakeWsClient() as unknown as WsClient,
+      ) as Instance;
+      const label = { id: 'l-1', name: 'Bug' };
+      await manager.applyActions([
+        makeAction({ action: 'D', data: null, id: '1', modelId: 'l-1', modelName: 'IssueLabel' }),
+        makeAction({ action: 'I', data: label, id: '2', modelId: 'l-1', modelName: 'IssueLabel' }),
+      ]);
+      expect(fakeTables.issueLabels.bulkPut).toHaveBeenCalledWith([label]);
+      expect(fakeTables.issueLabels.delete).not.toHaveBeenCalled();
+    });
+
+    it("drops a deleted team's rows but keeps an issue moved out of it earlier in the batch", async () => {
+      const stores = createFakeStores();
+      (stores.removeTeamData as ReturnType<typeof vi.fn>).mockReturnValue(new Set(['i-stays']));
+      const wiped: string[] = [];
+      for (const [name, table] of Object.entries(fakeTables)) {
+        table.where.mockImplementation(((index: string) => {
+          const matching = (value: string | string[]) => ({
+            delete: async () => {
+              wiped.push(`${name}.${index}=${value}`);
+            },
+          });
+          return { anyOf: matching, equals: matching };
+        }) as never);
+      }
+      const manager = new SyncManager(
+        stores,
+        createFakeWsClient() as unknown as WsClient,
+      ) as Instance;
+
+      await manager.applyActions([
+        makeAction({ data: { id: 'i-moved', teamId: 't-2' }, id: '1', modelId: 'i-moved' }),
+        makeAction({ data: { id: 'i-stays', teamId: 't-1' }, id: '2', modelId: 'i-stays' }),
+        makeAction({ action: 'D', data: null, id: '3', modelId: 't-1', modelName: 'Team' }),
+      ]);
+
+      expect(stores.removeTeamData).toHaveBeenCalledWith('t-1');
+      const kept = fakeTables.issues.bulkPut.mock.calls.flatMap(c => c[0] as { id: string }[]);
+      expect(kept.map(i => i.id)).toEqual(['i-moved']);
+      expect(wiped).toEqual(
+        expect.arrayContaining([
+          'issues.teamId=t-1',
+          'cycles.teamId=t-1',
+          'documents.teamId=t-1',
+          'workflowStates.teamId=t-1',
+          'customFieldValues.issueId=i-stays',
+          'issueRelations.issueId=i-stays',
+        ]),
+      );
+    });
+
+    it('re-bootstraps when a team it was never shown appears', async () => {
+      const manager = new SyncManager(
+        createFakeStores(),
+        createFakeWsClient() as unknown as WsClient,
+      ) as Instance;
+      await manager.applyActions([
+        makeAction({ data: { id: 't-9' }, modelId: 't-9', modelName: 'Team' }),
+      ]);
+      expect(manager.bootstrapOwed).toBe(true);
+    });
+  });
+
+  describe('cache ownership', () => {
+    function stampCache(orgId: string | undefined, userId: string | undefined) {
+      fakeTables.syncMetadata.get.mockImplementation(async (key: string) => {
+        const value = key === 'activeOrgId' ? orgId : key === 'activeUserId' ? userId : undefined;
+        return value === undefined ? undefined : { key, value };
+      });
+    }
+    afterEach(() => {
+      fakeTables.syncMetadata.get.mockResolvedValue(undefined);
+    });
+
+    it.each([
+      ['the same session', 'org-1', 'me', false],
+      ['another member of the same workspace', 'org-1', 'colleague', true],
+      ['another workspace', 'org-2', 'me', true],
+      ['an unknown owner', 'org-1', undefined, true],
+    ])('cache left by %s', async (_label, orgId, userId, wiped) => {
+      stampCache(orgId, userId);
+      const manager = new SyncManager(
+        createFakeStores(),
+        createFakeWsClient() as unknown as WsClient,
+      ) as Instance;
+
+      await manager.claimCache({ orgId: 'org-1', userId: 'me' });
+
+      expect(fakeTables.issues.clear).toHaveBeenCalledTimes(wiped ? 1 : 0);
+      // Unsent writes exist nowhere else; the queue decides whose they are.
+      expect(fakeTables.pendingTransactions.clear).not.toHaveBeenCalled();
+    });
+
+    it('does not write into a cache another tab claimed for someone else', async () => {
+      stampCache('org-1', 'colleague');
+      const manager = new SyncManager(
+        createFakeStores(),
+        createFakeWsClient() as unknown as WsClient,
+      ) as Instance;
+      manager.owner = { orgId: 'org-1', userId: 'me' };
+
+      await manager.applyActions([makeAction({ data: { id: 'x', teamId: 't' } })]);
+      expect(fakeTables.issues.bulkPut).not.toHaveBeenCalled();
+
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => ({
+          ok: true,
+          status: 200,
+          text: async () => '_metadata_={"lastSyncId":"1-1"}',
+        })),
+      );
+      await manager.fullBootstrap();
+      expect(fakeTables.issues.clear).not.toHaveBeenCalled();
+    });
+  });
 
   describe('unknown model names', () => {
     // The uniform models are dispatched through an object-literal registry keyed

@@ -1,8 +1,9 @@
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { env } from '@/server/lib/env';
-import { signSlackOAuthState, verifyAccessToken } from '@/server/lib/jwt';
+import { signSlackOAuthState } from '@/server/lib/jwt';
 import { prisma } from '@/server/lib/prisma';
+import { isOrgAdmin, requireAuthContext } from '@/server/middleware/auth';
 
 /**
  * GET /api/integrations/slack
@@ -17,27 +18,22 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: 'Slack integration is not configured' }, { status: 503 });
   }
 
-  const accessToken = req.cookies.get('access_token')?.value ?? null;
-  if (!accessToken) {
-    return NextResponse.json({ error: 'Not authenticated' }, { status: 401 });
-  }
-
-  let claims: { orgId: string; userId: string };
-  try {
-    claims = await verifyAccessToken(accessToken);
-  } catch {
-    return NextResponse.json({ error: 'Invalid access token' }, { status: 401 });
-  }
-
-  const membership = await prisma.organizationMember.findUnique({
-    select: { role: true },
-    where: { organizationId_userId: { organizationId: claims.orgId, userId: claims.userId } },
+  // Re-checks the user, org and membership against the DB, so a deactivated
+  // user or suspended org can't start a connection off a still-valid JWT.
+  // Cookie-only: this is a browser navigation, not an API-key surface.
+  const authResult = await requireAuthContext(req, prisma, {
+    allowHeader: false,
+    unauthorizedMessage: 'Not authenticated',
   });
-  if (!membership || !['owner', 'admin'].includes(membership.role)) {
+  if ('response' in authResult) {
+    return authResult.response;
+  }
+  const { ctx } = authResult;
+  if (!isOrgAdmin(ctx)) {
     return NextResponse.json({ error: 'Insufficient permissions' }, { status: 403 });
   }
 
-  const state = await signSlackOAuthState({ orgId: claims.orgId, userId: claims.userId });
+  const state = await signSlackOAuthState({ orgId: ctx.orgId, userId: ctx.userId });
   const appUrl = env.APP_URL;
   const redirectUri = `${appUrl}/api/integrations/slack/callback`;
 

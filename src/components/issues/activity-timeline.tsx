@@ -1,15 +1,20 @@
 'use client';
 
 import { Activity, Clock } from 'lucide-react';
-import { useState } from 'react';
+import { observer } from 'mobx-react-lite';
+import { useEffect, useRef, useState } from 'react';
+import { priorityLabelKey } from '@/components/properties/priority-icon';
 import { InlineRetry } from '@/components/shared/inline-retry';
 import { UserAvatar } from '@/components/ui/user-avatar';
 import { useFormatters } from '@/hooks/use-formatters';
 import { useRetryableFetch } from '@/hooks/use-retryable-fetch';
 import { useTranslations } from '@/hooks/use-translations';
+import { getCycleDisplayName } from '@/lib/cycle-utils';
+import { parseDate } from '@/lib/date-parse';
 import { gqlQuery } from '@/lib/graphql';
 import { ISSUE_ACTIVITIES_QUERY } from '@/lib/graphql-queries';
 import { cn } from '@/lib/utils';
+import { useStore } from '@/providers/store-provider';
 
 interface ActivityActor {
   /** Aliased from `User.avatarBackgroundColor`, which is `String!`. */
@@ -30,9 +35,15 @@ interface IssueActivity {
 
 interface ActivityTimelineProps {
   issueId: string;
-  /** Increment this to trigger a re-fetch (e.g. after an issue update). */
-  refetchKey?: number;
+  /** A change triggers a quiet re-fetch; pass the issue's server-side `updatedAt`. */
+  refetchKey?: string;
 }
+
+/**
+ * The server announces an issue change just before it writes the matching
+ * activity row, so a refetch fired straight off the announcement can miss it.
+ */
+const REFETCH_DELAY_MS = 400;
 
 /**
  * Keyed by the raw `IssueActivity.field` string the server writes — NOT by the
@@ -41,21 +52,20 @@ interface ActivityTimelineProps {
  * renders the camelCase column into the sentence ("changed stateId from … to
  * …") in every locale, without ever reaching `t()`.
  *
- * The writers are `TRACKED_ACTIVITY_FIELDS` in `server/graphql/resolvers/
- * issue.ts` plus the four one-off pushes in `issue.ts` (labelAdded/
- * labelRemoved), `issue-relation.ts` (stateId) and `comment.ts`
- * (commentResolved/commentUnresolved). Keep this map in step with them.
+ * Entity fields store ids and `priority` stores 0-4; `useActivityValue` turns
+ * them into names.
+ *
+ * The writers are `activitiesFor` in `server/services/issue-update.ts` (a
+ * `teamId` row stores issue identifiers, not team ids), `stale-issue.service.ts`
+ * (archived) and `resolvers/comment.ts` (commentResolved/commentUnresolved).
+ * Keep this map in step with them.
  */
 const FIELD_LABEL_KEYS: Record<string, string> = {
   assigneeId: 'issueDetail.activity.fields.assignee',
-  commentResolved: 'issueDetail.activity.fields.comment',
-  commentUnresolved: 'issueDetail.activity.fields.comment',
   cycleId: 'issueDetail.activity.fields.cycle',
   description: 'issueDetail.activity.fields.description',
   dueDate: 'issueDetail.activity.fields.dueDate',
   estimate: 'issueDetail.activity.fields.estimate',
-  labelAdded: 'issueDetail.activity.fields.labels',
-  labelRemoved: 'issueDetail.activity.fields.labels',
   parentId: 'issueDetail.activity.fields.parent',
   priority: 'issueDetail.activity.fields.priority',
   projectId: 'issueDetail.activity.fields.project',
@@ -63,8 +73,59 @@ const FIELD_LABEL_KEYS: Record<string, string> = {
   stateId: 'issueDetail.activity.fields.status',
   teamId: 'issueDetail.activity.fields.team',
   title: 'issueDetail.activity.fields.title',
-  trashed: 'issueDetail.activity.fields.trashed',
 };
+
+/** Events with a sentence of their own rather than "changed X from A to B". */
+const EVENT_KEYS: Record<string, string> = {
+  archived: 'issueDetail.activity.archived',
+  commentResolved: 'issueDetail.activity.commentResolved',
+  commentUnresolved: 'issueDetail.activity.commentUnresolved',
+  labelAdded: 'issueDetail.activity.labelAdded',
+  labelRemoved: 'issueDetail.activity.labelRemoved',
+};
+
+/**
+ * Renders a stored activity value for a reader: ids become the entity's current
+ * name (or "unavailable" once it is gone or not visible to the viewer).
+ */
+function useActivityValue(): (field: string, value: string) => string {
+  const t = useTranslations();
+  const { formatDate } = useFormatters();
+  const { cycleStore, issueStore, labelStore, projectStore, userStore, workflowStateStore } =
+    useStore();
+
+  const nameOf = (field: string, id: string): string | null | undefined => {
+    switch (field) {
+      case 'assigneeId':
+        return userStore.findById(id)?.displayName;
+      case 'cycleId': {
+        const cycle = cycleStore.findById(id);
+        return cycle && getCycleDisplayName(cycle, t);
+      }
+      case 'labelAdded':
+      case 'labelRemoved':
+        return labelStore.findById(id)?.name;
+      case 'parentId':
+        return issueStore.findById(id)?.identifier;
+      case 'projectId':
+        return projectStore.findById(id)?.name;
+      case 'stateId':
+        return workflowStateStore.findById(id)?.name;
+      default:
+        return id;
+    }
+  };
+
+  return (field, value) => {
+    if (field === 'priority') {
+      return t(priorityLabelKey(Number(value)));
+    }
+    if (field === 'dueDate' || field === 'startDate') {
+      return formatDate(parseDate(value) ?? value);
+    }
+    return nameOf(field, value) ?? t('issueDetail.activity.unknownValue');
+  };
+}
 
 function getFieldLabel(field: string, t: ReturnType<typeof useTranslations>): string {
   const key = FIELD_LABEL_KEYS[field];
@@ -74,29 +135,51 @@ function getFieldLabel(field: string, t: ReturnType<typeof useTranslations>): st
 function formatActivityDescription(
   activity: IssueActivity,
   t: ReturnType<typeof useTranslations>,
+  formatValue: (field: string, value: string) => string,
 ): string {
   const actorName = activity.actor?.displayName ?? t('issueDetail.activity.system');
+  const eventKey = EVENT_KEYS[activity.field];
+  if (eventKey) {
+    const value = activity.newValue ?? activity.oldValue ?? '';
+    return t(eventKey, { actor: actorName, value: formatValue(activity.field, value) });
+  }
+  if (activity.field === 'trashed') {
+    return t(
+      activity.newValue === 'true'
+        ? 'issueDetail.activity.trashed'
+        : 'issueDetail.activity.restored',
+      { actor: actorName },
+    );
+  }
   const field = getFieldLabel(activity.field, t);
 
   if (activity.newValue === null) {
     return t('issueDetail.activity.cleared', { actor: actorName, field });
   }
   if (activity.oldValue === null) {
-    return t('issueDetail.activity.set', { actor: actorName, field, value: activity.newValue });
+    return t('issueDetail.activity.set', {
+      actor: actorName,
+      field,
+      value: formatValue(activity.field, activity.newValue),
+    });
   }
   return t('issueDetail.activity.changed', {
     actor: actorName,
     field,
-    newValue: activity.newValue,
-    oldValue: activity.oldValue,
+    newValue: formatValue(activity.field, activity.newValue),
+    oldValue: formatValue(activity.field, activity.oldValue),
   });
 }
 
 const COLLAPSE_THRESHOLD = 5;
 
-export function ActivityTimeline({ issueId, refetchKey }: ActivityTimelineProps) {
+export const ActivityTimeline = observer(function ActivityTimeline({
+  issueId,
+  refetchKey,
+}: ActivityTimelineProps) {
   const t = useTranslations();
   const { formatRelativeTime } = useFormatters();
+  const formatValue = useActivityValue();
   const [expanded, setExpanded] = useState(false);
 
   const {
@@ -116,9 +199,21 @@ export function ActivityTimeline({ issueId, refetchKey }: ActivityTimelineProps)
         (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
       );
     },
-    [issueId, refetchKey],
+    [issueId],
     [],
   );
+
+  const seenKeyRef = useRef(refetchKey);
+  useEffect(() => {
+    if (seenKeyRef.current === refetchKey) {
+      return;
+    }
+    const timer = setTimeout(() => {
+      seenKeyRef.current = refetchKey;
+      void refetch({ silent: true });
+    }, REFETCH_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [refetch, refetchKey]);
 
   if (loading) {
     return (
@@ -184,7 +279,7 @@ export function ActivityTimeline({ issueId, refetchKey }: ActivityTimelineProps)
             {/* Content */}
             <div className={cn('min-w-0 flex-1 pb-3', isLast && 'pb-0')}>
               <p className="text-xs text-muted-foreground">
-                {formatActivityDescription(activity, t)}
+                {formatActivityDescription(activity, t, formatValue)}
               </p>
               <p className="mt-0.5 text-xs text-muted-foreground">
                 {formatRelativeTime(activity.createdAt)}
@@ -207,4 +302,4 @@ export function ActivityTimeline({ issueId, refetchKey }: ActivityTimelineProps)
       )}
     </div>
   );
-}
+});

@@ -124,40 +124,6 @@ export class LabelService {
   }
 
   /**
-   * Given a desired set of labelIds, enforce single-select-per-group semantics:
-   * if two or more labels share the same group parent, keep only the last one in
-   * the input order (caller's intent wins). Returns the deduplicated list.
-   * Falls back to the input unchanged when no labels have a parent.
-   */
-  async enforceSingleSelectPerGroup(labelIds: string[]): Promise<string[]> {
-    if (labelIds.length === 0) {
-      return [];
-    }
-    const labels = await this.prisma.issueLabel.findMany({
-      select: { id: true, parentId: true },
-      where: { id: { in: labelIds } },
-    });
-    const byId = new Map(labels.map(l => [l.id, l]));
-    // Walk the input list in order; last writer per group wins.
-    const seenGroup = new Map<string, string>(); // parentId → last labelId
-    for (const id of labelIds) {
-      const label = byId.get(id);
-      if (label?.parentId) {
-        seenGroup.set(label.parentId, id);
-      }
-    }
-    // Rebuild preserving input order but dropping superseded siblings.
-    const survivorSet = new Set(seenGroup.values());
-    return labelIds.filter(id => {
-      const label = byId.get(id);
-      if (!label?.parentId) {
-        return true; // root labels are always kept
-      }
-      return survivorSet.has(id);
-    });
-  }
-
-  /**
    * The org's configured label-group capacity, resolved through the config
    * chain (platform default → org override). Previously a per-call
    * `organization.findUnique` — the resolver loads the whole scope once and
@@ -205,6 +171,17 @@ export class LabelService {
     return this.prisma.$transaction(async tx => {
       // Re-run depth + capacity guards whenever parentId is being set to a group.
       if (input.parentId != null) {
+        // One level only: a label can't sit inside itself, nor can a group that
+        // still has labels in it move under another group.
+        if (input.parentId === id) {
+          throw new LabelGroupDepthError();
+        }
+        const childCount = await tx.issueLabel.count({
+          where: { archivedAt: null, parentId: id },
+        });
+        if (childCount > 0) {
+          throw new LabelGroupDepthError();
+        }
         // Load the label being updated first so we can scope the parent to the
         // same org (a parent from another org must not be linkable) and reuse
         // its parentId for the self-exclusion in the sibling count below.

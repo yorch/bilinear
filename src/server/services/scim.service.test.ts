@@ -129,6 +129,8 @@ describe('ScimService', () => {
       expect(result).toEqual({ orgId: TEST_ORG.id });
       expect(prisma.scimToken.findFirst).toHaveBeenCalledWith({
         where: {
+          // A suspended or archived org's directory is locked out with it.
+          organization: { archivedAt: null, suspendedAt: null },
           revokedAt: null,
           tokenHash: createHash('sha256').update('plaintext-bearer').digest('hex'),
         },

@@ -43,6 +43,7 @@ import {
 } from '@/lib/issue-list-visibility';
 import { toIssueDetail, toIssueLabels, toIssueUsers } from '@/lib/issue-mappers';
 import { buildIssueHref } from '@/lib/issue-nav';
+import { compareManualOrder } from '@/lib/issue-order';
 import { disambiguateStateNames, groupIssuesByTeam } from '@/lib/multi-team-issues';
 import { useStore } from '@/providers/store-provider';
 import type { IssueDetail, IssueLabel, IssueUser } from '@/types/issues';
@@ -100,6 +101,9 @@ const MyIssuesPage = observer(function MyIssuesPage() {
   );
   const subscribedSet = useMemo(() => new Set(subscribedIds ?? []), [subscribedIds]);
 
+  // Plain selectors, not memos keyed on a pool's size: an edit (assignee, due
+  // date, a renamed label) changes the answer without changing any size.
+  //
   // Two variants because the "Completed issues" preference only has a control
   // in list mode: the board and timeline must show everything, or issues would
   // vanish with no way to bring them back.
@@ -119,33 +123,13 @@ const MyIssuesPage = observer(function MyIssuesPage() {
       stateIdsOfType(workflowStateStore.all, ['completed', 'canceled']),
     )
       .map(i => toIssueDetail(i, labelStore))
-      .sort((a, b) => a.sortOrder - b.sortOrder);
+      .sort(compareManualOrder);
   };
-  const mineDeps = [
-    issueStore.pool.size,
-    userStore.pool.size,
-    workflowStateStore.pool.size,
-    currentUser,
-    issueStore,
-    labelStore,
-    scope,
-    subscribedSet,
-    workflowStateStore,
-  ];
-  // biome-ignore lint/correctness/useExhaustiveDependencies: pool.size is the MobX reactive trigger
-  const mineAll = useMemo(() => buildMine('all'), mineDeps);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: pool.size is the MobX reactive trigger
-  const mineListMode = useMemo(() => buildMine(completed), [...mineDeps, completed]);
-
   // Every active state across all teams — filter options and the timeline only.
   // Names shared by several teams get a team suffix so the filter doesn't offer
   // two indistinguishable "Todo" rows. Grouping and status pickers must NOT use
   // this union: states belong to a team, so they get one section per team below.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: pool.size is the MobX reactive trigger
-  const states = useMemo(
-    () => disambiguateStateNames(workflowStateStore.all, id => teamStore.findById(id)?.key),
-    [workflowStateStore.pool.size, teamStore.pool.size],
-  );
+  const states = disambiguateStateNames(workflowStateStore.all, id => teamStore.findById(id)?.key);
 
   const lookups = useFilterLookups();
   // Filter, sort and group one of the two sources above.
@@ -161,13 +145,10 @@ const MyIssuesPage = observer(function MyIssuesPage() {
     // Keyboard navigation (j/k) walks the order the sections are drawn in.
     return { groups, issues: groups.flatMap(group => group.issues) };
   };
-  const sourceFor = (mode: string) => (mode === 'list' ? mineListMode : mineAll);
+  const sourceFor = (mode: string) => buildMine(mode === 'list' ? completed : 'all');
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: pool.size is the MobX reactive trigger
-  const users: IssueUser[] = useMemo(() => toIssueUsers(userStore.all), [userStore.pool.size]);
-
-  // biome-ignore lint/correctness/useExhaustiveDependencies: pool.size is the MobX reactive trigger
-  const labels: IssueLabel[] = useMemo(() => toIssueLabels(labelStore.all), [labelStore.pool.size]);
+  const users: IssueUser[] = toIssueUsers(userStore.all);
+  const labels: IssueLabel[] = toIssueLabels(labelStore.all);
 
   const isLoading = syncStore.status === 'bootstrapping' || syncStore.status === 'idle';
   const hasError = syncStore.status === 'error';
@@ -184,6 +165,7 @@ const MyIssuesPage = observer(function MyIssuesPage() {
     closeDetail,
     deleteDialogProps,
     detailIssue,
+    detailOpenProperty,
     handleArchive,
     handleArchiveMany,
     handleDeleteMany,
@@ -193,6 +175,7 @@ const MyIssuesPage = observer(function MyIssuesPage() {
     requestDelete,
     selectedId,
     setBoardGroupBy,
+    setDetailOpenProperty,
     setOpenProperty,
     setSelectedId,
     setSwimlaneBy,
@@ -357,6 +340,7 @@ const MyIssuesPage = observer(function MyIssuesPage() {
               {viewMode === 'list' ? (
                 <IssueListView
                   cycles={lookups.cycles}
+                  estimationType={teamStore.findById(section.teamId)?.issueEstimationType}
                   groupBy={effectiveGroupBy}
                   hasActiveFilters={filterSet.conditions.length > 0}
                   isColumnVisible={isColumnVisible}
@@ -365,6 +349,7 @@ const MyIssuesPage = observer(function MyIssuesPage() {
                   onArchive={handleArchive}
                   onArchiveMany={handleArchiveMany}
                   onBulkUpdate={handleBulkUpdate}
+                  onClearFilters={() => setFilterSet(createEmptyFilterSet())}
                   onDelete={requestDelete}
                   onDeleteMany={handleDeleteMany}
                   onOpen={handleOpen}
@@ -381,8 +366,11 @@ const MyIssuesPage = observer(function MyIssuesPage() {
               ) : (
                 <BoardView
                   groupBy={boardGroupBy}
+                  hasActiveFilters={filterSet.conditions.length > 0}
                   issues={section.issues}
                   labels={labels}
+                  onBulkUpdate={handleBulkUpdate}
+                  onClearFilters={() => setFilterSet(createEmptyFilterSet())}
                   onOpen={handleOpen}
                   onSelect={setSelectedId}
                   onUpdate={handleUpdate}
@@ -401,7 +389,9 @@ const MyIssuesPage = observer(function MyIssuesPage() {
         issue={detailIssue}
         labels={labels}
         onClose={closeDetail}
+        onPropertyClose={() => setDetailOpenProperty(null)}
         onUpdate={handleUpdate}
+        openProperty={detailOpenProperty}
         states={workflowStateStore.findByTeamId(detailIssue?.teamId ?? '')}
         users={users}
       />

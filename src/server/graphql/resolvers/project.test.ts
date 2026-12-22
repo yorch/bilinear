@@ -55,7 +55,7 @@ type CtxWithProject = MockGraphQLContext & {
 };
 
 function createCtx(
-  overrides?: Partial<{ orgId: string | null; userId: string | null }>,
+  overrides?: Partial<{ orgId: string | null; orgRole: string | null; userId: string | null }>,
 ): CtxWithProject {
   const base = createMockContext(overrides);
   return {
@@ -620,6 +620,114 @@ describe('projectResolvers', () => {
         createCtx({ orgId: null, userId: null }),
         'UNAUTHENTICATED',
       );
+    });
+  });
+
+  describe('workspace guests', () => {
+    it('cannot run any project mutation', async () => {
+      const guest = createCtx({ orgRole: 'guest' });
+      for (const mutation of Object.values(projectResolvers.Mutation)) {
+        await testAuthGuard(mutation, { id: TEST_PROJECT.id, input: {} }, guest, 'FORBIDDEN');
+      }
+    });
+  });
+
+  describe('status update authorship', () => {
+    const { projectUpdateDelete, projectUpdateUpdate } = projectResolvers.Mutation;
+
+    function seed(c: CtxWithProject) {
+      c.prisma.projectUpdate.findUnique.mockResolvedValue({
+        ...TEST_PROJECT_UPDATE,
+        userId: TEST_USER_2.id,
+      });
+      c.prisma.project.findUnique.mockResolvedValue(TEST_PROJECT);
+      c.prisma.projectUpdate.update.mockResolvedValue(TEST_PROJECT_UPDATE);
+      return c;
+    }
+
+    it('only the author may edit, not even an admin', async () => {
+      const args = { id: TEST_PROJECT_UPDATE.id, input: { body: 'reworded' } };
+      await testAuthGuard(
+        projectUpdateUpdate,
+        args,
+        seed(createCtx({ orgRole: 'admin' })),
+        'FORBIDDEN',
+      );
+      const author = seed(createCtx({ orgRole: 'member', userId: TEST_USER_2.id }));
+      expect((await projectUpdateUpdate(null, args, author as never)).success).toBe(true);
+    });
+
+    it('the author or an admin may delete, another member may not', async () => {
+      const args = { id: TEST_PROJECT_UPDATE.id };
+      const member = seed(createCtx({ orgRole: 'member' }));
+      await testAuthGuard(projectUpdateDelete, args, member, 'FORBIDDEN');
+      expect(member.prisma.projectUpdate.update).not.toHaveBeenCalled();
+      for (const allowed of [
+        createCtx({ orgRole: 'admin' }),
+        createCtx({ orgRole: 'member', userId: TEST_USER_2.id }),
+      ]) {
+        expect((await projectUpdateDelete(null, args, seed(allowed) as never)).success).toBe(true);
+      }
+    });
+  });
+
+  describe('projectUpdateCreate broadcast', () => {
+    async function post(health: string) {
+      ctx.prisma.project.findUnique.mockResolvedValue(TEST_PROJECT);
+      ctx.prisma.projectUpdate.create.mockResolvedValue({ ...TEST_PROJECT_UPDATE, health });
+      ctx.prisma.project.update.mockResolvedValue({ ...TEST_PROJECT, health });
+      const emit = vi.spyOn(ctx.services.sync, 'createSyncAction');
+      await projectResolvers.Mutation.projectUpdateCreate(
+        null,
+        {
+          input: { body: 'x', bodyData: {}, health, projectId: TEST_PROJECT.id } as never,
+        },
+        ctx as never,
+      );
+      return emit.mock.calls.map(([, action, model, , data]) => [
+        action,
+        model,
+        (data as { health: string }).health,
+      ]);
+    }
+
+    it('also sends the project when a health was reported', async () => {
+      expect(await post('atRisk')).toEqual([
+        ['I', 'ProjectUpdate', 'atRisk'],
+        ['U', 'Project', 'atRisk'],
+      ]);
+    });
+
+    it('sends only the update otherwise', async () => {
+      expect(await post('')).toEqual([['I', 'ProjectUpdate', '']]);
+    });
+  });
+
+  describe('private teams reached through a project', () => {
+    const HIDDEN = '00000000-0000-0000-0000-0000000000f1';
+
+    beforeEach(() => {
+      ctx = createCtx({ orgRole: 'member' });
+      ctx.prisma.team.findMany.mockResolvedValue([
+        { id: HIDDEN, memberships: [], organizationId: TEST_ORG.id },
+      ]);
+      ctx.prisma.teamMemberRole.findMany.mockResolvedValue([]);
+    });
+
+    it('Project.issues leaves out their issues', async () => {
+      ctx.prisma.issue.findMany.mockResolvedValue([]);
+      await projectResolvers.Project.issues(TEST_PROJECT as never, {}, ctx as never);
+      const { AND } = ctx.prisma.issue.findMany.mock.calls[0][0].where;
+      expect(AND).toContainEqual({ teamId: { notIn: [HIDDEN] } });
+    });
+
+    it('Project.teams leaves them out for a member', async () => {
+      ctx.prisma.projectTeam.findMany.mockResolvedValue([
+        { team: { id: HIDDEN, organizationId: TEST_ORG.id } },
+        { team: { id: TEST_TEAM.id, organizationId: TEST_ORG.id } },
+      ]);
+      const teams = await projectResolvers.Project.teams(TEST_PROJECT as never, {}, ctx as never);
+      expect(teams.map(t => t.id)).toEqual([TEST_TEAM.id]);
     });
   });
 });

@@ -28,13 +28,13 @@ services:
       HOSTNAME: "0.0.0.0"
       DATABASE_URL: ${DATABASE_URL_OVERRIDE:-postgresql://${POSTGRES_USER:-user}:${POSTGRES_PASSWORD:-pass}@postgres:5432/${POSTGRES_DB:-bilinear}}
       REDIS_URL: ${REDIS_URL:-redis://redis:6379}
-      # Same-origin path the browser uses to reach the `ws` service below.
-      # Read at request time and handed to the client by
-      # /api/auth/ws-ticket, so it is configurable without rebuilding the
-      # image. Only meaningful when something routes this path to `ws:3001`
-      # — docker-compose.traefik.yml does; a bare `prod` deploy without a
-      # proxy should set WS_PUBLIC_URL to the published host:port instead.
-      WS_PUBLIC_URL: ${WS_PUBLIC_URL:-/ws}
+      # Where the browser reaches the `ws` service below. Read at request time
+      # and handed to the client by /api/auth/ws-ticket, so it is configurable
+      # without rebuilding the image. Empty (the default) means
+      # `<page host>:<WS port>`, which matches the ports published here.
+      # docker-compose.traefik.yml defaults it to the `/ws` path it routes;
+      # set it yourself behind any other reverse proxy.
+      WS_PUBLIC_URL: ${WS_PUBLIC_URL:-}
       # Collaborative editing. Both are read at request time (the root layout
       # passes them to CollabProvider), so the feature can be turned on by
       # restarting this container — the NEXT_PUBLIC_* spellings could not,
@@ -42,7 +42,7 @@ services:
       # Turn on with COLLAB_ENABLED=true AND `--profile collab` (or
       # COMPOSE_PROFILES=collab in .env) so the `yjs` service below runs too.
       COLLAB_ENABLED: ${COLLAB_ENABLED:-false}
-      YJS_PUBLIC_URL: ${YJS_PUBLIC_URL:-/collab}
+      YJS_PUBLIC_URL: ${YJS_PUBLIC_URL:-}
 
   # Real-time sync fan-out (Redis Pub/Sub -> connected browsers), the webhook
   # retry sweep (every 30s) and cycle auto-rollover all live in this process,

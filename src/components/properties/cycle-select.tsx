@@ -11,13 +11,14 @@ import { cn, TOUCH_TARGET } from '@/lib/utils';
 import { useStore } from '@/providers/store-provider';
 
 interface CycleSelectProps {
+  /** Open the picker immediately (keyboard shortcut); clicking the trigger still works. */
+  forceOpen?: boolean;
   /** Text shown beside the icon while no cycle is set. */
   label?: string;
   /** Show `label` only below `lg`, where the detail view hides its row labels. */
   labelBelowLg?: boolean;
   onChange: (cycleId: string | null) => void;
   onClose?: () => void;
-  open?: boolean;
   teamId: string;
   value: string | null;
 }
@@ -27,8 +28,8 @@ export const CycleSelect = observer(function CycleSelect({
   teamId,
   label,
   labelBelowLg,
+  forceOpen,
   onChange,
-  open,
   onClose,
 }: CycleSelectProps) {
   const t = useTranslations();
@@ -45,20 +46,20 @@ export const CycleSelect = observer(function CycleSelect({
         </>
       }
       emptyText={t('properties.cycle.noCyclesFound')}
+      forceOpen={forceOpen}
       getKey={cycle => cycle.id}
       isSelected={cycle => cycle.id === value}
       items={cycles}
       matchesSearch={(cycle, search) =>
-        getCycleDisplayName(cycle).toLowerCase().includes(search.toLowerCase())
+        getCycleDisplayName(cycle, t).toLowerCase().includes(search.toLowerCase())
       }
       onClear={value ? () => onChange(null) : undefined}
       onClose={onClose}
       onSelect={cycle => onChange(cycle.id)}
-      open={open}
       renderItem={cycle => (
         <>
           <RefreshCw className="h-3 w-3 shrink-0 text-muted-foreground" />
-          <span className="min-w-0 flex-1 truncate text-left">{getCycleDisplayName(cycle)}</span>
+          <span className="min-w-0 flex-1 truncate text-left">{getCycleDisplayName(cycle, t)}</span>
           {isActiveCycle(cycle) && (
             <Badge className="shrink-0 bg-success-subtle px-1.5 text-[10px] text-success-subtle-foreground">
               {t('properties.cycle.active')}
@@ -71,7 +72,7 @@ export const CycleSelect = observer(function CycleSelect({
         current ? (
           <>
             <RefreshCw className="h-3 w-3" />
-            <span className="max-w-[100px] truncate">{getCycleDisplayName(current)}</span>
+            <span className="max-w-[100px] truncate">{getCycleDisplayName(current, t)}</span>
           </>
         ) : (
           <PropertyPlaceholder icon={RefreshCw} label={label} labelBelowLg={labelBelowLg} />

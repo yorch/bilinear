@@ -102,7 +102,7 @@ export class TriageService {
     // Target state must belong to the same team. Without this check a caller
     // could cross-team an issue by passing a stateId from another team/org.
     const targetState = await this.prisma.workflowState.findFirst({
-      select: { id: true, teamId: true },
+      select: { id: true, teamId: true, type: true },
       where: { archivedAt: null, id: input.stateId },
     });
     if (!targetState || targetState.teamId !== issue.teamId) {
@@ -111,10 +111,12 @@ export class TriageService {
 
     const decidedAt = new Date();
     const data: Parameters<PrismaClient['issue']['update']>[0]['data'] = {
-      // Clear stale lifecycle markers in case the issue cycled back into
-      // triage (e.g. someone manually re-routed it). These are set fresh
-      // when the issue actually enters started/completed/canceled later.
-      canceledAt: null,
+      // Same stamping as any other transition into `targetState` (see
+      // `IssueService.update`); also clears stale markers from an issue that
+      // cycled back into triage.
+      canceledAt: targetState.type === 'canceled' ? decidedAt : null,
+      completedAt: targetState.type === 'completed' ? decidedAt : null,
+      startedAt: targetState.type === 'started' && !issue.startedAt ? decidedAt : issue.startedAt,
       stateId: input.stateId,
       triagedAt: decidedAt,
       // Pinned equal to `triagedAt` so `revert` can tell "untouched since the
@@ -320,7 +322,8 @@ export class TriageService {
 
   /**
    * Undo an accept / decline / mark-duplicate: put the issue back in the
-   * triage state and clear `triagedAt` / `canceledAt`. Only valid for
+   * triage state and clear `triagedAt` and the lifecycle stamps the decision
+   * set. Only valid for
    * TRIAGE_REVERT_WINDOW_MS after the decision, so it cannot be used to
    * rewrite old history. A `duplicate` relation created by the same decision
    * is removed (ids returned so the resolver can emit `D` SyncActions).
@@ -353,7 +356,14 @@ export class TriageService {
     }
     return this.prisma.$transaction(async tx => {
       const result = await tx.issue.updateMany({
-        data: { canceledAt: null, stateId: triageState.id, triagedAt: null },
+        data: {
+          canceledAt: null,
+          completedAt: null,
+          // Older than the decision means it predates triage: keep it.
+          startedAt: issue.startedAt?.getTime() === decidedAt.getTime() ? null : issue.startedAt,
+          stateId: triageState.id,
+          triagedAt: null,
+        },
         where: {
           id: issueId,
           stateId: issue.stateId,

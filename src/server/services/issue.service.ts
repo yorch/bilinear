@@ -1,4 +1,10 @@
-import type { Issue, IssueLabel, IssueReaction, PrismaClient } from '../../generated/prisma';
+import type {
+  Issue,
+  IssueLabel,
+  IssueReaction,
+  PrismaClient,
+  WorkflowStateType,
+} from '../../generated/prisma';
 import { buildGuestVisibilityWhere } from '../lib/issue-visibility';
 import {
   assertMaxLength,
@@ -11,9 +17,29 @@ import {
   MIN_PRIORITY,
 } from '../lib/limits';
 import { clampLimit } from '../lib/pagination';
+import { pickStateForTeamMove } from '../lib/team-move';
 import type { SyncWriteClient } from './sync.service';
 
-type PrismaLike = Pick<PrismaClient, 'issue' | 'issueLabelAssignment' | 'issueLabel' | 'team'>;
+/**
+ * An issue row before a write: every column but the Yjs blob, plus its labels.
+ * Read under the row lock, so diffing it against the row the write returned
+ * yields exactly what that write changed.
+ */
+export type IssueSnapshot = Omit<Issue, 'descriptionState'> & {
+  labelAssignments: Array<{ labelId: string }>;
+};
+/** An issue row after a write. `labelAssignments` absent = labels not touched. */
+export type IssueRow = Issue & { labelAssignments?: Array<{ labelId: string }> };
+/** One issue a write touched. */
+export interface IssueChange {
+  after: IssueRow;
+  before: IssueSnapshot;
+}
+
+const SNAPSHOT_QUERY = {
+  include: { labelAssignments: { select: { labelId: true } } },
+  omit: { descriptionState: true },
+} as const;
 
 /**
  * In-transaction hook invoked just before `create`/`update` return, while the
@@ -34,12 +60,9 @@ export type IssueUpdateTxHook = (
  * before the transaction and can be stale by the time the lock is granted.
  */
 export interface IssueUpdateOptions {
-  authorize?: (current: {
-    assigneeId: string | null;
-    creatorId: string | null;
-    organizationId: string;
-    teamId: string;
-  }) => Promise<void>;
+  authorize?: (current: IssueSnapshot) => Promise<void>;
+  /** False leaves the team's auto-close parent / sub-issue rules out of it. */
+  cascade?: boolean;
 }
 /**
  * Hook for single-row issue mutations (archive/unarchive/snooze/unsnooze/
@@ -76,17 +99,22 @@ export interface IssueCreateInput {
 }
 
 export interface IssueUpdateInput {
+  /** Labels to add to the current set. Ignored when `labelIds` is given. */
+  addLabelIds?: string[] | null;
   assigneeId?: string | null;
   cycleId?: string | null;
   description?: string;
   dueDate?: string | null;
   estimate?: number | null;
-  labelIds?: string[];
+  /** Replaces the whole label set. */
+  labelIds?: string[] | null;
   parentId?: string | null;
   priority?: number;
   prioritySortOrder?: number;
   projectId?: string | null;
   projectMilestoneId?: string | null;
+  /** Labels to remove from the current set. Ignored when `labelIds` is given. */
+  removeLabelIds?: string[] | null;
   sortOrder?: number;
   startDate?: string | null;
   stateId?: string;
@@ -195,6 +223,54 @@ export interface IssuePage {
   totalCount: number;
 }
 
+/**
+ * True when a project change that names no milestone would leave the issue
+ * pointing at a milestone of the project it is leaving.
+ */
+function orphansMilestone(
+  input: IssueUpdateInput,
+  current: { projectId: string | null; projectMilestoneId: string | null },
+): boolean {
+  return (
+    input.projectId !== undefined &&
+    input.projectMilestoneId === undefined &&
+    input.projectId !== current.projectId &&
+    current.projectMilestoneId != null
+  );
+}
+
+/**
+ * The labels of `wanted` that may actually sit on `issue`, in order. Ids missing
+ * from `byId` (unknown, or another org's) and new labels of a different team are
+ * dropped silently: a stale id should not fail the write, but it must never
+ * become attachable. Labels under one group parent behave as
+ * radio buttons, so only the last one listed survives.
+ */
+function effectiveLabelIds(
+  wanted: string[],
+  byId: ReadonlyMap<string, { id: string; parentId: string | null; teamId: string | null }>,
+  issue: { labelIds: string[]; teamId: string },
+): string[] {
+  const lastInGroup = new Map<string, string>();
+  const usable = [...new Set(wanted)].filter(id => {
+    const label = byId.get(id);
+    if (!label) {
+      return false;
+    }
+    if (label.teamId != null && label.teamId !== issue.teamId && !issue.labelIds.includes(id)) {
+      return false;
+    }
+    if (label.parentId) {
+      lastInGroup.set(label.parentId, id);
+    }
+    return true;
+  });
+  return usable.filter(id => {
+    const parentId = byId.get(id)?.parentId;
+    return !parentId || lastInGroup.get(parentId) === id;
+  });
+}
+
 /** Upper bound on how far up a parent chain the cycle check walks. */
 const MAX_PARENT_DEPTH = 200;
 
@@ -281,6 +357,7 @@ export class IssueService {
             organizationId: true,
             projectId: true,
             projectMilestoneId: true,
+            teamId: true,
           },
           where: { id: input.parentId },
         });
@@ -301,7 +378,8 @@ export class IssueService {
         ) {
           inheritedProjectMilestoneId = parent.projectMilestoneId ?? undefined;
         }
-        if (inheritedCycleId === undefined) {
+        // A cycle belongs to one team, so it is only inheritable within it.
+        if (inheritedCycleId === undefined && parent.teamId === input.teamId) {
           inheritedCycleId = parent.cycleId ?? undefined;
         }
       }
@@ -350,15 +428,24 @@ export class IssueService {
         },
       });
 
-      if (input.labelIds?.length) {
-        await this.syncLabels(tx, issue.id, orgId, input.labelIds);
-      }
+      // Attached so the SyncAction carries the labels; without them the row
+      // reaches every other client unlabelled (see `update()`).
+      const labels = await this.applyLabels(
+        tx,
+        orgId,
+        [{ id: issue.id, labelIds: [], teamId: issue.teamId }],
+        { labelIds: input.labelIds },
+      );
+      const withLabels = {
+        ...issue,
+        labelAssignments: (labels.get(issue.id) ?? []).map(labelId => ({ labelId })),
+      };
 
       // Persist the SyncAction inside this transaction (atomic with the issue
       // write). Publish happens in the resolver after commit.
-      await txHook?.(tx, issue);
+      await txHook?.(tx, withLabels);
 
-      return issue;
+      return withLabels;
     });
   }
 
@@ -517,7 +604,13 @@ export class IssueService {
     input: IssueUpdateInput,
     txHook?: IssueUpdateTxHook,
     opts: IssueUpdateOptions = {},
-  ): Promise<{ issue: Issue; cascaded: Issue[]; droppedLabelNames: string[] }> {
+  ): Promise<{
+    cascaded: Issue[];
+    /** The issue first, then each cascaded row. */
+    changes: IssueChange[];
+    droppedLabelNames: string[];
+    issue: Issue;
+  }> {
     assertValidTitle(input.title);
     assertValidDescription(input.description);
     assertValidPriority(input.priority);
@@ -610,27 +703,17 @@ export class IssueService {
       // team check below AND to validate every other cross-entity reference
       // (parentId/projectId/cycleId/projectMilestoneId/assigneeId) against
       // THIS issue's org/team, not the caller-supplied `id` alone.
-      const existing = await tx.issue.findUnique({
-        select: {
-          assigneeId: true,
-          canceledAt: true,
-          completedAt: true,
-          creatorId: true,
-          identifier: true,
-          organizationId: true,
-          projectId: true,
-          startedAt: true,
-          stateId: true,
-          teamId: true,
-        },
-        where: { id },
-      });
+      const existing = await tx.issue.findUnique({ ...SNAPSHOT_QUERY, where: { id } });
       if (!existing) {
         throw new IssueNotFoundError();
       }
       // Authorization against the row as it is NOW, under the lock — the
       // resolver's pre-transaction read can be stale by the time we get here.
       await opts.authorize?.(existing);
+
+      if (orphansMilestone(input, existing)) {
+        data.projectMilestoneId = null;
+      }
 
       // Team move: allocate the next number in the target team, remember the
       // old identifier (so old links keep resolving) and re-home the workflow
@@ -757,9 +840,18 @@ export class IssueService {
 
       const issue = await tx.issue.update({ data, where: { id } });
 
-      if (input.labelIds !== undefined) {
-        await this.syncLabels(tx, id, existing.organizationId, input.labelIds);
-      }
+      await this.applyLabels(
+        tx,
+        existing.organizationId,
+        [
+          {
+            id,
+            labelIds: (existing.labelAssignments ?? []).map(a => a.labelId),
+            teamId: effectiveTeamId,
+          },
+        ],
+        input,
+      );
 
       // Related data that is scoped to the OLD team must not follow the issue.
       const droppedLabelNames: string[] = [];
@@ -794,15 +886,14 @@ export class IssueService {
         customFieldValues = await tx.customFieldValue.findMany({ where: { issueId: id } });
       }
 
-      const cascaded: Issue[] = [];
+      const cascades: IssueChange[] = [];
       // Both cascades can only fire when the issue's NEW state is terminal:
       // `maybeCloseParentTx` needs this child to have just become done (a
       // non-terminal move leaves `allDone` false), and `maybeCloseChildrenTx`
       // only acts when the parent itself moved to completed/canceled. So skip
       // the team-flag read entirely for the common non-terminal transition
       // (e.g. → started) — it can't cascade regardless of the team flags.
-      const isTerminalTransition = newStateType === 'completed' || newStateType === 'canceled';
-      if (isTerminalTransition) {
+      if (opts.cascade !== false && (newStateType === 'completed' || newStateType === 'canceled')) {
         const team = await tx.team.findUnique({
           select: {
             autoCloseChildIssues: true,
@@ -812,20 +903,14 @@ export class IssueService {
         });
 
         if (team?.autoCloseParentIssues && issue.parentId) {
-          const closedParent = await this.maybeCloseParentTx(tx, issue.parentId, issue.teamId);
+          const closedParent = await this.maybeCloseParentTx(tx, issue.parentId);
           if (closedParent) {
-            cascaded.push(closedParent);
+            cascades.push(closedParent);
           }
         }
 
         if (team?.autoCloseChildIssues) {
-          const closedChildren = await this.maybeCloseChildrenTx(
-            tx,
-            issue.id,
-            issue.stateId,
-            issue.teamId,
-          );
-          cascaded.push(...closedChildren);
+          cascades.push(...(await this.maybeCloseChildrenTx(tx, issue.id, newStateType)));
         }
       }
 
@@ -847,9 +932,15 @@ export class IssueService {
 
       // Persist SyncAction(s) for the issue + any cascaded rows inside this
       // transaction so the markers can't survive a rollback of the writes.
+      const cascaded = cascades.map(c => c.after);
       await txHook?.(tx, { cascaded, issue: withLabels });
 
-      return { cascaded, droppedLabelNames, issue: withLabels };
+      return {
+        cascaded,
+        changes: [{ after: withLabels, before: existing }, ...cascades],
+        droppedLabelNames,
+        issue: withLabels,
+      };
     });
   }
 
@@ -867,7 +958,8 @@ export class IssueService {
   async unarchive(id: string, txHook?: IssueRowTxHook): Promise<Issue> {
     return this.prisma.$transaction(async tx => {
       const issue = await tx.issue.update({
-        data: { archivedAt: null },
+        // A later manual archive must not count as an automatic one.
+        data: { archivedAt: null, autoArchivedAt: null },
         where: { id },
       });
       await txHook?.(tx, issue);
@@ -923,7 +1015,7 @@ export class IssueService {
    * silently transition unrelated parents/children. Caller emits one
    * SyncAction per row from the returned array.
    *
-   * Returns the updated rows in input order; throws if any id doesn't
+   * Returns the updated rows (and their before/after pairs) in input order; throws if any id doesn't
    * belong to the issuer's team (caller pre-checks team membership).
    */
   async bulkUpdate(
@@ -931,9 +1023,9 @@ export class IssueService {
     ids: string[],
     input: IssueUpdateInput,
     txHook?: IssuesBulkTxHook,
-  ): Promise<Issue[]> {
+  ): Promise<{ changes: IssueChange[]; issues: Issue[] }> {
     if (ids.length === 0) {
-      return [];
+      return { changes: [], issues: [] };
     }
     // Hard cap on bulk size so a runaway client can't take a request slot
     // for minutes. 200 matches Linear's UI cap for the bulk toolbar.
@@ -999,13 +1091,20 @@ export class IssueService {
     }
 
     return this.prisma.$transaction(async tx => {
+      // Same lock order as update(): org parent lock, then the issue rows (in
+      // id order, so two overlapping batches cannot deadlock). The snapshot
+      // below is what labels are merged into and history is diffed against,
+      // so it must not move before the write.
+      if (input.parentId) {
+        await this.lockParentWrites(tx, orgId);
+      }
+      await tx.$queryRaw`SELECT id FROM issues WHERE id = ANY(${ids}::uuid[]) ORDER BY id FOR UPDATE`;
       // Verify every id belongs to the org before touching anything. A row
       // count mismatch means at least one id is cross-tenant or missing —
-      // either way, abort the whole batch. Also pull stateId/startedAt so
-      // the lifecycle-timestamp stamping below can tell which rows are
-      // actually transitioning.
+      // either way, abort the whole batch. The lifecycle-timestamp stamping
+      // below also needs it to tell which rows are actually transitioning.
       const claim = await tx.issue.findMany({
-        select: { id: true, startedAt: true, stateId: true, teamId: true },
+        ...SNAPSHOT_QUERY,
         where: { id: { in: ids }, organizationId: orgId },
       });
       if (claim.length !== ids.length) {
@@ -1042,18 +1141,26 @@ export class IssueService {
         projectMilestoneId: input.projectMilestoneId,
       });
       if (input.parentId) {
-        await this.lockParentWrites(tx, orgId);
         await this.assertNoParentCycle(tx, ids, input.parentId);
       }
 
-      if (input.labelIds !== undefined) {
-        // Bulk label replacement: sequential per-row because Prisma's
-        // interactive transaction client serialises commands over one
-        // connection — Promise.all here can throw "Transaction already
-        // closed" or apply writes out of order under load.
-        for (const id of ids) {
-          await this.syncLabels(tx as unknown as PrismaLike, id, orgId, input.labelIds ?? []);
-        }
+      await this.applyLabels(
+        tx,
+        orgId,
+        claim.map(c => ({
+          id: c.id,
+          labelIds: (c.labelAssignments ?? []).map(a => a.labelId),
+          teamId: c.teamId,
+        })),
+        input,
+      );
+
+      const orphaned = claim.filter(c => orphansMilestone(input, c)).map(c => c.id);
+      if (orphaned.length > 0) {
+        await tx.issue.updateMany({
+          data: { projectMilestoneId: null },
+          where: { id: { in: orphaned }, organizationId: orgId },
+        });
       }
 
       if (targetState) {
@@ -1108,17 +1215,25 @@ export class IssueService {
 
       // Re-read so the caller can emit one SyncAction per updated row.
       // Ordered by input position so the SyncAction sequence is deterministic.
+      // Labels ride along so the SyncAction payload carries them (see update()).
       const updated = await tx.issue.findMany({
+        include: SNAPSHOT_QUERY.include,
         where: { id: { in: ids } },
       });
       const byId = new Map(updated.map(u => [u.id, u]));
-      const ordered = ids.map(id => byId.get(id)).filter((u): u is Issue => u !== undefined);
+      const before = new Map(claim.map(c => [c.id, c]));
+      const changes = ids.flatMap((id): IssueChange[] => {
+        const after = byId.get(id);
+        const prior = before.get(id);
+        return after && prior ? [{ after, before: prior }] : [];
+      });
+      const ordered = changes.map(c => c.after);
 
       // Record one SyncAction per row inside this transaction so the markers
       // can't outlive a rollback of the batch. Publish happens after commit.
       await txHook?.(tx, ordered);
 
-      return ordered;
+      return { changes, issues: ordered };
     });
   }
 
@@ -1172,14 +1287,42 @@ export class IssueService {
     return assignments.map(a => a.label);
   }
 
+  /**
+   * First state of `type` in each team, by board position. A parent and its
+   * children may sit in different teams, and a state id only means something
+   * on its own team's board.
+   */
+  private async firstStateByTeam(
+    tx: Pick<PrismaClient, 'workflowState'>,
+    teamIds: string[],
+    type: WorkflowStateType,
+  ): Promise<Map<string, string>> {
+    const states = await tx.workflowState.findMany({
+      orderBy: { position: 'asc' },
+      select: { id: true, teamId: true },
+      where: { archivedAt: null, teamId: { in: [...new Set(teamIds)] }, type },
+    });
+    const byTeam = new Map<string, string>();
+    for (const state of states) {
+      if (!byTeam.has(state.teamId)) {
+        byTeam.set(state.teamId, state.id);
+      }
+    }
+    return byTeam;
+  }
+
   private async maybeCloseParentTx(
-    tx: Pick<PrismaClient, 'issue' | 'workflowState'>,
+    tx: Pick<PrismaClient, '$queryRaw' | 'issue' | 'workflowState'>,
     parentId: string,
-    teamId: string,
-  ): Promise<Issue | null> {
+  ): Promise<IssueChange | null> {
+    // Two last siblings closing at once would each count the other as open and
+    // leave the parent open for good; whoever waits here sees the winner's
+    // committed state below. NO KEY, so it does not block creating a sub-issue
+    // (which takes a KEY SHARE lock on the parent through the foreign key).
+    await tx.$queryRaw`SELECT id FROM issues WHERE id = ${parentId}::uuid FOR NO KEY UPDATE`;
     // Get all non-archived children of this parent
     const siblings = await tx.issue.findMany({
-      include: { state: { select: { type: true } } },
+      select: { state: { select: { type: true } } },
       where: { archivedAt: null, parentId, trashed: false },
     });
     if (siblings.length === 0) {
@@ -1196,49 +1339,42 @@ export class IssueService {
 
     // Get parent, check it's not already done
     const parent = await tx.issue.findUnique({
-      include: { state: { select: { type: true } } },
+      include: { ...SNAPSHOT_QUERY.include, state: { select: { type: true } } },
+      omit: SNAPSHOT_QUERY.omit,
       where: { id: parentId },
     });
     if (!parent || parent.state.type === 'completed' || parent.state.type === 'canceled') {
       return null;
     }
 
-    // Find first completed state for the team
-    const completedState = await tx.workflowState.findFirst({
-      orderBy: { position: 'asc' },
-      where: { archivedAt: null, teamId, type: 'completed' },
-    });
-    if (!completedState) {
+    const stateId = (await this.firstStateByTeam(tx, [parent.teamId], 'completed')).get(
+      parent.teamId,
+    );
+    if (!stateId) {
       return null;
     }
 
-    return tx.issue.update({
-      data: { completedAt: new Date(), stateId: completedState.id },
+    const { state: _state, ...before } = parent;
+    const after = await tx.issue.update({
+      data: { completedAt: new Date(), stateId },
       where: { id: parentId },
     });
+    return { after, before };
   }
 
   /**
    * Cascade the parent's newly-completed / -canceled state down to any open
-   * children. Fires only when `team.autoCloseChildIssues` is enabled.
-   * Returns the post-update rows so the caller can emit per-row SyncActions.
+   * children. Fires only when `team.autoCloseChildIssues` is enabled. A child
+   * whose team has no state of that type is left alone.
    */
   private async maybeCloseChildrenTx(
     tx: Pick<PrismaClient, 'issue' | 'workflowState'>,
     parentId: string,
-    parentStateId: string,
-    teamId: string,
-  ): Promise<Issue[]> {
-    const parentState = await tx.workflowState.findUnique({
-      select: { type: true },
-      where: { id: parentStateId },
-    });
-    if (!parentState || (parentState.type !== 'completed' && parentState.type !== 'canceled')) {
-      return [];
-    }
-
+    parentStateType: Extract<WorkflowStateType, 'canceled' | 'completed'>,
+  ): Promise<IssueChange[]> {
     const children = await tx.issue.findMany({
-      include: { state: { select: { type: true } } },
+      include: { ...SNAPSHOT_QUERY.include, state: { select: { type: true } } },
+      omit: SNAPSHOT_QUERY.omit,
       where: { archivedAt: null, parentId, trashed: false },
     });
     const openChildren = children.filter(
@@ -1248,106 +1384,87 @@ export class IssueService {
       return [];
     }
 
-    // Match the parent's final state by type (completed → completed,
-    // canceled → canceled); fall back to team's first state of that type.
-    const targetState = await tx.workflowState.findFirst({
-      orderBy: { position: 'asc' },
-      where: {
-        archivedAt: null,
-        teamId,
-        type: parentState.type,
-      },
-    });
-    if (!targetState) {
-      return [];
-    }
-
+    const targetByTeam = await this.firstStateByTeam(
+      tx,
+      openChildren.map(c => c.teamId),
+      parentStateType,
+    );
     const now = new Date();
-    const ids = openChildren.map(c => c.id);
-    await tx.issue.updateMany({
-      data: {
-        stateId: targetState.id,
-        ...(parentState.type === 'completed' ? { completedAt: now } : {}),
-        ...(parentState.type === 'canceled' ? { canceledAt: now } : {}),
-      },
-      where: { id: { in: ids } },
-    });
-    // Synthesize post-update rows from the pre-update children + the
-    // fields we just wrote, instead of re-reading. updateMany doesn't
-    // return rows in Prisma/Postgres, and an extra findMany doubles the
-    // round-trips on every cascade. `state` is dropped (it was the
-    // pre-update include for type filtering, not a column).
-    //
-    // `updatedAt` is auto-managed by Prisma via `@updatedAt` and we just
-    // wrote each row, so we set it to `now` here too — without that, the
-    // SyncAction + webhook payloads for the cascaded rows would carry
-    // the pre-update timestamp and remote clients would see a stale
-    // "Updated 2 days ago" until the next bootstrap.
-    return openChildren.map(({ state: _state, ...child }) => ({
-      ...child,
-      canceledAt: parentState.type === 'canceled' ? now : child.canceledAt,
-      completedAt: parentState.type === 'completed' ? now : child.completedAt,
-      stateId: targetState.id,
-      updatedAt: now,
-    })) as Issue[];
-  }
-
-  private async syncLabels(
-    tx: PrismaLike,
-    issueId: string,
-    orgId: string,
-    labelIds: string[],
-  ): Promise<void> {
-    // Enforce single-select-per-group: if two labels share the same group
-    // parent, keep only the last one in input order so group labels behave
-    // as radio buttons, not checkboxes. Also drops any labelId that doesn't
-    // belong to this org (see enforceSingleSelectPerGroup) — a foreign or
-    // garbage label id must never become attachable to this issue.
-    const effectiveIds = await this.enforceSingleSelectPerGroup(tx, orgId, labelIds);
-
-    await tx.issueLabelAssignment.deleteMany({ where: { issueId } });
-
-    if (effectiveIds.length > 0) {
-      await tx.issueLabelAssignment.createMany({
-        data: effectiveIds.map(labelId => ({ issueId, labelId })),
-        skipDuplicates: true,
+    const stamp = parentStateType === 'completed' ? { completedAt: now } : { canceledAt: now };
+    const changes: IssueChange[] = [];
+    for (const [teamId, stateId] of targetByTeam) {
+      const inTeam = openChildren.filter(c => c.teamId === teamId);
+      await tx.issue.updateMany({
+        data: { stateId, ...stamp },
+        where: { id: { in: inTeam.map(c => c.id) } },
       });
+      // Synthesize the post-update rows from what was just written instead of
+      // re-reading. `updatedAt` is set by Prisma on the write, so it has to be
+      // set here too or remote clients would show a stale "Updated 2 days ago".
+      for (const { state: _state, ...before } of inTeam) {
+        changes.push({
+          after: { ...before, ...stamp, stateId, updatedAt: now } as IssueRow,
+          before,
+        });
+      }
     }
+    return changes;
   }
 
-  private async enforceSingleSelectPerGroup(
-    tx: PrismaLike,
+  /**
+   * Write a label change to a batch of issues and return each issue's resulting
+   * label ids. `labelIds` replaces the set; otherwise `addLabelIds` /
+   * `removeLabelIds` edit each issue's own set. A fixed number of statements
+   * however many issues there are.
+   */
+  private async applyLabels(
+    tx: Pick<PrismaClient, 'issueLabel' | 'issueLabelAssignment'>,
     orgId: string,
-    labelIds: string[],
-  ): Promise<string[]> {
-    if (labelIds.length === 0) {
-      return [];
+    issues: ReadonlyArray<{ id: string; labelIds: string[]; teamId: string }>,
+    input: Pick<IssueUpdateInput, 'addLabelIds' | 'labelIds' | 'removeLabelIds'>,
+  ): Promise<Map<string, string[]>> {
+    const result = new Map(issues.map(i => [i.id, i.labelIds]));
+    const replace = input.labelIds ?? null;
+    const add = input.addLabelIds ?? [];
+    const remove = new Set(input.removeLabelIds ?? []);
+    if (replace === null && add.length === 0 && remove.size === 0) {
+      return result;
     }
-    const labels = await tx.issueLabel.findMany({
-      select: { id: true, organizationId: true, parentId: true },
-      where: { id: { in: labelIds } },
-    });
-    // Labels that don't exist, or that belong to a different org, are
-    // dropped silently (not surfaced as an error — a stale/garbage id in
-    // the list shouldn't fail the whole write, same as the prior
-    // not-found handling, but a CROSS-ORG label must never be attachable).
+
+    const wantedFor = (current: string[]) =>
+      replace ?? [...current.filter(id => !remove.has(id) && !add.includes(id)), ...add];
+    const mentioned = [...new Set(issues.flatMap(i => wantedFor(i.labelIds)))];
+    const labels =
+      mentioned.length > 0
+        ? await tx.issueLabel.findMany({
+            select: { id: true, organizationId: true, parentId: true, teamId: true },
+            where: { id: { in: mentioned } },
+          })
+        : [];
     const byId = new Map(labels.filter(l => l.organizationId === orgId).map(l => [l.id, l]));
-    // Walk input order; last writer per group parent wins.
-    const seenGroup = new Map<string, string>();
-    for (const id of labelIds) {
-      const label = byId.get(id);
-      if (label?.parentId) {
-        seenGroup.set(label.parentId, id);
+
+    const removed: Array<{ issueId: string; labelId: { in: string[] } }> = [];
+    const added: Array<{ issueId: string; labelId: string }> = [];
+    for (const issue of issues) {
+      const next = effectiveLabelIds(wantedFor(issue.labelIds), byId, issue);
+      const gone = issue.labelIds.filter(id => !next.includes(id));
+      if (gone.length > 0) {
+        removed.push({ issueId: issue.id, labelId: { in: gone } });
       }
+      for (const labelId of next) {
+        if (!issue.labelIds.includes(labelId)) {
+          added.push({ issueId: issue.id, labelId });
+        }
+      }
+      result.set(issue.id, next);
     }
-    const survivorSet = new Set(seenGroup.values());
-    return labelIds.filter(id => {
-      const label = byId.get(id);
-      if (!label) {
-        return false;
-      }
-      return !label.parentId || survivorSet.has(id);
-    });
+    if (removed.length > 0) {
+      await tx.issueLabelAssignment.deleteMany({ where: { OR: removed } });
+    }
+    if (added.length > 0) {
+      await tx.issueLabelAssignment.createMany({ data: added, skipDuplicates: true });
+    }
+    return result;
   }
 
   /**
@@ -1437,10 +1554,7 @@ export class IssueService {
       select: { id: true, name: true, type: true },
       where: { archivedAt: null, teamId: targetTeamId },
     });
-    const match =
-      candidates.find(c => c.name === current?.name) ??
-      candidates.find(c => c.type === current?.type);
-    const resolved = match?.id ?? targetDefaultStateId ?? candidates[0]?.id;
+    const resolved = pickStateForTeamMove(current, candidates, targetDefaultStateId)?.id;
     if (!resolved) {
       throw new IssueStateRequiredError();
     }

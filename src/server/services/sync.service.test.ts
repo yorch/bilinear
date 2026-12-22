@@ -124,7 +124,7 @@ describe('SyncService.getDeltaSyncActions — pagination', () => {
     });
 
     const cursor = parseCursor(encodeCursor(BigInt(4000), BigInt(7)));
-    const result = await svc.getDeltaSyncActions(TEST_ORG.id, cursor, undefined, 5);
+    const result = await svc.getDeltaSyncActions(TEST_ORG.id, cursor, undefined, 5, UNRESTRICTED);
 
     expect(result.staleCursor).toBe(true);
     expect(result.actions).toEqual([]);
@@ -142,7 +142,7 @@ describe('SyncService.getDeltaSyncActions — pagination', () => {
     prisma.$queryRaw.mockResolvedValue([makeRawRow(BigInt(1), '5001')]);
 
     const cursor = parseCursor(encodeCursor(BigInt(5000), BigInt(7)));
-    const result = await svc.getDeltaSyncActions(TEST_ORG.id, cursor, undefined, 5);
+    const result = await svc.getDeltaSyncActions(TEST_ORG.id, cursor, undefined, 5, UNRESTRICTED);
 
     expect(result.staleCursor).toBe(false);
   });
@@ -157,7 +157,13 @@ describe('SyncService.getDeltaSyncActions — pagination', () => {
     });
     prisma.$queryRaw.mockResolvedValue([makeRawRow(BigInt(1), '100')]);
 
-    const result = await svc.getDeltaSyncActions(TEST_ORG.id, parseCursor('0'), undefined, 5);
+    const result = await svc.getDeltaSyncActions(
+      TEST_ORG.id,
+      parseCursor('0'),
+      undefined,
+      5,
+      UNRESTRICTED,
+    );
 
     expect(result.staleCursor).toBe(false);
     expect(result.actions).toHaveLength(1);
@@ -171,7 +177,13 @@ describe('SyncService.getDeltaSyncActions — pagination', () => {
     ];
     prisma.$queryRaw.mockResolvedValue(rows);
 
-    const result = await svc.getDeltaSyncActions(TEST_ORG.id, parseCursor('0'), undefined, 5);
+    const result = await svc.getDeltaSyncActions(
+      TEST_ORG.id,
+      parseCursor('0'),
+      undefined,
+      5,
+      UNRESTRICTED,
+    );
 
     expect(result.actions).toHaveLength(3);
     expect(result.hasMore).toBe(false);
@@ -192,7 +204,13 @@ describe('SyncService.getDeltaSyncActions — pagination', () => {
     ];
     prisma.$queryRaw.mockResolvedValue(rows);
 
-    const result = await svc.getDeltaSyncActions(TEST_ORG.id, parseCursor('0'), undefined, 5);
+    const result = await svc.getDeltaSyncActions(
+      TEST_ORG.id,
+      parseCursor('0'),
+      undefined,
+      5,
+      UNRESTRICTED,
+    );
 
     expect(result.actions).toHaveLength(5);
     expect(result.hasMore).toBe(true);
@@ -203,7 +221,7 @@ describe('SyncService.getDeltaSyncActions — pagination', () => {
     prisma.$queryRaw.mockResolvedValue([]);
 
     const from = parseCursor('1700-100');
-    await svc.getDeltaSyncActions(TEST_ORG.id, from, undefined, 50);
+    await svc.getDeltaSyncActions(TEST_ORG.id, from, undefined, 50, UNRESTRICTED);
 
     const { sql, values } = rawQuery(prisma);
     // The lower bound is `xact_id > $ OR (xact_id = $ AND id > $)` — the
@@ -217,7 +235,7 @@ describe('SyncService.getDeltaSyncActions — pagination', () => {
   it('omits any upper-bound clause when toCursor is not provided', async () => {
     prisma.$queryRaw.mockResolvedValue([]);
 
-    await svc.getDeltaSyncActions(TEST_ORG.id, parseCursor('0'));
+    await svc.getDeltaSyncActions(TEST_ORG.id, parseCursor('0'), undefined, 50, UNRESTRICTED);
 
     const { sql } = rawQuery(prisma);
     // Only the fence `<` and the lower-bound `>` — no upper-bound `<` on the
@@ -232,7 +250,7 @@ describe('SyncService.getDeltaSyncActions — pagination', () => {
 
     const from = parseCursor('1700-0');
     const to = parseCursor('1800-50');
-    await svc.getDeltaSyncActions(TEST_ORG.id, from, to, 50);
+    await svc.getDeltaSyncActions(TEST_ORG.id, from, to, 50, UNRESTRICTED);
 
     const { sql, values } = rawQuery(prisma);
     // Lower bound (2 casts) + upper bound (2 casts) = 4 `::xid8` casts.
@@ -247,7 +265,7 @@ describe('SyncService.getDeltaSyncActions — pagination', () => {
   it('orders by (xactId, id) ASC and fences on the commit-order snapshot xmin', async () => {
     prisma.$queryRaw.mockResolvedValue([]);
 
-    await svc.getDeltaSyncActions(TEST_ORG.id, parseCursor('0'));
+    await svc.getDeltaSyncActions(TEST_ORG.id, parseCursor('0'), undefined, 50, UNRESTRICTED);
 
     const { sql } = rawQuery(prisma);
     expect(sql).toContain('ORDER BY "xact_id" ASC, "id" ASC');
@@ -422,16 +440,19 @@ describe('SyncService — private-team visibility (hiddenTeamIds)', () => {
 
     await svc.getBootstrapData(TEST_ORG.id, scope);
 
-    const whereOf = (model: 'team' | 'issue' | 'cycle' | 'workflowState' | 'customView') =>
-      (prisma[model].findMany.mock.calls[0] as [{ where: Record<string, unknown> }])[0].where;
+    const whereOf = (
+      model: 'team' | 'issue' | 'cycle' | 'workflowState' | 'customView' | 'issueLabel',
+    ) => (prisma[model].findMany.mock.calls[0] as [{ where: Record<string, unknown> }])[0].where;
     expect(whereOf('team')).toMatchObject({ id: { notIn: [HIDDEN_TEAM] } });
     expect(whereOf('issue')).toMatchObject({ teamId: { notIn: [HIDDEN_TEAM] } });
     expect(whereOf('cycle')).toMatchObject({ teamId: { notIn: [HIDDEN_TEAM] } });
     expect(whereOf('workflowState')).toMatchObject({ teamId: { notIn: [HIDDEN_TEAM] } });
     // Nullable teamId: workspace-scoped rows must still be admitted.
-    expect(whereOf('customView')).toMatchObject({
-      OR: [{ teamId: null }, { teamId: { notIn: [HIDDEN_TEAM] } }],
-    });
+    for (const model of ['customView', 'issueLabel'] as const) {
+      expect(whereOf(model)).toMatchObject({
+        OR: [{ teamId: null }, { teamId: { notIn: [HIDDEN_TEAM] } }],
+      });
+    }
   });
 
   it('delta turns an issue that moved INTO a hidden team into a delete, so the stale copy goes', async () => {
@@ -507,6 +528,55 @@ describe('SyncService — private-team visibility (hiddenTeamIds)', () => {
     expect(result.nextCursor).toBe('108-8');
   });
 
+  it('always tells a user about their own membership, even in a team now hidden from them', async () => {
+    const actions = await svc.filterVisibleActions(
+      [
+        row(1, 'TeamMembership', { id: 'tm-1', teamId: HIDDEN_TEAM, userId: VIEWER }),
+        row(2, 'TeamMembership', { id: 'tm-2', teamId: HIDDEN_TEAM, userId: 'other' }),
+      ] as never,
+      scope,
+    );
+    expect(actions.map(a => a.modelId)).toEqual(['tm-1']);
+  });
+
+  it("withholds a hidden team's labels but not workspace or open-team ones", async () => {
+    const actions = await svc.filterVisibleActions(
+      [
+        row(1, 'IssueLabel', { id: 'l-hidden', teamId: HIDDEN_TEAM }),
+        row(2, 'IssueLabel', { id: 'l-open', teamId: OPEN_TEAM }),
+        row(3, 'IssueLabel', { id: 'l-workspace', teamId: null }),
+      ] as never,
+      scope,
+    );
+    expect(actions.map(a => a.modelId)).toEqual(['l-open', 'l-workspace']);
+  });
+
+  it("deletes a guest's copy of an issue that stopped being theirs", async () => {
+    const issue = { assigneeId: 'other', creatorId: 'other', id: 'i-1', teamId: OPEN_TEAM };
+    const guest = { guestTeamIds: [OPEN_TEAM], hiddenTeamIds: [], userId: VIEWER };
+    const update = { ...row(1, 'Issue', issue), action: 'U' };
+    const insert = { ...row(2, 'Issue', issue), action: 'I' };
+
+    const actions = await svc.filterVisibleActions([update, insert] as never, guest);
+
+    expect(actions).toHaveLength(1);
+    expect(actions[0]).toMatchObject({ action: 'D', data: null, modelId: 'i-1' });
+  });
+
+  it.each(['cycle', 'workflowState', 'issueTemplate', 'issueLabel'] as const)(
+    'bootstrap leaves out %s rows of deleted teams',
+    async model => {
+      mockEmptyBootstrap(prisma);
+      prisma.$queryRaw.mockResolvedValue([{ id: BigInt(1), xactId: '10' }]);
+      await svc.getBootstrapData(TEST_ORG.id, UNRESTRICTED);
+      const [{ where }] = prisma[model].findMany.mock.calls[0] as [{ where: object }];
+      const team = { archivedAt: null, organizationId: TEST_ORG.id };
+      expect(where).toMatchObject(
+        model === 'issueLabel' ? { OR: [{ teamId: null }, { team }] } : { team },
+      );
+    },
+  );
+
   it('returns a null nextCursor for an empty page', async () => {
     prisma.$queryRaw.mockResolvedValue([]);
     const result = await svc.getDeltaSyncActions(
@@ -551,7 +621,13 @@ describe('SyncService — commit-order fence (xact_id / snapshot xmin)', () => {
   it('fences the delta read on the snapshot xmin and issues exactly one query', async () => {
     prisma.$queryRaw.mockResolvedValue([]);
 
-    await svc.getDeltaSyncActions(TEST_ORG.id, parseCursor('0'), parseCursor('1900-1'), 50);
+    await svc.getDeltaSyncActions(
+      TEST_ORG.id,
+      parseCursor('0'),
+      parseCursor('1900-1'),
+      50,
+      UNRESTRICTED,
+    );
 
     // One raw query for the whole delta — no separate `SELECT now()` watermark
     // round-trip like the former wall-clock design needed.

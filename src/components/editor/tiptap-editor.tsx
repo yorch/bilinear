@@ -19,7 +19,7 @@ import { TaskItem } from '@tiptap/extension-task-item';
 import { TaskList } from '@tiptap/extension-task-list';
 import { TextStyle } from '@tiptap/extension-text-style';
 import type { Editor } from '@tiptap/react';
-import { EditorContent, ReactRenderer, useEditor } from '@tiptap/react';
+import { EditorContent, useEditor } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
 // `common` ships the ~35 most popular grammars (js/ts/py/go/rust/sql/etc)
 // rather than `all` (~190 grammars, multi-MB). Covers realistic code-block
@@ -38,10 +38,10 @@ import { Details, DetailsSummary } from './details-node';
 import { EditorSkeleton } from './editor-skeleton';
 import { EditorToolbar } from './editor-toolbar';
 import { EmbedNode } from './embed-node';
-import type { MentionItem, MentionListHandle } from './mention-list';
-import { MentionList } from './mention-list';
+import { type MentionItem, MentionList } from './mention-list';
 import { MermaidNode } from './mermaid-node';
 import { SlashCommands } from './slash-commands';
+import { createSuggestionRender } from './suggestion-popup';
 import './tiptap-editor.css';
 
 const lowlight = createLowlight(common);
@@ -223,7 +223,8 @@ function uploadImagesFromList(
 }
 
 export interface TipTapEditorProps {
-  autofocus?: boolean;
+  /** `'end'` puts the caret after existing content. */
+  autofocus?: boolean | 'end';
   className?: string;
   /**
    * When set (format: "issue:<uuid>" or "document:<uuid>") and
@@ -241,6 +242,11 @@ export interface TipTapEditorProps {
   mentionProjects?: MentionItem[];
   /** Users available for @mentions */
   mentionUsers?: MentionItem[];
+  /**
+   * Focus left the editor for somewhere else on the page. Not called while it
+   * moves between the editor's own parts (toolbar, link dialog, embed/diagram
+   * inputs), nor when the whole window loses focus (a native file chooser).
+   */
   onBlur?: () => void;
   onChange?: (html: string) => void;
   placeholder?: string;
@@ -254,43 +260,6 @@ export interface TipTapEditorProps {
   uploadIssueId?: string;
   /** Parent project id for pasted/dropped image uploads. See `uploadIssueId`. */
   uploadProjectId?: string;
-}
-
-// Fallback size used before the popup has been laid out; the real size is
-// measured (the slash menu is 256x288, the mention list 192x192).
-const POPUP_W = 192;
-const POPUP_H = 192;
-const POPUP_GAP = 4;
-
-/**
- * Position a fixed popup below the caret, clamping to the viewport so it
- * never overflows the right edge or the bottom of the screen.
- */
-function positionPopup(
-  popup: HTMLDivElement,
-  clientRect: (() => DOMRect | null) | null | undefined,
-) {
-  const rect = clientRect?.();
-  if (!rect) {
-    return;
-  }
-  const vw = window.innerWidth;
-  const vh = window.innerHeight;
-
-  const measured = popup.getBoundingClientRect();
-  const popupW = measured.width || POPUP_W;
-  const popupH = measured.height || POPUP_H;
-
-  // Prefer below caret; flip above when not enough room below.
-  let top = rect.bottom + POPUP_GAP;
-  if (top + popupH > vh) {
-    top = rect.top - popupH - POPUP_GAP;
-  }
-  // Clamp left so the popup never goes off the right edge.
-  const left = Math.min(rect.left, vw - popupW - POPUP_GAP);
-
-  popup.style.top = `${Math.max(0, top)}px`;
-  popup.style.left = `${Math.max(0, left)}px`;
 }
 
 /** What distinguishes one mention flavour from another. */
@@ -320,15 +289,23 @@ const PROJECT_MENTION: MentionKind = {
  * Accepts a **ref** instead of a plain array so the `items` callback always
  * reads the latest list — TipTap extensions are created once and cannot be
  * hot-reloaded when props change. One builder for users (`@`), issues (`#`)
- * and projects (`~`): the three copies it replaces differed only in the
- * fields of `MentionKind`.
+ * and projects (`~`).
+ *
+ * The node type is registered even when the caller offers no items
+ * (`suggest: false`): a schema without it parses a stored mention to plain
+ * text, so merely rendering loses the chip and saving drops its `data-id`.
  */
-function buildMentionExtension(kind: MentionKind, itemsRef: React.RefObject<MentionItem[]>) {
+function buildMentionExtension(
+  kind: MentionKind,
+  itemsRef: React.RefObject<MentionItem[]>,
+  suggest: boolean,
+) {
   const Base = kind.name ? Mention.extend({ name: kind.name }) : Mention;
   return Base.configure({
     HTMLAttributes: { class: kind.className },
     renderLabel: ({ node }) => `${kind.char}${node.attrs.label ?? node.attrs.id}`,
     suggestion: {
+      allow: () => suggest,
       char: kind.char,
       items: ({ query }: { query: string }) => {
         const q = query.toLowerCase();
@@ -336,56 +313,8 @@ function buildMentionExtension(kind: MentionKind, itemsRef: React.RefObject<Ment
           .filter(i => i.label.toLowerCase().includes(q) || (i.sub ?? '').toLowerCase().includes(q))
           .slice(0, 8);
       },
-      render: () => {
-        let component: ReactRenderer<MentionListHandle> | null = null;
-        let popup: HTMLDivElement | null = null;
-
-        return {
-          onExit() {
-            component?.destroy();
-            popup?.remove();
-            popup = null;
-            component = null;
-          },
-          onKeyDown({ event }: { event: KeyboardEvent }) {
-            if (event.key === 'Escape') {
-              popup?.remove();
-              popup = null;
-              component?.destroy();
-              component = null;
-              return true;
-            }
-            return component?.ref?.onKeyDown(event) ?? false;
-          },
-          onStart(props: {
-            editor: unknown;
-            items: MentionItem[];
-            command: (item: MentionItem) => void;
-            clientRect?: (() => DOMRect | null) | null;
-          }) {
-            popup = document.createElement('div');
-            popup.style.cssText = 'position:fixed;z-index:9999;pointer-events:auto;';
-            document.body.appendChild(popup);
-
-            component = new ReactRenderer(MentionList, {
-              editor: props.editor as never,
-              props: { command: props.command, items: props.items },
-            });
-            popup.appendChild(component.element);
-            positionPopup(popup, props.clientRect);
-          },
-          onUpdate(props: {
-            items: MentionItem[];
-            command: (item: MentionItem) => void;
-            clientRect?: (() => DOMRect | null) | null;
-          }) {
-            component?.updateProps({ command: props.command, items: props.items });
-            if (popup) {
-              positionPopup(popup, props.clientRect);
-            }
-          },
-        };
-      },
+      // Sizes match MentionList's CSS (w-48 / max-h-48).
+      render: createSuggestionRender(MentionList, { height: 192, width: 192 }),
     },
   });
 }
@@ -408,6 +337,8 @@ export function TipTapEditor({
   collabUserName,
 }: TipTapEditorProps) {
   const t = useTranslations();
+  const tRef = useRef(t);
+  tRef.current = t;
   const placeholder = placeholderProp ?? t('editor.placeholder');
   IMAGE_TOO_LARGE_MESSAGE.current = t('editor.imageTooLarge');
   IMAGE_UPLOAD_FAILED_MESSAGE.current = t('editor.imageUploadFailed');
@@ -587,20 +518,14 @@ export function TipTapEditor({
       Highlight.configure({ multicolor: true }),
       HorizontalRule,
       CharacterCount,
-      SlashCommands,
+      SlashCommands.configure({ translate: key => tRef.current(key) }),
       MermaidNode,
       Details,
       DetailsSummary,
       EmbedNode,
-      // Only add the Mention extension when the caller opts in by providing users.
-      // The extension reads from mentionUsersRef so suggestions stay current.
-      ...(mentionUsers != null ? [buildMentionExtension(USER_MENTION, mentionUsersRef)] : []),
-      // Issue mentions triggered by '#'. Coexists with the user mention via name override.
-      ...(mentionIssues != null ? [buildMentionExtension(ISSUE_MENTION, mentionIssuesRef)] : []),
-      // Project mentions triggered by '~'.
-      ...(mentionProjects != null
-        ? [buildMentionExtension(PROJECT_MENTION, mentionProjectsRef)]
-        : []),
+      buildMentionExtension(USER_MENTION, mentionUsersRef, mentionUsers != null),
+      buildMentionExtension(ISSUE_MENTION, mentionIssuesRef, mentionIssues != null),
+      buildMentionExtension(PROJECT_MENTION, mentionProjectsRef, mentionProjects != null),
       // Collaborative editing extensions — only added when a collabDocId is
       // provided and NEXT_PUBLIC_COLLAB_ENABLED=true. Collaboration replaces
       // the Yjs-incompatible StarterKit history (disabled above).
@@ -665,7 +590,6 @@ export function TipTapEditor({
     },
     extensions,
     immediatelyRender: false,
-    onBlur: () => onBlur?.(),
     onUpdate: ({ editor: ed }) => {
       onChangeRef.current?.(ed.getHTML());
     },
@@ -779,7 +703,21 @@ export function TipTapEditor({
   }
 
   return (
-    <div className={cn('tiptap-wrapper relative', className)}>
+    // biome-ignore lint/a11y/noStaticElementInteractions: only observes focus leaving; the interactive element is the contenteditable inside
+    <div
+      className={cn('tiptap-wrapper relative', className)}
+      onBlur={e => {
+        const wrapper = e.currentTarget;
+        // `activeElement` stays put when the *window* loses focus, which is what
+        // opening a native file chooser does; for a real blur it is `<body>`.
+        if (
+          !wrapper.contains(e.relatedTarget) &&
+          !(document.activeElement && wrapper.contains(document.activeElement))
+        ) {
+          onBlur?.();
+        }
+      }}
+    >
       {showToolbar && !readOnly && (
         <>
           <EditorToolbar

@@ -109,6 +109,10 @@ See PATTERNS.md §10 and docs/CONFIG_ASSESSMENT.md.
 - `requireAuth(ctx)` uses TypeScript `asserts` narrowing.
 - Tenant guards (`requireTeamMember` / `requireTeamOwner`) take an explicit
   `orgId` and verify the team belongs to it.
+- A mutation that mints a credential calls `refuseImpersonation(ctx)` and
+  `requireSessionAuth(ctx)`; one that reaches past `ctx.orgId` calls
+  `refuseSsoSession(ctx)`. Re-issuing a session passes `ctx.ssoOrgId` on. See
+  PATTERNS.md §62.
 - E2E test bypass: `NODE_ENV=test` + `TEST_AUTH_CODE=000000`.
 
 ## Logging

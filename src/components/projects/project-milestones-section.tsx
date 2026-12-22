@@ -5,7 +5,11 @@ import { observer } from 'mobx-react-lite';
 import { useEffect, useRef, useState } from 'react';
 import { ConfirmDialog } from '@/components/shared/confirm-dialog';
 import { SectionAddButton, SectionHeader } from '@/components/shared/section-header';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Textarea } from '@/components/ui/textarea';
 import { useFormatters } from '@/hooks/use-formatters';
+import { useOrgRole } from '@/hooks/use-org-role';
 import { useTranslations } from '@/hooks/use-translations';
 import type { DBProjectMilestone } from '@/lib/db';
 import { gql } from '@/lib/graphql';
@@ -68,74 +72,51 @@ function MilestoneForm({
   return (
     <form className="mt-2 rounded-lg border border-border p-3" onSubmit={handleSubmit}>
       <div className="flex flex-col gap-2">
-        <input
-          className={cn(
-            'w-full rounded border border-border bg-card px-2 py-1.5 text-sm text-foreground outline-none',
-            'placeholder:text-muted-foreground focus:border-brand focus:ring-1 focus:ring-brand',
-            'border-border text-foreground placeholder:text-muted-foreground dark:focus:border-brand',
-          )}
+        <Input
+          aria-label={t('projects.milestoneName')}
           onChange={e => setValues(v => ({ ...v, name: e.target.value }))}
           placeholder={t('projects.milestoneName')}
           ref={nameRef}
           required
-          type="text"
           value={values.name}
         />
-        <textarea
-          className={cn(
-            'w-full resize-none rounded border border-border bg-card px-2 py-1.5 text-sm text-foreground outline-none',
-            'placeholder:text-muted-foreground focus:border-brand focus:ring-1 focus:ring-brand',
-            'border-border text-foreground placeholder:text-muted-foreground dark:focus:border-brand',
-          )}
+        <Textarea
+          aria-label={t('projects.description')}
+          className="resize-none"
           onChange={e => setValues(v => ({ ...v, description: e.target.value }))}
           placeholder={t('projects.descriptionOptionalPlaceholder')}
           rows={2}
           value={values.description}
         />
-        <input
-          className={cn(
-            'w-full rounded border border-border bg-card px-2 py-1.5 text-sm text-foreground outline-none',
-            'focus:border-brand focus:ring-1 focus:ring-brand',
-            'border-border text-foreground dark:focus:border-brand',
-          )}
+        <Input
+          aria-label={t('projects.targetDate')}
           onChange={e => setValues(v => ({ ...v, targetDate: e.target.value }))}
           type="date"
           value={values.targetDate}
         />
       </div>
       <div className="mt-2 flex items-center justify-end gap-2">
-        <button
-          className="flex items-center gap-1 rounded px-2 py-1 text-xs text-muted-foreground hover:bg-muted hover:text-foreground-secondary"
-          disabled={saving}
-          onClick={onCancel}
-          type="button"
-        >
+        <Button disabled={saving} onClick={onCancel} size="sm" type="button" variant="ghost">
           <X className="h-3.5 w-3.5" />
           {t('common.cancel')}
-        </button>
-        <button
-          className={cn(
-            'flex items-center gap-1 rounded px-2 py-1 text-xs font-medium text-white transition-colors',
-            'bg-primary hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50',
-          )}
-          disabled={saving || !values.name.trim()}
-          type="submit"
-        >
+        </Button>
+        <Button disabled={saving || !values.name.trim()} size="sm" type="submit">
           <Check className="h-3.5 w-3.5" />
           {saving ? t('common.saving') : submitLabel}
-        </button>
+        </Button>
       </div>
     </form>
   );
 }
 
 interface MilestoneRowProps {
+  canEdit: boolean;
   milestone: DBProjectMilestone;
   onDelete: (id: string) => Promise<void>;
   onEdit: (id: string) => void;
 }
 
-function MilestoneRow({ milestone, onDelete, onEdit }: MilestoneRowProps) {
+function MilestoneRow({ canEdit, milestone, onDelete, onEdit }: MilestoneRowProps) {
   const t = useTranslations();
   const { intlLocale } = useFormatters();
   const [deleting, setDeleting] = useState(false);
@@ -167,7 +148,7 @@ function MilestoneRow({ milestone, onDelete, onEdit }: MilestoneRowProps) {
           {formatDateOnly(milestone.targetDate, intlLocale)}
         </span>
       )}
-      <div className="flex shrink-0 items-center gap-0.5">
+      <div className={cn('flex shrink-0 items-center gap-0.5', !canEdit && 'hidden')}>
         <button
           className={cn(
             'rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground-secondary',
@@ -208,6 +189,7 @@ export const ProjectMilestonesSection = observer(function ProjectMilestonesSecti
 }: ProjectMilestonesSectionProps) {
   const t = useTranslations();
   const { projectStore } = useStore();
+  const { canWriteContent } = useOrgRole();
   // The store sorts by `sortOrder` alone, which ties for milestones created
   // before ordering existed, so rows shuffled as the pool filled in. Break ties
   // by date, then name, so the order is deterministic.
@@ -277,10 +259,11 @@ export const ProjectMilestonesSection = observer(function ProjectMilestonesSecti
         }`,
         {
           id,
+          // `null`, not `undefined`: an omitted field keeps its old value.
           input: {
-            description: values.description || undefined,
+            description: values.description || null,
             name: values.name.trim(),
-            targetDate: values.targetDate || undefined,
+            targetDate: values.targetDate || null,
           },
         },
       );
@@ -324,6 +307,7 @@ export const ProjectMilestonesSection = observer(function ProjectMilestonesSecti
     <div className="mt-6">
       <SectionHeader
         action={
+          canWriteContent &&
           !creating &&
           !editingId && <SectionAddButton label={t('projects.addMilestone')} onClick={openCreate} />
         }
@@ -351,7 +335,9 @@ export const ProjectMilestonesSection = observer(function ProjectMilestonesSecti
                   initialValues={{
                     description: milestone.description ?? '',
                     name: milestone.name,
-                    targetDate: milestone.targetDate ?? '',
+                    // The store holds a full ISO timestamp; the input and the
+                    // `Date` scalar both want `YYYY-MM-DD`.
+                    targetDate: toDateOnly(milestone.targetDate) ?? '',
                   }}
                   key={milestone.id}
                   onCancel={() => setEditingId(null)}
@@ -362,6 +348,7 @@ export const ProjectMilestonesSection = observer(function ProjectMilestonesSecti
             }
             return (
               <MilestoneRow
+                canEdit={canWriteContent}
                 key={milestone.id}
                 milestone={milestone}
                 onDelete={handleDelete}

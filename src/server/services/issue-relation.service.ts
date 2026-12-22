@@ -48,6 +48,8 @@ export class IssueRelationService {
   async create(input: IssueRelationCreateInput): Promise<{
     canceledIssue: Issue | null;
     canceledIssueOldStateId: string | null;
+    /** The mirror row on the other issue, when this call created one. */
+    inverse: IssueRelation | null;
     relation: IssueRelation;
   }> {
     const { issueId, relatedIssueId, type } = input;
@@ -93,6 +95,7 @@ export class IssueRelationService {
       // (issueId is the duplicate): its mirror would also be type `duplicate`,
       // leaving direction to a createdAt race. Deletion still removes a legacy
       // mirror row, via inverseType().
+      let inverse: IssueRelation | null = null;
       const inv = type === 'duplicate' ? null : inverseType(type);
       if (inv) {
         const inverseExists = await tx.issueRelation.findUnique({
@@ -105,7 +108,7 @@ export class IssueRelationService {
           },
         });
         if (!inverseExists) {
-          await tx.issueRelation.create({
+          inverse = await tx.issueRelation.create({
             data: {
               issueId: relatedIssueId,
               relatedIssueId: issueId,
@@ -149,11 +152,12 @@ export class IssueRelationService {
         }
       }
 
-      return { canceledIssue, canceledIssueOldStateId, relation };
+      return { canceledIssue, canceledIssueOldStateId, inverse, relation };
     });
   }
 
-  async delete(id: string): Promise<IssueRelation> {
+  /** Deletes the relation and its mirror row. Returns every id removed, `id` first. */
+  async delete(id: string): Promise<{ removedIds: string[] }> {
     const relation = await this.prisma.issueRelation.findUnique({
       where: { id },
     });
@@ -163,17 +167,24 @@ export class IssueRelationService {
 
     return this.prisma.$transaction(async tx => {
       // Delete the auto-created inverse relation if one exists
+      const removedIds = [id];
       const inv = inverseType(relation.type as IssueRelationType);
       if (inv) {
-        await tx.issueRelation.deleteMany({
+        const inverse = await tx.issueRelation.findUnique({
           where: {
-            issueId: relation.relatedIssueId,
-            relatedIssueId: relation.issueId,
-            type: inv,
+            issueId_relatedIssueId_type: {
+              issueId: relation.relatedIssueId,
+              relatedIssueId: relation.issueId,
+              type: inv,
+            },
           },
         });
+        if (inverse) {
+          removedIds.push(inverse.id);
+        }
       }
-      return tx.issueRelation.delete({ where: { id } });
+      await tx.issueRelation.deleteMany({ where: { id: { in: removedIds } } });
+      return { removedIds };
     });
   }
 

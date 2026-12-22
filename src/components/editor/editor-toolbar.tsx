@@ -122,7 +122,6 @@ export function EditorToolbar({ editor, onImage, onLink }: EditorToolbarProps) {
         key={key}
         onClick={() => run(onClick)}
         onFocus={() => setRovingIndex(i)}
-        onMouseDown={e => e.preventDefault()}
         tabIndex={i === rovingIndex ? 0 : -1}
         title={title}
         type="button"
@@ -147,7 +146,11 @@ export function EditorToolbar({ editor, onImage, onLink }: EditorToolbarProps) {
   ];
 
   return (
-    <div className="sticky top-0 z-10 mb-2 flex flex-col gap-1 rounded-md border border-border bg-background">
+    // biome-ignore lint/a11y/noStaticElementInteractions: keeps a click on the bar's own padding from taking focus out of the editor
+    <div
+      className="sticky top-0 z-10 mb-2 flex flex-col gap-1 rounded-md border border-border bg-background"
+      onMouseDown={e => e.preventDefault()}
+    >
       <div
         aria-label={t('editor.toolbar.label')}
         aria-orientation="horizontal"
@@ -306,7 +309,6 @@ export function EditorToolbar({ editor, onImage, onLink }: EditorToolbarProps) {
               className={cn('shrink-0', TOUCH_TARGET)}
               key={key}
               onClick={action}
-              onMouseDown={e => e.preventDefault()}
               size="xs"
               type="button"
               variant="ghost"

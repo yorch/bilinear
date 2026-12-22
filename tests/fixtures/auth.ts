@@ -85,10 +85,3 @@ async function waitForBootstrap(page: Page) {
     timeout: 30_000,
   });
 }
-
-/**
- * Ensure the test user is logged out.
- */
-export async function logout(page: Page) {
-  await page.goto('/api/auth/logout');
-}

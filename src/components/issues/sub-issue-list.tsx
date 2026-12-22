@@ -4,6 +4,7 @@ import { Link2 } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
 import { useMemo, useRef, useState } from 'react';
 import type { CreateIssueInput } from '@/components/issues/create-issue-modal';
+import { IssueLink } from '@/components/issues/issue-link';
 import { IssuePicker } from '@/components/issues/issue-picker';
 import { PriorityIcon } from '@/components/properties/priority-icon';
 import { SectionAddButton, SectionHeader } from '@/components/shared/section-header';
@@ -11,7 +12,7 @@ import { ProgressBar } from '@/components/ui/progress-bar';
 import { useIssueCreate } from '@/hooks/use-issue-create';
 import { useIssueUpdate } from '@/hooks/use-issue-update';
 import { useTranslations } from '@/hooks/use-translations';
-import { cn } from '@/lib/utils';
+import type { DBIssue } from '@/lib/db';
 import { useStore } from '@/providers/store-provider';
 
 // State type categories in display order. These are `WorkflowState.type`
@@ -71,45 +72,37 @@ export const SubIssueList = observer(function SubIssueList({ parentIssueId }: Su
   // (parenting an ancestor under its own descendant closes a loop) or its
   // current direct children (already sub-issues). Deeper descendants are
   // valid — re-parenting a grandchild up to this issue is a legitimate move.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: pool.size is the reactive trigger
-  const unlinkable = useMemo(() => {
-    const ids = new Set<string>([parentIssueId]);
-    const seen = new Set<string>();
-    let cursor = issueStore.findById(parentIssueId)?.parentId ?? null;
-    while (cursor && !seen.has(cursor)) {
-      seen.add(cursor);
-      ids.add(cursor);
-      cursor = issueStore.findById(cursor)?.parentId ?? null;
-    }
-    for (const issue of issueStore.pool.values()) {
-      if (issue.parentId === parentIssueId) {
-        ids.add(issue.id);
-      }
-    }
-    return ids;
-  }, [parentIssueId, issueStore.pool.size]);
+  //
+  // Neither this nor the grouping below is memoized on `pool.size`: re-parenting,
+  // a status change and the temp-row -> server-row swap all leave the size alone.
+  // observer() re-renders on the rows read here, and one pass over the pool is cheap.
+  const unlinkable = new Set<string>([parentIssueId]);
+  let cursor = parentIssue?.parentId ?? null;
+  while (cursor && !unlinkable.has(cursor)) {
+    unlinkable.add(cursor);
+    cursor = issueStore.findById(cursor)?.parentId ?? null;
+  }
 
-  // pool.size is the MobX reactive dependency per repo convention.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: pool.size values are the intentional reactive triggers
-  const { subIssues, grouped, completedCount } = useMemo(() => {
-    const issues = Array.from(issueStore.pool.values()).filter(
-      i => i.parentId === parentIssueId && !i.trashed && !i.archivedAt,
-    );
-    const g = new Map<string, typeof issues>();
-    let done = 0;
-    for (const issue of issues) {
-      const state = workflowStateStore.findById(issue.stateId);
-      const category = state?.type ?? 'backlog';
-      if (category === 'completed') {
-        done++;
-      }
-      if (!g.has(category)) {
-        g.set(category, []);
-      }
-      g.get(category)?.push(issue);
+  const subIssues: DBIssue[] = [];
+  const grouped = new Map<string, DBIssue[]>();
+  for (const issue of issueStore.pool.values()) {
+    if (issue.parentId !== parentIssueId) {
+      continue;
     }
-    return { completedCount: done, grouped: g, subIssues: issues };
-  }, [parentIssueId, issueStore.pool.size, workflowStateStore.pool.size]);
+    unlinkable.add(issue.id);
+    if (issue.trashed || issue.archivedAt) {
+      continue;
+    }
+    subIssues.push(issue);
+    const category = workflowStateStore.findById(issue.stateId)?.type ?? 'backlog';
+    const group = grouped.get(category);
+    if (group) {
+      group.push(issue);
+    } else {
+      grouped.set(category, [issue]);
+    }
+  }
+  const completedCount = grouped.get('completed')?.length ?? 0;
 
   // Guard: parent issue not yet in store — can happen during a race between
   // bootstrap and panel open; renders nothing rather than using an empty teamId
@@ -223,20 +216,16 @@ export const SubIssueList = observer(function SubIssueList({ parentIssueId }: Su
                           }}
                           title={state?.name}
                         />
-                        {/* Identifier */}
-                        <span className="font-mono text-xs text-muted-foreground shrink-0">
-                          {issue.identifier}
-                        </span>
-                        {/* Title */}
-                        <span
-                          className={cn(
-                            'flex-1 truncate text-foreground-secondary',
-                            (state?.type === 'completed' || state?.type === 'canceled') &&
-                              'line-through text-muted-foreground',
-                          )}
-                        >
-                          {issue.title}
-                        </span>
+                        <IssueLink
+                          identifier={issue.identifier}
+                          issueId={issue.id}
+                          title={issue.title}
+                          titleClassName={
+                            state?.type === 'completed' || state?.type === 'canceled'
+                              ? 'line-through text-muted-foreground'
+                              : undefined
+                          }
+                        />
                       </li>
                     );
                   })}

@@ -16,6 +16,7 @@ export class SyncStore {
       error: observable,
       lastSyncId: observable,
       organizationName: observable,
+      reset: action,
       retryBootstrap: action,
       retryNonce: observable,
       setError: action,
@@ -26,6 +27,15 @@ export class SyncStore {
       status: observable,
       wsConnected: observable,
     });
+  }
+
+  /** Back to a page that has not synced yet; `retryNonce` is not session state. */
+  reset() {
+    this.lastSyncId = '0';
+    this.status = 'idle';
+    this.error = null;
+    this.wsConnected = false;
+    this.organizationName = null;
   }
 
   setLastSyncId(id: string) {

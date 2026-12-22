@@ -115,3 +115,47 @@ describe('useIssuesBulkUpdate team move', () => {
     expect(toastInfo).not.toHaveBeenCalled();
   });
 });
+
+describe('useIssuesBulkUpdate field patch', () => {
+  beforeEach(() => {
+    enqueue.mockReset();
+    toastError.mockReset();
+    optimisticUpdate.mockReset();
+  });
+
+  it('adds a label to what each issue already has, and sends the instruction as-is', () => {
+    rows.x = { id: 'x', labelIds: ['l1'] };
+    rows.y = { id: 'y', labelIds: ['l2', 'l3'] };
+    const { result } = renderHook(() => useIssuesBulkUpdate());
+    result.current(['x', 'y'], { addLabelIds: ['l3'], removeLabelIds: ['l1'] });
+    expect(optimisticUpdate).toHaveBeenCalledWith('x', { labelIds: ['l3'] });
+    expect(optimisticUpdate).toHaveBeenCalledWith('y', { labelIds: ['l2', 'l3'] });
+    expect(enqueue.mock.calls[0]?.[1]).toEqual({
+      ids: ['x', 'y'],
+      input: { addLabelIds: ['l3'], removeLabelIds: ['l1'] },
+    });
+  });
+
+  it('splits more than 200 ids, rolls back only the refused batch and toasts once', () => {
+    const ids = Array.from({ length: 401 }, (_, i) => `n${i}`);
+    for (const id of ids) {
+      rows[id] = { id };
+    }
+    const { result } = renderHook(() => useIssuesBulkUpdate());
+    result.current(ids, { priority: 2 });
+    expect(enqueue.mock.calls.map(c => (c[1] as { ids: string[] }).ids.length)).toEqual([
+      200, 200, 1,
+    ]);
+    expect(enqueue.mock.calls.flatMap(c => (c[1] as { ids: string[] }).ids)).toEqual(ids);
+
+    const fail = (batch: number) =>
+      (enqueue.mock.calls.map(c => c[2])[batch] as { onError: (e: Error) => void }).onError(
+        new Error('no'),
+      );
+    optimisticUpdate.mockReset();
+    fail(2);
+    expect(optimisticUpdate.mock.calls.map(c => c[0])).toEqual(['n400']);
+    fail(1);
+    expect(toastError).toHaveBeenCalledTimes(1);
+  });
+});

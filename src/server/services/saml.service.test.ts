@@ -7,6 +7,7 @@ import { createMockPrisma, type MockPrismaClient } from '../../test/prisma-mock'
 import { mockSyncActionInserts, readSyncActionInserts } from '../../test/sync-action-mock';
 import {
   resetSamlReplayCacheForTests,
+  SamlAccessDeniedError,
   type SamlConfig,
   type SamlConfigInput,
   SamlParseError,
@@ -894,51 +895,180 @@ describe('SamlService', () => {
   });
 
   // -------------------------------------------------------------------------
-  // jitProvisionUser
+  // resolveSsoUser
   // -------------------------------------------------------------------------
 
-  describe('jitProvisionUser', () => {
+  describe('resolveSsoUser', () => {
     const claims = { email: 'new@example.com', name: 'New Person', nameId: 'nid' };
+    const JIT = { jitProvisioning: true };
+    const INVITE = { id: 'inv-1', organizationId: TEST_ORG.id, role: 'admin' };
 
-    function membershipRow(userId: string) {
-      return { id: `mem-${userId}`, organizationId: TEST_ORG.id, role: 'member', userId };
+    function membershipRow(userId: string, role = 'member') {
+      return { id: `mem-${userId}`, organizationId: TEST_ORG.id, role, userId };
     }
 
     beforeEach(() => {
       mockSyncActionInserts(prisma);
+      prisma.user.count.mockResolvedValue(3);
+      prisma.user.updateMany.mockResolvedValue({ count: 0 });
+      prisma.organizationInvite.findFirst.mockResolvedValue(null);
+      prisma.organizationMember.findUnique.mockResolvedValue(null);
+      prisma.organizationMember.create.mockImplementation(
+        async ({ data }: { data: { role: string; userId: string } }) =>
+          membershipRow(data.userId, data.role),
+      );
     });
 
-    it('returns the existing user and ensures org membership without creating', async () => {
-      prisma.user.findUnique.mockResolvedValue({ ...TEST_USER, email: claims.email });
-      prisma.organizationMember.findUnique.mockResolvedValue(membershipRow(TEST_USER.id));
-
-      const result = await service.jitProvisionUser(prisma as never, TEST_ORG.id, claims);
-
-      expect(result).toEqual({ isNew: false, userId: TEST_USER.id });
+    function expectNothingWritten() {
       expect(prisma.user.create).not.toHaveBeenCalled();
-      expect(prisma.organizationMember.findUnique).toHaveBeenCalledWith({
-        where: {
-          organizationId_userId: { organizationId: TEST_ORG.id, userId: TEST_USER.id },
-        },
-      });
-      // Already a member: nothing changed, so nothing is broadcast.
       expect(prisma.organizationMember.create).not.toHaveBeenCalled();
       expect(readSyncActionInserts(prisma)).toEqual([]);
+    }
+
+    it('signs in a current member without writing anything', async () => {
+      prisma.user.findUnique.mockResolvedValue({ ...TEST_USER, active: true });
+      prisma.organizationMember.findUnique.mockResolvedValue(membershipRow(TEST_USER.id));
+
+      const result = await service.resolveSsoUser(TEST_ORG.id, claims, JIT);
+
+      expect(result).toEqual({ isNew: false, userId: TEST_USER.id });
+      expectNothingWritten();
     });
 
-    it('creates a new user with derived initials and ensures membership', async () => {
-      // Two lookups: the JIT "do we know this email" (null → create), then
+    it('refuses an existing account that is neither a member nor invited', async () => {
+      // Any workspace owner can point SAML at an IdP that asserts any address,
+      // so the assertion alone must not attach someone else's account.
+      prisma.user.findUnique.mockResolvedValue({ ...TEST_USER, active: true });
+
+      await expect(service.resolveSsoUser(TEST_ORG.id, claims, JIT)).rejects.toBeInstanceOf(
+        SamlAccessDeniedError,
+      );
+      expectNothingWritten();
+    });
+
+    it('treats an address that was only ever typed into sign-in as having no account', async () => {
+      prisma.user.findUnique.mockResolvedValue({ ...TEST_USER, active: true });
+      prisma.user.updateMany.mockResolvedValue({ count: 1 });
+
+      const result = await service.resolveSsoUser(TEST_ORG.id, claims, JIT);
+
+      expect(result).toEqual({ isNew: true, userId: TEST_USER.id });
+      expect(prisma.user.create).not.toHaveBeenCalled();
+      expect(prisma.user.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: { displayName: 'New Person', initials: 'NP', name: 'New Person' },
+        }),
+      );
+      expect(prisma.organizationMember.create).toHaveBeenCalledWith({
+        data: { organizationId: TEST_ORG.id, role: 'member', userId: TEST_USER.id },
+      });
+    });
+
+    it('still refuses such an address when JIT is off', async () => {
+      prisma.user.findUnique.mockResolvedValue({ ...TEST_USER, active: true });
+      prisma.user.updateMany.mockResolvedValue({ count: 1 });
+
+      await expect(
+        service.resolveSsoUser(TEST_ORG.id, claims, { jitProvisioning: false }),
+      ).rejects.toBeInstanceOf(SamlAccessDeniedError);
+      expect(prisma.user.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('creates the account and the membership in one transaction', async () => {
+      // An account committed without its membership would be refused as a
+      // stranger's on every later attempt.
+      prisma.user.findUnique.mockResolvedValue(null);
+      let inTransaction = false;
+      const run = prisma.$transaction.getMockImplementation() as (fn: unknown) => Promise<unknown>;
+      prisma.$transaction.mockImplementation(async fn => {
+        inTransaction = true;
+        try {
+          return await run(fn);
+        } finally {
+          inTransaction = false;
+        }
+      });
+      const during: boolean[] = [];
+      prisma.user.create.mockImplementation(async () => {
+        during.push(inTransaction);
+        return { ...TEST_USER, id: 'new-id' };
+      });
+      prisma.organizationMember.create.mockImplementation(async () => {
+        during.push(inTransaction);
+        return membershipRow('new-id');
+      });
+
+      await service.resolveSsoUser(TEST_ORG.id, claims, JIT);
+
+      expect(during).toEqual([true, true]);
+    });
+
+    it('refuses a deactivated member', async () => {
+      prisma.user.findUnique.mockResolvedValue({ ...TEST_USER, active: false });
+      prisma.organizationMember.findUnique.mockResolvedValue(membershipRow(TEST_USER.id));
+
+      await expect(service.resolveSsoUser(TEST_ORG.id, claims, JIT)).rejects.toBeInstanceOf(
+        SamlAccessDeniedError,
+      );
+    });
+
+    it('spends a pending invitation to this org, at the invited role', async () => {
+      prisma.user.findUnique.mockResolvedValue({ ...TEST_USER, active: true });
+      prisma.organizationInvite.findFirst.mockResolvedValue(INVITE);
+      prisma.organizationInvite.updateMany.mockResolvedValue({ count: 1 });
+
+      const result = await service.resolveSsoUser(TEST_ORG.id, claims, { jitProvisioning: false });
+
+      expect(result).toEqual({ isNew: false, userId: TEST_USER.id });
+      expect(prisma.organizationInvite.findFirst.mock.calls[0]?.[0]?.where).toMatchObject({
+        acceptedAt: null,
+        email: claims.email,
+        organizationId: TEST_ORG.id,
+        revokedAt: null,
+      });
+      expect(prisma.organizationInvite.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: { acceptedAt: expect.any(Date), acceptedById: TEST_USER.id },
+        }),
+      );
+      expect(prisma.organizationMember.create).toHaveBeenCalledWith({
+        data: { organizationId: TEST_ORG.id, role: 'admin', userId: TEST_USER.id },
+      });
+      expect(readSyncActionInserts(prisma).map(a => [a.action, a.modelName])).toEqual([
+        ['I', 'User'],
+        ['I', 'OrganizationMember'],
+      ]);
+    });
+
+    it('refuses when the invitation was spent in the meantime', async () => {
+      prisma.user.findUnique.mockResolvedValue({ ...TEST_USER, active: true });
+      prisma.organizationInvite.findFirst.mockResolvedValue(INVITE);
+      prisma.organizationInvite.updateMany.mockResolvedValue({ count: 0 });
+
+      await expect(service.resolveSsoUser(TEST_ORG.id, claims, JIT)).rejects.toBeInstanceOf(
+        SamlAccessDeniedError,
+      );
+      expect(prisma.organizationMember.create).not.toHaveBeenCalled();
+    });
+
+    it('refuses an unknown, uninvited address when JIT is off', async () => {
+      prisma.user.findUnique.mockResolvedValue(null);
+
+      await expect(
+        service.resolveSsoUser(TEST_ORG.id, claims, { jitProvisioning: false }),
+      ).rejects.toBeInstanceOf(SamlAccessDeniedError);
+      expectNothingWritten();
+    });
+
+    it('provisions an unknown address when JIT is on', async () => {
+      // Two lookups: "do we know this email" (null → create), then
       // `announceJoin` fetching the row it ships alongside the membership.
       prisma.user.findUnique
         .mockResolvedValueOnce(null)
         .mockResolvedValue({ ...TEST_USER, email: claims.email, id: 'new-id' });
-      // Non-empty users table → this JIT user is not the bootstrap admin.
-      prisma.user.count.mockResolvedValue(3);
       prisma.user.create.mockResolvedValue({ ...TEST_USER, email: claims.email, id: 'new-id' });
-      prisma.organizationMember.findUnique.mockResolvedValue(null);
-      prisma.organizationMember.create.mockResolvedValue(membershipRow('new-id'));
 
-      const result = await service.jitProvisionUser(prisma as never, TEST_ORG.id, claims);
+      const result = await service.resolveSsoUser(TEST_ORG.id, claims, JIT);
 
       expect(result).toEqual({ isNew: true, userId: 'new-id' });
       expect(prisma.user.create).toHaveBeenCalledWith({
@@ -968,31 +1098,38 @@ describe('SamlService', () => {
       // Empty users table → this SSO login is the deployment's first account.
       prisma.user.count.mockResolvedValue(0);
       prisma.user.create.mockResolvedValue({ ...TEST_USER, email: claims.email, id: 'first-id' });
-      prisma.organizationMember.findUnique.mockResolvedValue(null);
-      prisma.organizationMember.create.mockResolvedValue(membershipRow('first-id'));
 
-      await service.jitProvisionUser(prisma as never, TEST_ORG.id, claims);
+      await service.resolveSsoUser(TEST_ORG.id, claims, JIT);
 
       expect(prisma.user.create).toHaveBeenCalledWith(
         expect.objectContaining({ data: expect.objectContaining({ isPlatformAdmin: true }) }),
       );
     });
+  });
 
-    it('derives two-letter initials from a single-word name', async () => {
-      prisma.user.findUnique.mockResolvedValue(null);
-      prisma.user.create.mockResolvedValue({ ...TEST_USER, id: 'solo-id' });
-      prisma.organizationMember.findUnique.mockResolvedValue(null);
-      prisma.organizationMember.create.mockResolvedValue(membershipRow('solo-id'));
+  describe('IdP SSO URL', () => {
+    it.each(['http://idp.example.com/sso', 'javascript:alert(1)', 'not a url'])(
+      'refuses to save %s',
+      async idpSsoUrl => {
+        await expect(
+          service.saveConfig(TEST_ORG.id, TEST_USER.id, { idpEntityId: 'x', idpSsoUrl }),
+        ).rejects.toMatchObject({ name: 'SamlInvalidConfigError' });
+        expect(prisma.samlConfiguration.upsert).not.toHaveBeenCalled();
+      },
+    );
 
-      await service.jitProvisionUser(prisma as never, TEST_ORG.id, {
-        email: 'solo@example.com',
-        name: 'Cher',
-        nameId: 'nid',
-      });
-
-      expect(prisma.user.create).toHaveBeenCalledWith({
-        data: expect.objectContaining({ initials: 'CH' }),
-      });
+    it('keeps a query string the IdP URL already has', () => {
+      const url = new URL(
+        service.buildAuthnRequest(
+          makeConfig({ idpSsoUrl: 'https://idp.example.com/sso?tenant=7' }),
+          SP_ENTITY_ID,
+          'https://sp.example.com/acs',
+          'relay',
+        ),
+      );
+      expect(url.searchParams.get('tenant')).toBe('7');
+      expect(url.searchParams.get('RelayState')).toBe('relay');
+      expect(url.searchParams.get('SAMLRequest')).toBeTruthy();
     });
   });
 });

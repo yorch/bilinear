@@ -1,11 +1,11 @@
 'use client';
 
 import { ListChecks } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { PriorityIcon, priorityLabelKey } from '@/components/properties/priority-icon';
-import { Button } from '@/components/ui/button';
 import { EmptyState } from '@/components/ui/empty-state';
 import { UserAvatar } from '@/components/ui/user-avatar';
+import { useClearOnEscape } from '@/hooks/use-clear-on-escape';
 import { useHotkeys } from '@/hooks/use-hotkeys';
 import { useTranslations } from '@/hooks/use-translations';
 import type { ColumnKey } from '@/hooks/use-visible-columns';
@@ -17,6 +17,7 @@ import { GroupSection } from './group-section';
 import { IssueContextMenu } from './issue-context-menu';
 import type { IssueRowData, OpenProperty } from './issue-row';
 import { IssueRow } from './issue-row';
+import { NoMatchingIssues } from './no-matching-issues';
 import { drawnIdsOf, getVisualOrder, setVisualOrder } from './visual-order';
 
 /** How the list is sectioned. `none` renders one flat, headerless list. */
@@ -114,12 +115,20 @@ export function IssueListView({
   const [checkedIds, setCheckedIds] = useState<Set<string>>(new Set());
   const lastCheckedIdRef = useRef<string | null>(null);
 
-  const issueIds = useMemo(() => issues.map(i => i.id).join(','), [issues]);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: issueIds is a stable change signal; the effect resets selection when the visible issue set changes
+  // Forget checked rows that left the list. Only those: a teammate's edit, a new
+  // issue or a re-sort must not throw away a selection in progress.
+  const presentIds = new Set(issues.map(i => i.id));
+  const presentKey = [...presentIds].sort().join(',');
+  // biome-ignore lint/correctness/useExhaustiveDependencies: presentKey is the change signal for presentIds
   useEffect(() => {
-    setCheckedIds(new Set());
-    lastCheckedIdRef.current = null;
-  }, [issueIds]);
+    setCheckedIds(prev => {
+      const kept = [...prev].filter(id => presentIds.has(id));
+      return kept.length === prev.size ? prev : new Set(kept);
+    });
+    if (lastCheckedIdRef.current && !presentIds.has(lastCheckedIdRef.current)) {
+      lastCheckedIdRef.current = null;
+    }
+  }, [presentKey]);
 
   // The Cycle action needs one team's cycle list. A page scoped to a team
   // supplies it; a multi-team page (My Issues) only qualifies while every
@@ -135,12 +144,16 @@ export function IssueListView({
   const sharedTeamId = teamId ?? (checkedTeamIds.size === 1 ? [...checkedTeamIds][0] : undefined);
   const mixedTeams = !teamId && checkedTeamIds.size > 1;
 
-  const selectAll = () => setCheckedIds(new Set(issues.map(i => i.id)));
+  const groups = buildGroups(issues, groupBy, { cycles, projects, states, t, users });
+  const drawnIds = drawnIdsOf(groups, collapsedGroups, groupBy === 'none');
 
-  useHotkeys(['meta+a', 'ctrl+a'], selectAll, { enabled: Boolean(onBulkUpdate) }, [
-    issues,
-    onBulkUpdate,
-  ]);
+  // Rows inside a collapsed group are not on screen, so "all" leaves them out.
+  const selectAll = () => setCheckedIds(new Set(drawnIds));
+
+  useHotkeys(['meta+a', 'ctrl+a'], selectAll, {
+    enabled: Boolean(onBulkUpdate),
+    skipUnderOverlay: true,
+  });
 
   // X — check/uncheck the row under the cursor (the j/k selection).
   useHotkeys(
@@ -150,39 +163,12 @@ export function IssueListView({
         handleCheck(selectedId, false);
       }
     },
-    { enabled: Boolean(onBulkUpdate) && selectedId !== null },
+    { enabled: Boolean(onBulkUpdate) && selectedId !== null, skipUnderOverlay: true },
     [selectedId, issues, onBulkUpdate],
   );
 
-  // Escape — drop the checked set first, before the page's own Escape (which
-  // clears the cursor / closes the detail panel) can see it: one Escape, one
-  // surface. A capture listener rather than `useHotkeys`, because bubble-phase
-  // listeners run in registration order and this one re-registers whenever the
-  // checked set changes, which would put it behind the page's. An open popover
-  // or menu keeps first claim on the key.
-  useEffect(() => {
-    if (checkedIds.size === 0) {
-      return;
-    }
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || e.defaultPrevented) {
-        return;
-      }
-      const target = e.target instanceof Element ? e.target : null;
-      if (
-        target?.closest('input, textarea, [contenteditable="true"], dialog, [role="menu"]') ||
-        document.querySelector('[aria-haspopup][aria-expanded="true"]') ||
-        ctxMenu
-      ) {
-        return;
-      }
-      e.preventDefault();
-      e.stopPropagation();
-      setCheckedIds(new Set());
-    };
-    window.addEventListener('keydown', onKeyDown, true);
-    return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [checkedIds.size, ctxMenu]);
+  // Escape — drop the checked set before the page's own Escape sees it.
+  useClearOnEscape(checkedIds.size > 0 && ctxMenu === null, () => setCheckedIds(new Set()));
 
   // Shift+F10 / the Menu key — open the context menu for the cursor row,
   // anchored to the row, for keyboard users who have no right-click.
@@ -205,7 +191,7 @@ export function IssueListView({
         y: (rect?.bottom ?? 0) - 4,
       });
     },
-    { enabled: selectedId !== null },
+    { enabled: selectedId !== null, skipUnderOverlay: true },
     [selectedId, issues],
   );
 
@@ -259,8 +245,6 @@ export function IssueListView({
     lastCheckedIdRef.current = issueId;
   }
 
-  const groups = buildGroups(issues, groupBy, { cycles, projects, states, t, users });
-  const drawnIds = drawnIdsOf(groups, collapsedGroups, groupBy === 'none');
   const drawnKey = drawnIds.join(',');
   // biome-ignore lint/correctness/useExhaustiveDependencies: drawnKey is the change signal for drawnIds
   useEffect(() => {
@@ -274,19 +258,9 @@ export function IssueListView({
   if (issues.length === 0) {
     if (hasActiveFilters) {
       return (
-        <EmptyState
-          action={
-            onClearFilters ? (
-              <Button onClick={onClearFilters} size="sm" type="button" variant="outline">
-                {t('issues.clearFilters')}
-              </Button>
-            ) : undefined
-          }
-          className="flex-1"
-          description={t('issues.noIssuesMatchFiltersDescription')}
+        <NoMatchingIssues
           icon={<ListChecks className="h-5 w-5" />}
-          testId="empty-state"
-          title={t('issues.noIssuesMatchFilters')}
+          onClearFilters={onClearFilters}
         />
       );
     }
@@ -359,6 +333,7 @@ export function IssueListView({
                 checked={checkedIds.has(issue.id)}
                 customFields={customFields}
                 cycle={issue.cycleId ? cycles?.find(c => c.id === issue.cycleId) : undefined}
+                estimationType={estimationType}
                 getCustomFieldValue={
                   getCustomFieldValue ? defId => getCustomFieldValue(issue.id, defId) : undefined
                 }
@@ -461,7 +436,7 @@ export function IssueListView({
           }}
           states={states}
           teamId={sharedTeamId}
-          totalCount={issues.length}
+          totalCount={drawnIds.length}
           users={users}
         />
       )}
@@ -595,10 +570,10 @@ function buildGroups(
     }))
     .filter(g => g.issues.length > 0);
 
-  // Issues whose stateId doesn't match any loaded state (e.g. stale cache)
+  // Issues whose stateId doesn't match any loaded state (e.g. a stale cache) get
+  // their own section, so no row vanishes.
   const orphaned = issues.filter(i => !stateIds.has(i.stateId));
-  if (orphaned.length > 0 && groups.length === 0) {
-    // All issues are orphaned — show them in a flat list rather than hiding them
+  if (orphaned.length > 0) {
     groups.push({
       color: mutedColor,
       issues: orphaned,

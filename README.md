@@ -300,14 +300,14 @@ Two long-running processes are required in production alongside the Next.js app:
 
 | Process                     | Command           | Wired into compose?  | Responsibilities                                                                                                 |
 | --------------------------- | ----------------- | -------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| **WebSocket server**        | `yarn ws:server`  | Yes — the `ws` service | Real-time sync fan-out (Redis Pub/Sub → connected clients), webhook retry sweep (every 30s), cycle auto-rollover |
+| **WebSocket server**        | `yarn ws:server`  | Yes — the `ws` service | Real-time sync fan-out (Redis Pub/Sub → connected clients), webhook retry sweep (every 30s), cycle auto-rollover, issue auto-close / auto-archive |
 | **YJS server** *(optional)* | `yarn yjs:server` | Yes — the `yjs` service, under the `collab` profile | Multi-cursor collaborative editing                          |
 
 Both run from the same image as the app (which ships the TypeScript source and
 runs it via `tsx`), with the migrating entrypoint overridden so only the app
 container runs `prisma migrate deploy`.
 
-> **Warning:** The webhook retry sweep and cycle auto-rollover run exclusively inside the WS server process. If it is not running, scheduled webhooks will not be retried and cycles will not roll over automatically.
+> **Warning:** The webhook retry sweep, cycle auto-rollover and issue auto-close / auto-archive run exclusively inside the WS server process. If it is not running, scheduled webhooks will not be retried, cycles will not roll over automatically and stale issues will not be closed or archived.
 
 #### Pointing the browser at the WS server
 
@@ -318,6 +318,7 @@ be changed at deploy time.
 
 | Deployment                          | Value                    | Result                        |
 | ----------------------------------- | ------------------------ | ----------------------------- |
+| `just prod-up` over plain http      | unset                    | `ws://<page-host>:3001`       |
 | Behind a TLS reverse proxy          | `/ws`                    | `wss://your-domain/ws`        |
 | Direct, no proxy                    | `ws://your-host:3001`    | used verbatim                 |
 | Separate WS hostname with its own cert | `wss://rt.example.com` | used verbatim                 |

@@ -129,7 +129,8 @@ export async function createContext(req: NextRequest): Promise<GraphQLContext> {
   const platformAdminService = new PlatformAdminService(prisma, config);
   const teamService = new TeamService(prisma);
   const workflowStateService = new WorkflowStateService(prisma);
-  const cycleService = new CycleService(prisma, config);
+  const syncService = new SyncService(prisma, redis);
+  const cycleService = new CycleService(prisma, config, { sync: syncService });
   const issueService = new IssueService(prisma);
   const importService = new ImportService(prisma, issueService, config);
   const issueRelationService = new IssueRelationService(prisma);
@@ -138,7 +139,6 @@ export async function createContext(req: NextRequest): Promise<GraphQLContext> {
   const projectService = new ProjectService(prisma);
   const initiativeService = new InitiativeService(prisma, projectService, config);
   const roadmapService = new RoadmapService(prisma);
-  const syncService = new SyncService(prisma, redis);
   const searchService = new SearchService(prisma);
   const aiService = new AiService(prisma, searchService, config);
   const slackService = new SlackService(prisma, issueService);
@@ -146,13 +146,15 @@ export async function createContext(req: NextRequest): Promise<GraphQLContext> {
   const scimService = new ScimService(prisma);
   const triageService = new TriageService(prisma);
   const webhookService = new WebhookService(prisma, config);
-  // AutomationService wraps issueService.update + syncService.createSyncAction
-  // for action side effects, so other clients see automation writes in real
-  // time and lifecycle stamping happens identically to user-initiated updates.
-  // Constructed after its deps; the engine itself is otherwise stateless.
+  // Rules write through the same path as user-initiated updates, so it needs
+  // that path's services. Constructed after its deps; otherwise stateless.
   const automationService = new AutomationService(prisma, {
+    comment: commentService,
     issue: issueService,
+    issueActivity: issueActivityService,
+    notification: notificationService,
     sync: syncService,
+    webhook: webhookService,
   });
 
   return {

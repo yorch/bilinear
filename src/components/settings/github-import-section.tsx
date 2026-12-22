@@ -79,7 +79,9 @@ interface GithubImportSectionProps {
  * again resumes (already-imported issues are skipped server-side).
  *
  * The personal access token lives only in this component's state, is sent with
- * each request, and is cleared when the run ends. The server never stores it.
+ * each request, and is cleared once the whole import has finished — a run that
+ * stopped short keeps it so "Continue" still works on a private repository.
+ * The server never stores it.
  */
 export function GithubImportSection({ teams }: GithubImportSectionProps) {
   const t = useTranslations();
@@ -93,7 +95,8 @@ export function GithubImportSection({ teams }: GithubImportSectionProps) {
   const [running, setRunning] = useState(false);
   const [totals, setTotals] = useState<Totals>(EMPTY_TOTALS);
   const [finished, setFinished] = useState(false);
-  // Set when a run stopped at the per-run row cap: the page a new run resumes at.
+  // Set when a run stopped short (row cap, Stop, or a failure): the page a new
+  // run resumes at.
   const [resumePage, setResumePage] = useState<number | null>(null);
   const cancelRef = useRef(false);
 
@@ -163,7 +166,6 @@ export function GithubImportSection({ teams }: GithubImportSectionProps) {
         setTotals(acc);
         page = chunk.nextPage;
         if (chunk.limitReached) {
-          setResumePage(chunk.nextPage);
           toast.info(t('settings.import.github.limitReached'));
           break;
         }
@@ -177,7 +179,11 @@ export function GithubImportSection({ teams }: GithubImportSectionProps) {
       toast.error(getErrorMessage(err, t('settings.import.importFailed')));
     } finally {
       setRunning(false);
-      setToken('');
+      // `page` is still the failed or unfetched one unless the import finished.
+      setResumePage(page !== null && page > 1 ? page : null);
+      if (page === null) {
+        setToken('');
+      }
     }
   }
 
@@ -252,7 +258,11 @@ export function GithubImportSection({ teams }: GithubImportSectionProps) {
               checked={includeClosed}
               disabled={running}
               id="gh-import-closed"
-              onChange={() => setIncludeClosed(v => !v)}
+              onChange={() => {
+                setIncludeClosed(v => !v);
+                // A different filter paginates differently: page N is not where it stopped.
+                setResumePage(null);
+              }}
             />
             {t('settings.import.github.includeClosed')}
           </label>

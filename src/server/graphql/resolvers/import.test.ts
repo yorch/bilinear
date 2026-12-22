@@ -19,6 +19,7 @@ vi.mock('../../services/github-import.service', () => ({
   },
 }));
 
+import { ImportInputError } from '../../services/import.service';
 import type { GraphQLContext } from '../context';
 import {
   GITHUB_IMPORT_LIMIT_PER_TEAM,
@@ -85,5 +86,31 @@ describe('githubImportRun rate limit', () => {
       Object.assign(new Error('busy'), { name: 'GithubImportBusyError' }),
     );
     await expect(run(ctxFor('u'))).rejects.toMatchObject({ extensions: { code: 'RATELIMITED' } });
+  });
+});
+
+describe('csvImportIssues errors', () => {
+  const runWith = (err: Error) => {
+    const ctx = ctxFor('u1');
+    (ctx.services as unknown as Record<string, unknown>).import = {
+      importIssues: vi.fn().mockRejectedValue(err),
+    };
+    return importResolvers.Mutation.csvImportIssues(
+      undefined,
+      { input: { csv: 'A', mapping: { title: 'A' }, teamId: 't' } },
+      ctx,
+    );
+  };
+
+  it('reports a bad file as BAD_USER_INPUT', async () => {
+    await expect(runWith(new ImportInputError('Too many rows'))).rejects.toMatchObject({
+      extensions: { code: 'BAD_USER_INPUT' },
+      message: 'Too many rows',
+    });
+  });
+
+  it('leaves an unexpected failure to the error masking', async () => {
+    const boom = new Error('Invalid `prisma.issue.create()` invocation');
+    await expect(runWith(boom)).rejects.toBe(boom);
   });
 });

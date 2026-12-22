@@ -7,6 +7,10 @@ export function isActiveCycle(cycle: DBCycle): boolean {
   return !cycle.completedAt && startsAtMs <= now && endsAtMs > now;
 }
 
-export function getCycleDisplayName(cycle: DBCycle): string {
-  return cycle.name || `Cycle ${cycle.number}`;
+/** A cycle's name, or the localized "Cycle 3" when it has none. */
+export function getCycleDisplayName(
+  cycle: Pick<DBCycle, 'name' | 'number'>,
+  t: (key: string, params?: Record<string, string | number>) => string,
+): string {
+  return cycle.name || t('cycles.defaultName', { number: cycle.number });
 }

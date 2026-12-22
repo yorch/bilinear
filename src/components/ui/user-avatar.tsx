@@ -82,20 +82,22 @@ export function UserAvatar({
   size = 'sm',
 }: {
   user: UserAvatarUser;
-  size?: 'xs' | 'sm' | 'md';
+  size?: 'xs' | 'sm' | 'md' | 'lg';
 }) {
   const sizeClass =
     size === 'xs'
       ? 'h-4 w-4 text-[8px]'
       : size === 'md'
         ? 'h-6 w-6 text-[10px]'
-        : 'h-5 w-5 text-[10px]';
+        : size === 'lg'
+          ? 'h-8 w-8 text-sm'
+          : 'h-5 w-5 text-[10px]';
   if (user.avatarUrl) {
     return (
       // biome-ignore lint/performance/noImgElement: avatar URL is external, size unknown at build time
       <img
         alt={user.displayName}
-        className={cn('rounded-full object-cover', sizeClass)}
+        className={cn('shrink-0 rounded-full object-cover', sizeClass)}
         src={user.avatarUrl}
       />
     );
@@ -104,7 +106,7 @@ export function UserAvatar({
   return (
     <span
       className={cn(
-        'inline-flex items-center justify-center rounded-full font-semibold',
+        'inline-flex shrink-0 items-center justify-center rounded-full font-semibold',
         sizeClass,
       )}
       style={{ backgroundColor: background, color: ink }}

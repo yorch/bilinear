@@ -24,8 +24,9 @@ export default async function AdminLayout({ children }: { children: React.ReactN
   if (!payload) {
     redirect(loginRedirectPath((await headers()).get(REQUEST_PATH_HEADER), '/admin', '/admin'));
   }
-  // Impersonated sessions are locked out of the console entirely.
-  if (payload.impersonatorId) {
+  // Impersonated and SSO sessions are locked out of the console entirely, as in
+  // `requirePlatformAdmin`.
+  if (payload.impersonatorId || payload.ssoOrgId) {
     redirect('/');
   }
 

@@ -71,6 +71,11 @@ export async function POST(req: NextRequest) {
   if (accessPayload.userId !== refreshPayload.userId) {
     return NextResponse.json({ error: 'Token subject mismatch' }, { status: 400 });
   }
+  // Pairing an SSO access token with an ordinary refresh token (or the
+  // reverse) would let the session change kind on its next rotation.
+  if (accessPayload.ssoOrgId !== refreshPayload.ssoOrgId) {
+    return NextResponse.json({ error: 'Token kind mismatch' }, { status: 400 });
+  }
 
   const res = NextResponse.json({ success: true });
   setSessionCookie(res, 'access_token', accessToken, ACCESS_TOKEN_MAX_AGE);

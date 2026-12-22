@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import { useCallback, useMemo } from 'react';
 import { type GanttItem, GanttView } from '@/components/roadmap/gantt-view';
 import { ColorDot } from '@/components/ui/color-dot';
+import { useOrgRole } from '@/hooks/use-org-role';
 import { useTranslations } from '@/hooks/use-translations';
 import { PROJECT_UPDATE_MUTATION } from '@/lib/graphql-queries';
 import { PROJECT_STATUS_LABEL_KEYS } from '@/lib/project-constants';
@@ -21,6 +22,7 @@ export const ProjectRoadmapView = observer(function ProjectRoadmapView({
 }: ProjectRoadmapViewProps) {
   const t = useTranslations();
   const { projectStore } = useStore();
+  const { canWriteContent } = useOrgRole();
   const router = useRouter();
   const tq = useMemo(() => new TransactionQueue(), []);
 
@@ -81,13 +83,15 @@ export const ProjectRoadmapView = observer(function ProjectRoadmapView({
     <div className="flex flex-1 flex-col overflow-hidden">
       <div className="border-b border-border px-4 py-3">
         <h2 className="text-sm font-semibold text-foreground">{t('projects.roadmap')}</h2>
-        <p className="text-xs text-muted-foreground">{t('projects.roadmapHint')}</p>
+        <p className="text-xs text-muted-foreground">
+          {canWriteContent ? t('projects.roadmapHint') : null}
+        </p>
       </div>
       <div className="flex-1 overflow-y-auto">
         <GanttView
           emptyMessage={t('projects.roadmapEmptyMessage')}
           items={items}
-          onChange={handleChange}
+          onChange={canWriteContent ? handleChange : undefined}
         />
         <div className="px-4 py-2">
           <div className="flex flex-wrap gap-2">

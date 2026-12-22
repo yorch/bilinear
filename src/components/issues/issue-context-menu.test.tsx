@@ -2,6 +2,7 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import { runInAction } from 'mobx';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DBIssue } from '@/lib/db';
+import { clearViewerTeamRoles, loadViewerTeamRoles } from '@/lib/viewer-team-roles';
 import { RootStore } from '@/stores/root-store';
 import { IssueContextMenu } from './issue-context-menu';
 
@@ -33,6 +34,11 @@ vi.mock('@/lib/transaction-queue', () => ({
   TransactionQueue: class {
     enqueue = enqueueSpy;
   },
+}));
+const gqlQuery = vi.hoisted(() => vi.fn());
+vi.mock('@/lib/graphql', async importOriginal => ({
+  ...(await importOriginal<typeof import('@/lib/graphql')>()),
+  gqlQuery,
 }));
 vi.mock('@/providers/store-provider', () => ({
   useStore: () => storeHolder.current,
@@ -280,6 +286,43 @@ describe('IssueContextMenu', () => {
     });
   });
 
+  describe('date fields', () => {
+    const openDueDate = () => {
+      seedIssue();
+      const onUpdate = vi.fn();
+      const onClose = vi.fn();
+      render(<IssueContextMenu {...baseProps} onClose={onClose} onUpdate={onUpdate} />);
+      fireEvent.click(screen.getByRole('menuitem', { name: 'commandPalette.submenu.setDueDate' }));
+      const input = screen.getByLabelText('properties.dueDate.orPickDate') as HTMLInputElement;
+      input.focus();
+      return { input, onClose, onUpdate };
+    };
+
+    it('commits a typed date once on Enter, not at every valid partial year', () => {
+      const { input, onUpdate } = openDueDate();
+      fireEvent.keyDown(input, { key: '2' });
+      fireEvent.change(input, { target: { value: '0002-10-23' } });
+      expect(onUpdate).not.toHaveBeenCalled();
+      fireEvent.change(input, { target: { value: '2026-10-23' } });
+      fireEvent.keyDown(input, { key: 'Enter' });
+      expect(onUpdate.mock.calls).toEqual([[{ dueDate: '2026-10-23' }]]);
+    });
+
+    it('commits a day picked in the calendar at once', () => {
+      const { input, onUpdate } = openDueDate();
+      fireEvent.pointerDown(input);
+      fireEvent.change(input, { target: { value: '2026-10-23' } });
+      expect(onUpdate).toHaveBeenCalledWith({ dueDate: '2026-10-23' });
+    });
+
+    it('leaves the arrow keys to the date input', () => {
+      const { input } = openDueDate();
+      // fireEvent returns false when a handler called preventDefault.
+      expect(fireEvent.keyDown(input, { key: 'ArrowUp' })).toBe(true);
+      expect(document.activeElement).toBe(input);
+    });
+  });
+
   describe('property sub-menus are scoped to the issue team', () => {
     it('Set cycle lists only the issue team cycles', () => {
       seedIssue();
@@ -336,6 +379,29 @@ describe('IssueContextMenu', () => {
       expect(screen.queryByText('Engineering')).toBeNull();
       fireEvent.click(screen.getByText('Operations'));
       expect(onUpdate).toHaveBeenCalledWith({ teamId: 't2' });
+    });
+
+    it('Move to team is gone when the viewer is on no other team', async () => {
+      seedIssue();
+      runInAction(() => {
+        storeHolder.current.teamStore.upsertMany([
+          { createdAt: 'a', id: 't1', key: 'ENG', name: 'Engineering' } as never,
+          { createdAt: 'b', id: 't2', key: 'OPS', name: 'Operations' } as never,
+        ]);
+      });
+      gqlQuery.mockResolvedValueOnce([{ role: 'member', teamId: 't1' }]);
+      await loadViewerTeamRoles(['t1', 't2']);
+      try {
+        render(<IssueContextMenu {...baseProps} onUpdate={vi.fn()} />);
+        expect(
+          screen.getByRole('menuitem', { name: 'commandPalette.submenu.setParent' }),
+        ).toBeTruthy();
+        expect(
+          screen.queryByRole('menuitem', { name: 'commandPalette.submenu.moveToTeam' }),
+        ).toBeNull();
+      } finally {
+        clearViewerTeamRoles();
+      }
     });
   });
 });

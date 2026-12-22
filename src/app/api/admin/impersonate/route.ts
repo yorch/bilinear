@@ -38,6 +38,14 @@ async function handlePost(req: NextRequest) {
   if (auth.impersonatorId) {
     return NextResponse.json({ error: 'Already impersonating' }, { status: 403 });
   }
+  // Same rule as `requirePlatformAdmin`: neither a key nor a session vouched
+  // for by one tenant's identity provider may reach across tenants.
+  if (auth.apiKeyScopes != null || auth.ssoOrgId) {
+    return NextResponse.json(
+      { error: 'Platform admin access requires an email or OAuth sign-in' },
+      { status: 403 },
+    );
+  }
 
   const admin = await prisma.user.findUnique({
     select: { isPlatformAdmin: true },

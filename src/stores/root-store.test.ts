@@ -63,3 +63,54 @@ describe('RootStore.clearEntityPools', () => {
     expect(store.userStore.currentUserId).toBe('u-1');
   });
 });
+
+describe('RootStore.clearSession', () => {
+  it('forgets the inbox, favourites, identity and sync state too', () => {
+    const store = new RootStore();
+    store.userStore.setCurrentUserId('u-1');
+    store.syncStore.setLastSyncId('123-456');
+    store.syncStore.setStatus('connected');
+    store.notificationStore.reconcile([{ createdAt: '2026-01-01', id: 'n-1' }] as never, 50, 7);
+    store.favoriteStore.replaceAll([
+      { entityId: 'p-1', entityType: 'Project', id: 'f-1', sortOrder: 1 },
+    ] as never);
+    store.issueStore.upsertMany([{ id: 'i-1', teamId: 't-1' }] as never);
+
+    store.clearSession();
+
+    expect(store.notificationStore.unreadCount).toBe(0);
+    expect(store.favoriteStore.getByEntityId('p-1')).toBeNull();
+    expect(store.issueStore.pool.size).toBe(0);
+    expect(store.userStore.currentUserId).toBeNull();
+    expect(store.syncStore.lastSyncId).toBe('0');
+    expect(store.syncStore.status).toBe('idle');
+  });
+});
+
+describe('RootStore.removeTeamData', () => {
+  it("drops everything on the team and nothing on another team's", () => {
+    const store = new RootStore();
+    const on = (id: string, teamId: string | null) => ({ id, teamId }) as never;
+    store.issueStore.upsertMany([on('i-1', 't-1'), on('i-2', 't-2')]);
+    store.cycleStore.upsertMany([on('c-1', 't-1'), on('c-2', 't-2')]);
+    store.workflowStateStore.upsertMany([on('w-1', 't-1'), on('w-2', 't-2')]);
+    store.documentStore.upsertMany([on('d-1', 't-1'), on('d-org', null)]);
+    store.issueRelationStore.upsertMany([
+      { id: 'r-1', issueId: 'i-2', relatedIssueId: 'i-1' },
+    ] as never);
+    store.customFieldStore.definitions.set('f-1', on('f-1', 't-1'));
+    store.customFieldStore.values.set('v-1', { id: 'v-1', issueId: 'i-1' } as never);
+    store.customFieldStore.values.set('v-2', { id: 'v-2', issueId: 'i-2' } as never);
+
+    expect([...store.removeTeamData('t-1')]).toEqual(['i-1']);
+
+    expect([...store.issueStore.pool.keys()]).toEqual(['i-2']);
+    expect(store.issueStore.findByTeamId('t-1')).toEqual([]);
+    expect([...store.cycleStore.pool.keys()]).toEqual(['c-2']);
+    expect([...store.workflowStateStore.pool.keys()]).toEqual(['w-2']);
+    expect([...store.documentStore.pool.keys()]).toEqual(['d-org']);
+    expect(store.issueRelationStore.pool.size).toBe(0);
+    expect(store.customFieldStore.definitions.size).toBe(0);
+    expect([...store.customFieldStore.values.keys()]).toEqual(['v-2']);
+  });
+});

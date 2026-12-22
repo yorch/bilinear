@@ -31,25 +31,19 @@ export class IssueActivityService {
     });
   }
 
-  async createMany(activities: IssueActivityCreateInput[]): Promise<IssueActivity[]> {
+  /** One insert however many entries, so a bulk edit's history is one round trip. */
+  async createMany(activities: IssueActivityCreateInput[]): Promise<{ count: number }> {
     if (activities.length === 0) {
-      return [];
+      return { count: 0 };
     }
-
-    return this.prisma.$transaction(async tx =>
-      Promise.all(
-        activities.map(input =>
-          tx.issueActivity.create({
-            data: {
-              actorId: input.actorId ?? null,
-              field: input.field,
-              issueId: input.issueId,
-              newValue: input.newValue ?? null,
-              oldValue: input.oldValue ?? null,
-            },
-          }),
-        ),
-      ),
-    );
+    return this.prisma.issueActivity.createMany({
+      data: activities.map(input => ({
+        actorId: input.actorId ?? null,
+        field: input.field,
+        issueId: input.issueId,
+        newValue: input.newValue ?? null,
+        oldValue: input.oldValue ?? null,
+      })),
+    });
   }
 }

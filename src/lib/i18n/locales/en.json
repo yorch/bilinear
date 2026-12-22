@@ -159,6 +159,7 @@
       "empty": "No issues match this selection.",
       "exportCsv": "Export CSV",
       "failedToLoad": "Failed to load insights",
+      "failedToLoadViews": "Couldn't load saved views",
       "filter": "Filter",
       "groupCount_one": "{count} group",
       "groupCount_other": "{count} groups",
@@ -231,6 +232,8 @@
       "avgVelocity": "Avg velocity",
       "closedOfTotal": "{completed} of {total} closed",
       "completionRate": "Completion rate",
+      "guestDescription": "They cover every issue in the team, and guests only see their own.",
+      "guestTitle": "Analytics are not available to guests",
       "issueBreakdown": "Issue breakdown",
       "issuesByState": "Issues by state",
       "lastPreset": "last {preset}",
@@ -360,10 +363,13 @@
     "signingInWithProvider": "Signing you in with {provider}…",
     "signOutSwitch": "Use another account",
     "sso": {
+      "bound": "Your single sign-on session only covers the workspace you signed in to. Sign in with email to reach other workspaces or create one.",
       "button": "Continue with SSO",
       "checking": "Checking…",
       "continue": "Continue",
+      "denied": "Your identity provider signed you in, but this account isn’t a member of the workspace. Ask a workspace admin to invite you, then try again.",
       "hint": "Your workspace URL, e.g. acme",
+      "required": "This workspace requires single sign-on. Continue with SSO to open it.",
       "unavailable": "Single sign-on isn’t available for that workspace. Check the URL, or sign in another way."
     },
     "urlKeyMinLength": "Must be at least 3 characters",
@@ -455,7 +461,9 @@
   "common": {
     "cancel": "Cancel",
     "close": "Close",
+    "colorSwatch": "Color {number}",
     "create": "Create",
+    "customColor": "{label} (custom)",
     "delete": "Delete",
     "edit": "Edit",
     "loading": "Loading…",
@@ -482,6 +490,8 @@
   "config": {
     "ai": {
       "anthropicModel": "Anthropic model",
+      "maxRequestsPerOrgPerHour": "Max AI requests per workspace per hour",
+      "maxRequestsPerUserPerHour": "Max AI requests per person per hour",
       "openaiModel": "OpenAI model",
       "provider": "AI provider"
     },
@@ -642,6 +652,7 @@
     "rename": "Rename view",
     "renamed": "View renamed",
     "resetChanges": "Reset",
+    "saveAsNew": "Save as new view",
     "unsavedChanges": "Unsaved changes",
     "updateFailed": "Failed to update view",
     "updateFilters": "Update filters to current",
@@ -715,6 +726,9 @@
       "rolledOver_other": "Rolled over. {count} incomplete issues moved to next cycle.",
       "rollingOver": "Rolling over…",
       "rollOver": "Roll over",
+      "rolloverConfirm_one": "Complete \"{name}\" and move {count} incomplete issue to the next cycle? Without a next cycle it is unassigned. This cannot be undone.",
+      "rolloverConfirm_other": "Complete \"{name}\" and move {count} incomplete issues to the next cycle? Without a next cycle they are unassigned. This cannot be undone.",
+      "rolloverConfirmUnknown": "Complete \"{name}\" and move its incomplete issues to the next cycle? Without a next cycle they are unassigned. This cannot be undone.",
       "rolloverError": "Failed to roll over cycle",
       "scope": {
         "carriedOver": "Carried over",
@@ -776,6 +790,7 @@
     "archiveConfirm": "Archive \"{title}\"? It is hidden from the list, along with any sub-pages nested under it. You can restore it from the Archived view.",
     "archivedEmptyDescription": "Documents you archive show up here, where you can restore them.",
     "archivedEmptyTitle": "No archived documents",
+    "archivedNotice": "This document is archived and read-only.",
     "archiveFailed": "Failed to archive document",
     "backToDocs": "Back to documents",
     "breadcrumb": "Breadcrumb",
@@ -815,6 +830,7 @@
     }
   },
   "editor": {
+    "detailsSummary": "Summary",
     "embed": {
       "editAriaLabel": "Edit embed URL",
       "submit": "Embed",
@@ -934,10 +950,11 @@
       "body": "You've been invited to join {organization}.",
       "bodyWithInviter": "{inviter} invited you to join {organization}.",
       "cta": "Accept invitation",
-      "expiry": "This invitation expires in 7 days. If you weren't expecting it, you can safely ignore this email.",
+      "expiry_one": "This invitation expires in {count} day. If you weren't expecting it, you can safely ignore this email.",
+      "expiry_other": "This invitation expires in {count} days. If you weren't expecting it, you can safely ignore this email.",
       "heading": "Join a workspace on {appName}",
       "subject": "You've been invited to join {organization}",
-      "textBody": "You've been invited to join {organization}.\n\nAccept the invitation:\n{url}\n\nThis invitation expires in 7 days."
+      "textBody": "You've been invited to join {organization}.\n\nAccept the invitation:\n{url}\n\n{expiry}"
     },
     "magicLink": {
       "clickHere": "click here to sign in",
@@ -1022,6 +1039,7 @@
       "empty": "No initiatives yet. Create one to start grouping projects.",
       "emptyDescription": "Initiatives group related projects under one goal, so you can track a quarter without reading every project.",
       "emptyTitle": "No initiatives yet",
+      "failedToLoad": "Couldn't load initiatives",
       "loadArchivedFailed": "Couldn't load archived initiatives",
       "namePlaceholder": "Initiative name",
       "newInitiative": "New initiative",
@@ -1086,13 +1104,17 @@
     "signInCta": "Sign in",
     "signInPrompt": "Sign in as {email} to accept this invitation.",
     "signOutSwitch": "Sign out and switch account",
+    "ssoSession": "You're signed in through another workspace's single sign-on, which can't be used here. Sign out, then sign in with {email} to accept.",
     "title": "Workspace invitation",
     "wrongAccount": "This invitation was sent to {email}, but you're signed in as {current}. Sign in with the invited address to accept it."
   },
   "issueDetail": {
     "activity": {
+      "archived": "{actor} archived this issue",
       "changed": "{actor} changed {field} from {oldValue} to {newValue}",
       "cleared": "{actor} cleared {field}",
+      "commentResolved": "{actor} resolved a comment",
+      "commentUnresolved": "{actor} reopened a comment",
       "empty": "No activity recorded yet.",
       "failedToLoad": "Couldn't load activity",
       "fields": {
@@ -1112,12 +1134,17 @@
         "title": "title",
         "trashed": "trash"
       },
+      "labelAdded": "{actor} added the label {value}",
+      "labelRemoved": "{actor} removed the label {value}",
       "loading": "Loading activity…",
+      "restored": "{actor} restored this issue from the trash",
       "set": "{actor} set {field} to {value}",
       "showLess": "Show less",
       "showMore": "Show {count} more",
       "system": "System",
-      "title": "Activity"
+      "title": "Activity",
+      "trashed": "{actor} moved this issue to the trash",
+      "unknownValue": "(unavailable)"
     },
     "ai": {
       "couldNotFindDuplicates": "Could not check for duplicates",
@@ -1158,6 +1185,7 @@
       "failedToPost": "Failed to post comment",
       "failedToUpdate": "Failed to update comment",
       "failedToUpdateReaction": "Failed to update reaction",
+      "openSubIssue": "Open {identifier}",
       "posting": "Posting…",
       "quoteReply": "Quote reply",
       "react": "React",
@@ -1182,6 +1210,8 @@
       "issueCreatedNamed": "{identifier} created",
       "noTeamsDescription": "Issues belong to teams. Create a team to start tracking work.",
       "noTeamsTitle": "Create a team first",
+      "noWritableTeamsDescription": "You can only create issues in teams you are a member of, and guests cannot create them. Ask a team owner or a workspace admin to add you.",
+      "noWritableTeamsTitle": "No team to add an issue to",
       "openIssue": "Open",
       "suggest": "Suggest",
       "suggestTitleFromDescription": "Suggest a title from the description",
@@ -1198,6 +1228,7 @@
     "properties": {
       "assignee": "Assignee",
       "branch": "Branch",
+      "changeParent": "Change parent…",
       "copyFailed": "Couldn't copy to clipboard",
       "cycle": "Cycle",
       "dueDate": "Due date",
@@ -1425,6 +1456,7 @@
     "nothingToExport": "Nothing to export — apply different filters or add issues.",
     "openInNewTab": "Open in new tab",
     "openIssue": "Open issue",
+    "openIssueNamed": "Open {identifier}: {title}",
     "operatorAfter": "is after",
     "operatorBefore": "is before",
     "operatorIs": "is",
@@ -1560,6 +1592,7 @@
       "title": "Couldn't load this workspace view"
     },
     "workspacePage": {
+      "askAdmin": "You are not on any team yet. Ask a workspace owner or admin to add you to one.",
       "noTeams": "No teams yet. Create a team to get started.",
       "noTeamsTitle": "No teams yet"
     }
@@ -1735,6 +1768,7 @@
     "failedToCreateMilestone": "Failed to create milestone",
     "failedToDelete": "Failed to delete project",
     "failedToDeleteMilestone": "Failed to delete milestone",
+    "failedToLoad": "Couldn't load projects",
     "failedToUnarchive": "Failed to restore project",
     "failedToUpdate": "Failed to update project",
     "failedToUpdateDates": "Failed to update project dates",
@@ -1884,6 +1918,7 @@
       "status": "Status"
     },
     "updateForm": {
+      "bodyLabel": "Update text",
       "bodyPlaceholder": "Describe the current status, blockers, or progress...",
       "deleteConfirm": "Delete?",
       "failedToDeleteUpdate": "Failed to delete update",
@@ -1926,7 +1961,7 @@
   },
   "roadmap": {
     "gantt": {
-      "dragBar": "Drag {name} timeline bar",
+      "dragBar": "{name} timeline bar. Arrow keys move it, Shift+Arrow changes the end date, Shift+Alt+Arrow the start date",
       "emptyMessage": "No items with dates yet. Add start and target dates to populate the roadmap.",
       "resizeEnd": "Resize end",
       "resizeStart": "Resize start",
@@ -1958,6 +1993,7 @@
     },
     "settings": {
       "addToRoadmap": "Add to roadmap",
+      "adminOnly": "Only workspace owners and admins can change the public roadmap.",
       "description": "Choose which projects appear on your public roadmap.",
       "descriptionLabel": "Description",
       "descriptionPlaceholder": "An optional description shown at the top of the roadmap",
@@ -2226,6 +2262,7 @@
       "disconnect": "Disconnect",
       "disconnectGithubConfirm": "Disconnect GitHub? Linked pull requests will be removed.",
       "disconnectSlackConfirm": "Disconnect Slack? The /bilinear command will stop working.",
+      "forbidden": "Only workspace owners and admins can manage integrations.",
       "github": "GitHub",
       "githubDescription": "Link pull requests to issues and auto-close on merge.",
       "githubDisconnectError": "Failed to disconnect GitHub",
@@ -2287,8 +2324,8 @@
       "enableSamlSso": "Enable SAML SSO",
       "enableSamlSsoDescription": "Allow members to authenticate via SSO",
       "enforceSso": "Enforce SSO",
-      "enforceSsoConfirm": "Once saved, every member must sign in through your identity provider, including you. If the IdP URL or certificate is wrong, nobody will be able to sign in. Use Test SSO first to confirm it works.",
-      "enforceSsoDescription": "Require all members to sign in via SSO",
+      "enforceSsoConfirm": "Once saved, everyone except workspace owners must sign in through your identity provider, and anyone signed in another way loses access right away. Owners can still sign in with email in case the IdP settings are wrong. Use Test SSO first to confirm it works.",
+      "enforceSsoDescription": "Require everyone except owners to sign in via SSO. Applies while SAML SSO is enabled.",
       "enforceSsoTitle": "Enforce single sign-on?",
       "forbidden": "Only workspace owners and admins can view and manage single sign-on and provisioning.",
       "idpCertificate": "IDP Certificate (PEM)",
@@ -2297,10 +2334,11 @@
       "idpEntityIdRequired": "IDP Entity ID is required",
       "idpMetadataUrlOptional": "IDP Metadata URL (optional)",
       "idpSsoUrl": "IDP SSO URL",
+      "idpSsoUrlInvalid": "Enter a valid https:// URL",
       "idpSsoUrlRequired": "IDP SSO URL is required",
       "iHaveCopiedIt": "I have copied it",
       "jitProvisioning": "Just-in-time provisioning",
-      "jitProvisioningDescription": "Automatically create accounts for new SSO users",
+      "jitProvisioningDescription": "Automatically create accounts for new SSO users. Someone who already has an account here needs an invitation first.",
       "labelRequired": "Label is required",
       "lastUsedOn": "Last used {date}",
       "leaveBlankToKeepExisting": "leave blank to keep existing",
@@ -2319,6 +2357,7 @@
       "samlConfigSaveError": "Failed to save SAML configuration",
       "samlDescription": "Connect an Identity Provider (IdP) to enable SSO for your workspace.",
       "samlHeading": "SAML 2.0 Single Sign-On",
+      "samlOwnerOnly": "Only a workspace owner can change single sign-on, because it decides who can sign in as whom. You can view the settings and test them.",
       "saveConfiguration": "Save configuration",
       "scimBaseUrl": "SCIM Base URL",
       "scimBaseUrlHint": "Use this URL in your IdP's SCIM configuration",
@@ -2330,6 +2369,9 @@
       "serviceProviderDetails": "Service Provider Details",
       "spEntityIdLabel": "SP Entity ID / Metadata URL",
       "testSso": "Test SSO",
+      "testSsoHint": "Test SSO checks the saved settings with your identity provider in a new tab. You stay signed in as you are now.",
+      "testSsoPassed": "Test passed. The identity provider's response is valid and belongs to a member of this workspace.",
+      "testSsoStranger": "The identity provider's response is valid, but the account it belongs to is not a member of this workspace. Someone without a membership needs an invitation, or just-in-time provisioning if they have no account yet.",
       "title": "Security",
       "tokenLabel": "Token label",
       "tokenLabelPlaceholder": "Token label (e.g. Okta)",
@@ -2340,11 +2382,11 @@
       "addMemberError": "Failed to add member",
       "autoClose": {
         "archivePeriod": "Auto-archive after (months)",
-        "archivePeriodHint": "Completed and canceled issues are archived after this many months (1–24). Leave empty to disable.",
+        "archivePeriodHint": "Completed and canceled issues are archived this many months (1–24) after they were closed. Issues in a cycle that is still running or in a project that is not archived are kept. Leave empty to disable.",
         "childIssues": "Auto-close sub-issues",
         "childIssuesDescription": "When a parent issue is completed, complete its open sub-issues too.",
         "closePeriod": "Auto-close after (months)",
-        "closePeriodHint": "Issues with no activity for this many months (1–24) are closed automatically. Leave empty to disable.",
+        "closePeriodHint": "Backlog and unstarted issues with no activity for this many months (1–24) are moved to Canceled automatically. Issues with an upcoming date, cycle, reminder or snooze are kept. Leave empty to disable.",
         "off": "Off",
         "parentIssues": "Auto-close parent issues",
         "parentIssuesDescription": "When every sub-issue is completed, complete the parent issue too.",
@@ -2360,7 +2402,7 @@
         "enabledDescription": "Plan work in time-boxed iterations. Upcoming cycles are created automatically.",
         "enabledToast": "Cycles enabled — upcoming cycles will appear shortly.",
         "startDay": "Start day",
-        "startDayHint": "Weekday each cycle starts on. Changing it re-plans upcoming cycles.",
+        "startDayHint": "Weekday new cycles start on. Cycles that are already planned keep their dates.",
         "title": "Cycles",
         "weekdays": {
           "0": "Sunday",
@@ -2652,6 +2694,7 @@
     },
     "workspace": {
       "accentDescription": "The accent colour used for selection, focus and primary actions.",
+      "adminOnlyHint": "Only workspace owners and admins can change this.",
       "ai": "AI",
       "aiAssistant": "AI assistant",
       "aiAssistantDescription": "Title suggestions, issue summaries, and duplicate detection. Requires an Anthropic API key configured on the server.",
@@ -2704,6 +2747,7 @@
       "inviteSend": "Send invitation",
       "inviteSending": "Sending…",
       "inviteSent": "Invitation sent to {email}",
+      "invitesLoadError": "Failed to load pending invitations.",
       "languageDescription": "Choose your display language",
       "lastUsedOn": "Last used {date}",
       "leave": "Leave workspace",

@@ -2,7 +2,7 @@
 
 import { RefreshCw } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
-import { useMemo, useState } from 'react';
+import { useRef, useState } from 'react';
 import { SCALE_OPTIONS } from '@/components/properties/estimate-picker';
 import { POPOVER_ITEM_CLASS } from '@/components/ui/select-popover';
 import { useIssueCreate } from '@/hooks/use-issue-create';
@@ -11,6 +11,7 @@ import { getCycleDisplayName } from '@/lib/cycle-utils';
 import type { DBIssue } from '@/lib/db';
 import { collectDescendantIds } from '@/lib/issue-hierarchy';
 import { cn } from '@/lib/utils';
+import { canWriteToTeam } from '@/lib/viewer-team-roles';
 import { useStore } from '@/providers/store-provider';
 import { getDueDatePresets } from '../properties/due-date-presets';
 
@@ -87,7 +88,7 @@ export const CyclePanel = observer(function CyclePanel({ issue, onClose, onUpdat
           type="button"
         >
           <RefreshCw className="h-3 w-3 shrink-0 text-muted-foreground" />
-          <span className="truncate">{getCycleDisplayName(c)}</span>
+          <span className="truncate">{getCycleDisplayName(c, t)}</span>
         </button>
       ))}
     </>
@@ -100,6 +101,56 @@ const PRESET_LABEL: Record<ReturnType<typeof getDueDatePresets>[number]['key'], 
   today: 'properties.dueDate.today',
   tomorrow: 'properties.dueDate.tomorrow',
 };
+
+/**
+ * Date input inside the menu. A day picked in the browser's calendar commits at
+ * once; a typed date commits on Enter or when focus leaves, because typing a
+ * year passes through valid dates (0002, 0020, …) on the way.
+ */
+export function MenuDateField({
+  initialValue = '',
+  label,
+  onCommit,
+}: {
+  initialValue?: string;
+  label: string;
+  onCommit: (value: string) => void;
+}) {
+  const typing = useRef(false);
+  const commit = (value: string) => {
+    if (value && value !== initialValue) {
+      onCommit(value);
+    }
+  };
+  return (
+    <label className="flex flex-col gap-1 px-3 py-1.5 text-xs text-muted-foreground">
+      {label}
+      <input
+        aria-label={label}
+        className="rounded border border-input bg-background px-2 py-1 text-sm text-foreground"
+        defaultValue={initialValue}
+        onBlur={e => commit(e.currentTarget.value)}
+        onChange={e => {
+          if (!typing.current) {
+            commit(e.currentTarget.value);
+          }
+        }}
+        onKeyDown={e => {
+          typing.current = true;
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            // Blur commits; committing here as well would run it twice.
+            e.currentTarget.blur();
+          }
+        }}
+        onPointerDown={() => {
+          typing.current = false;
+        }}
+        type="date"
+      />
+    </label>
+  );
+}
 
 export function DueDatePanel({ issue, onClose, onUpdate }: PanelProps) {
   const t = useTranslations();
@@ -119,21 +170,14 @@ export function DueDatePanel({ issue, onClose, onUpdate }: PanelProps) {
           <span className="font-mono text-xs text-muted-foreground">{preset.date}</span>
         </button>
       ))}
-      <label className="flex flex-col gap-1 px-3 py-1.5 text-xs text-muted-foreground">
-        {t('properties.dueDate.orPickDate')}
-        <input
-          aria-label={t('properties.dueDate.orPickDate')}
-          className="rounded border border-input bg-background px-2 py-1 text-sm text-foreground"
-          defaultValue={issue.dueDate?.slice(0, 10) ?? ''}
-          onChange={e => {
-            if (e.target.value) {
-              onUpdate({ dueDate: e.target.value });
-              onClose();
-            }
-          }}
-          type="date"
-        />
-      </label>
+      <MenuDateField
+        initialValue={issue.dueDate?.slice(0, 10)}
+        label={t('properties.dueDate.orPickDate')}
+        onCommit={dueDate => {
+          onUpdate({ dueDate });
+          onClose();
+        }}
+      />
       {issue.dueDate && (
         <button
           className={POPOVER_ITEM_CLASS}
@@ -188,11 +232,11 @@ export const EstimatePanel = observer(function EstimatePanel({
   );
 });
 
-/** Teams the issue can move to — every team but its own. */
+/** Teams the issue can move to: every other team the viewer may write to. */
 export const TeamPanel = observer(function TeamPanel({ issue, onClose, onUpdate }: PanelProps) {
   const { teamStore } = useStore();
   const teams = teamStore.all
-    .filter(team => team.id !== issue.teamId)
+    .filter(team => team.id !== issue.teamId && canWriteToTeam(team.id))
     .sort((a, b) => a.name.localeCompare(b.name));
   return (
     <>
@@ -280,12 +324,10 @@ export const IssueSearchPanel = observer(function IssueSearchPanel({
 /** Descendants-and-self of `issueId`: the set a parent picker must hide. */
 export function useParentExclusions(issueId: string): ReadonlySet<string> {
   const { issueStore } = useStore();
-  // biome-ignore lint/correctness/useExhaustiveDependencies: pool.size is the reactive trigger per repo convention
-  return useMemo(() => {
-    const ids = collectDescendantIds(issueStore.pool.values(), issueId);
-    ids.add(issueId);
-    return ids;
-  }, [issueId, issueStore.pool.size]);
+  // Not memoized: re-parenting changes the answer without changing the pool's size.
+  const ids = collectDescendantIds(issueStore.pool.values(), issueId);
+  ids.add(issueId);
+  return ids;
 }
 
 /** Title box that creates a sub-issue inheriting the parent's project and cycle. */

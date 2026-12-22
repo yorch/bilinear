@@ -6,6 +6,8 @@ import type { ImportMapping } from '../../services/import.service';
 import type { GraphQLContext } from '../context';
 import { mapServiceError } from '../types/errors';
 
+const CSV_IMPORT_ERRORS = { BAD_USER_INPUT: ['ImportInputError'] } as const;
+
 const GITHUB_IMPORT_ERRORS = {
   BAD_USER_INPUT: [
     'GithubInvalidRepoError',
@@ -54,9 +56,7 @@ export const importResolvers = {
           input.mapping,
         );
       } catch (err) {
-        throw new GraphQLError((err as Error).message, {
-          extensions: { code: 'BAD_USER_INPUT' },
-        });
+        mapServiceError(err, CSV_IMPORT_ERRORS);
       }
 
       // Emit one SyncAction per created issue so connected clients see the

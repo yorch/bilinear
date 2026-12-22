@@ -5,6 +5,7 @@ import { observer } from 'mobx-react-lite';
 import Link from 'next/link';
 import { useMemo } from 'react';
 import { InlineRetry } from '@/components/shared/inline-retry';
+import { SyncErrorState } from '@/components/shared/sync-error-state';
 import { Button } from '@/components/ui/button';
 import { CollapsibleGroup } from '@/components/ui/collapsible-group';
 import { EmptyState } from '@/components/ui/empty-state';
@@ -12,6 +13,7 @@ import { ProgressBar } from '@/components/ui/progress-bar';
 import { RowsSkeleton } from '@/components/ui/skeleton';
 import { UserAvatar } from '@/components/ui/user-avatar';
 import { useFormatters } from '@/hooks/use-formatters';
+import { useOrgRole } from '@/hooks/use-org-role';
 import { useRetryableFetch } from '@/hooks/use-retryable-fetch';
 import { useTranslations } from '@/hooks/use-translations';
 import { gqlQuery } from '@/lib/graphql';
@@ -46,12 +48,12 @@ export const ProjectListView = observer(function ProjectListView({
   const t = useTranslations();
   const { projectStore, syncStore, uiStore } = useStore();
   const projects = projectStore.all;
+  const { canWriteContent } = useOrgRole();
   const bootstrapping = syncStore.status === 'idle' || syncStore.status === 'bootstrapping';
 
   // Sorted by target date (soonest first, undated last) so the order is
   // legible; the store's own order is priority-then-created, which reads as
   // arbitrary in a list that shows dates.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: pool.size is the intentional reactive trigger
   const sorted = useMemo(
     () =>
       [...projects].sort((a, b) => {
@@ -59,7 +61,7 @@ export const ProjectListView = observer(function ProjectListView({
         const bd = toDateOnly(b.targetDate) ?? '9999-99-99';
         return ad === bd ? a.name.localeCompare(b.name) : ad.localeCompare(bd);
       }),
-    [projectStore.pool.size, projects],
+    [projects],
   );
   const activeProjects = useMemo(
     () => sorted.filter(p => projectListGroup(p.statusType) === 'active'),
@@ -106,15 +108,19 @@ export const ProjectListView = observer(function ProjectListView({
           // Not "No projects yet": the pool is empty only because the bootstrap
           // hasn't landed, and a populated workspace would flash the empty CTA.
           <RowsSkeleton count={6} />
+        ) : projects.length === 0 && syncStore.status === 'error' ? (
+          <SyncErrorState message={t('common.somethingWentWrong')} />
         ) : projects.length === 0 ? (
           <EmptyState
             action={
-              <Button onClick={() => uiStore.openCreateProjectModal()} size="sm" type="button">
-                <Plus className="h-3.5 w-3.5" />
-                {t('projects.newProject')}
-              </Button>
+              canWriteContent && (
+                <Button onClick={() => uiStore.openCreateProjectModal()} size="sm" type="button">
+                  <Plus className="h-3.5 w-3.5" />
+                  {t('projects.newProject')}
+                </Button>
+              )
             }
-            description={t('projects.createProjectPrompt')}
+            description={canWriteContent ? t('projects.createProjectPrompt') : undefined}
             icon={<Target className="h-5 w-5" />}
             title={t('projects.noProjectsYet')}
           />

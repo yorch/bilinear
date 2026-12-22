@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useMemo } from 'react';
-import { droppedLabelNamesOf } from '@/hooks/use-issue-update';
+import { droppedLabelNamesOf, withCloseTimestamps } from '@/hooks/use-issue-update';
 import { useTranslations } from '@/hooks/use-translations';
 import type { DBIssue } from '@/lib/db';
 import { ISSUE_UPDATE_MUTATION, ISSUES_BULK_UPDATE_MUTATION } from '@/lib/graphql-queries';
@@ -11,10 +11,33 @@ import { TransactionQueue } from '@/lib/transaction-queue';
 import { getErrorMessage } from '@/lib/utils';
 import { useStore } from '@/providers/store-provider';
 
+/** The server refuses a larger batch as a whole (`MAX_BULK_OPERATION`). */
+const BULK_CHUNK_SIZE = 200;
+
+/**
+ * `addLabelIds` / `removeLabelIds` are instructions to the server, not issue
+ * fields: turn them into each row's resulting `labelIds` before touching the store.
+ */
+function resolveLabelPatch(
+  issue: DBIssue | null,
+  patch: Record<string, unknown>,
+): Record<string, unknown> {
+  if (!('addLabelIds' in patch) && !('removeLabelIds' in patch)) {
+    return patch;
+  }
+  const { addLabelIds, removeLabelIds, ...rest } = patch;
+  const removed = new Set((removeLabelIds as string[] | undefined) ?? []);
+  const next = new Set([
+    ...(issue?.labelIds ?? []),
+    ...((addLabelIds as string[] | undefined) ?? []),
+  ]);
+  return { ...rest, labelIds: [...next].filter(id => !removed.has(id)) };
+}
+
 /**
  * Optimistic bulk issue-field update shared by the issue-list pages (team
  * page, my-issues): apply the patch to every id immediately, enqueue one
- * mutation for the batch, roll back + toast on failure, and reconcile with
+ * mutation per 200 ids, roll the failed batch back + toast on failure, and reconcile with
  * the server rows on success. Mirrors useIssueUpdate's single-issue shape.
  */
 export function useIssuesBulkUpdate(): (ids: string[], patch: Record<string, unknown>) => void {
@@ -55,7 +78,10 @@ export function useIssuesBulkUpdate(): (ids: string[], patch: Record<string, unk
           id,
           (isTeamMove
             ? { ...patch, ...teamMovePatch(issueStore.findById(id), patch.teamId as string) }
-            : patch) as Partial<DBIssue>,
+            : withCloseTimestamps(
+                resolveLabelPatch(issueStore.findById(id), patch),
+                workflowStateStore.findById(String(patch.stateId))?.type,
+              )) as Partial<DBIssue>,
         );
       }
       // A team move allocates a new number/identifier per issue and remaps its
@@ -126,29 +152,38 @@ export function useIssuesBulkUpdate(): (ids: string[], patch: Record<string, unk
         }
         return;
       }
-      txQueue.enqueue(
-        ISSUES_BULK_UPDATE_MUTATION,
-        { ids, input: patch },
-        {
-          onError: err => {
-            toast.error(getErrorMessage(err, t('issues.bulkUpdateFailed')));
-            for (const { id, snapshot } of snapshots) {
-              if (snapshot) {
-                issueStore.optimisticUpdate(id, snapshot);
+      // Each batch rolls back on its own, so one refusal doesn't undo the rows
+      // the server already accepted; the user still sees a single toast.
+      let toasted = false;
+      for (let start = 0; start < snapshots.length; start += BULK_CHUNK_SIZE) {
+        const chunk = snapshots.slice(start, start + BULK_CHUNK_SIZE);
+        txQueue.enqueue(
+          ISSUES_BULK_UPDATE_MUTATION,
+          { ids: chunk.map(s => s.id), input: patch },
+          {
+            onError: err => {
+              if (!toasted) {
+                toasted = true;
+                toast.error(getErrorMessage(err, t('issues.bulkUpdateFailed')));
               }
-            }
+              for (const { id, snapshot } of chunk) {
+                if (snapshot) {
+                  issueStore.optimisticUpdate(id, snapshot);
+                }
+              }
+            },
+            onSuccess: data => {
+              const updated =
+                (data as { issuesBulkUpdate?: { issues?: DBIssue[] } })?.issuesBulkUpdate?.issues ??
+                [];
+              for (const issue of updated) {
+                issueStore.applySyncAction('U', issue.id, issue);
+              }
+            },
           },
-          onSuccess: data => {
-            const updated =
-              (data as { issuesBulkUpdate?: { issues?: DBIssue[] } })?.issuesBulkUpdate?.issues ??
-              [];
-            for (const issue of updated) {
-              issueStore.applySyncAction('U', issue.id, issue);
-            }
-          },
-        },
-      );
+        );
+      }
     },
-    [issueStore, teamMovePatch, txQueue, t],
+    [issueStore, teamMovePatch, txQueue, t, workflowStateStore],
   );
 }

@@ -654,7 +654,7 @@ describe('GithubImportService', () => {
       });
       deps.issue.create.mockRejectedValueOnce(new Error('boom'));
       const chunk = await run();
-      expect(chunk.errors).toEqual(['#1: boom']);
+      expect(chunk.errors).toEqual(['#1: could not be imported']);
       expect(chunk.createdIssues).toHaveLength(1);
     });
 
