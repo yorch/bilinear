@@ -1737,3 +1737,109 @@ deliberately not done.
 - Durations and averages ignore the locale's decimal separator.
 - Documents of a deleted team disappear live but are listed again after a
   reload; decide which is right.
+
+## 11. Open findings of the 2026-12-22 browser validation
+
+Eight validators, each as one kind of user, on a production build with real login
+emails. Duplicates are merged; the letters say who met it: **N** new user, **M**
+member, **L** team lead, **W** workspace admin, **G** guests and outsiders,
+**R** two people in real time, **P** platform admin and SSO owner, **A** phone,
+keyboard, screen reader and design. Four findings were fixed at once (see
+`CHANGELOG.md`). Causes come from reading the code unless marked *checked*.
+
+### 11.1 Critical and high
+
+| # | Finding | Who | Cause |
+| --- | --- | --- | --- |
+| 1 | **Text is lost when the collaboration server can't be reached.** An existing description or document opens empty, and what is typed replaces it. *Checked.* | R | `tiptap-editor.tsx`: seeded only in `onSynced`, while `onUpdate` saves regardless |
+| 2 | **An invited member can't work.** They join no team, can't create issues or join one, and public-team issues show errors and controls that fail. | N M R G | invites carry no team; reads use `requireTeamMember`; `canWriteToTeam` is used only by create and move |
+| 3 | **Notification email links open "Issue not found"** for everyone (`/issue/ENG-5`). *Checked.* | M G R | `issue/[id]/page.tsx` calls `findById` with an identifier |
+| 4 | **The emailed sign-in link drops `next`**, so an invitee lands on "Create your workspace". | N | the email link carries no return path |
+| 5 | **Deleting a workflow state strands its issues**: gone from the board and analytics, state not restorable. *Checked.* | L | `workflow-state.service.ts` `archive` never counts issues |
+| 6 | **Rollover rewrites history**: 1 of 5 done becomes "1/1, 100%". | L | `cycle.service.ts` moves `cycleId` and keeps no snapshot |
+| 7 | **Edits to an issue created offline are lost** on reconnect. *Checked.* | R | `use-issue-create.ts`: the row uses `temp-…`, the create sends another UUID |
+| 8 | **Typed text is discarded**: a rejected new issue, and an unsent comment when the panel closes. | M A R | `use-issue-create.ts` `onError`; comment composer keeps no draft |
+| 9 | **Forms open without focus**, so typing fires global shortcuts (stray issues, a quote posted twice). | M | `sub-issue-list.tsx`, `comment-card.tsx` `handleQuoteReply`, `issue-context-menu.tsx` |
+| 10 | **Relation type can't be chosen with the mouse**: the form closes. | M | `relations-section.tsx:336` |
+| 11 | **List-row label picker shows dots without names.** | A | `issue-row.tsx:388` |
+| 12 | **Comments and reactions don't appear live** on an open issue. | R M | `UNCACHED_MODELS` drops them, nothing refetches |
+| 13 | **A workspace guest with team role "member" can change team configuration** through the API, and roll over cycles in the UI. Breaks a decided rule. *Checked.* | G | configuration resolvers check only the team role; add `requireOrgNotGuest` |
+| 14 | **A failed SSO sign-in ends on raw JSON.** | P | `saml/callback/route.ts` |
+| 15 | **SAML signatures without the `ds:` prefix are refused**; some identity providers send that form. *Checked.* | P | regexes in `saml.service.ts:131-161`; read by namespace |
+| 16 | **An archived workspace can't be restored**, though the dialog promises it. *Checked.* | P | `restoreTenant` clears only the suspension |
+| 17 | **Workspace logo upload never shows** (404, and rendered nowhere). *Checked.* | W | `file.service.ts` treats the orphan file as unreadable |
+| 18 | **API key creation and revocation are not audited**; nor are workspace rename, automations, import and SCIM changes. | W P | no `auditLog` call; the filter offers them |
+| 19 | **A private team's project is visible to everyone**: name, updates and documents. Needs a decision. | G | projects are org-wide on purpose |
+
+### 11.2 Medium
+
+**Access and removal**
+- Removed members, and members of a suspended workspace, land on "Create your
+  workspace" without a word; a suspended user loops on the login form. (N W G R P)
+- A removed member's open tab gets live rows for up to 60 s. (N G R)
+- Guests and non-members see controls that fail: document editing and creation,
+  New issue, Members' automation and import forms, "Owner" in an admin's menu. (N G W M)
+- Ownership is granted or taken in one click, with no confirmation. (W)
+- Switching workspace keeps the old path: "Team not found". (N)
+- New issue on a team you are not in silently targets another team. (M G)
+
+**Documents, comments, mentions**
+- Opening a document saves it, so "Updated" means "last opened"; viewers see
+  "Save failed". `tiptap-editor.tsx` `onUpdate` fires for the initial sync. (G)
+- Mentions in descriptions and documents notify nobody; a mention of a subscriber
+  is filed as an ordinary comment. (M L)
+- Collaborator carets read "User: 1486079367" (`CollaborationCaret.configure`
+  gets no `user`). (R L)
+- Ctrl+Enter doesn't post a comment. (M R)
+- Ticking a checklist box in a description opens the editor and loses the tick. (M)
+- No description history. Links typed without `https://` point into the app. (R)
+- Workspace docs page has no nav entry, and no create button once it has docs. (L)
+
+**Issues, cycles, views**
+- Converted comment lands in Triage although members skip it. (M)
+- Cycle picker lists the farthest cycle first, the active one last. (M A)
+- Cycle numbers: "133% of total" carried over; first-day work counted as 100%
+  scope creep. (L)
+- Saved view "Manual order" ignores the manual order; sharing can't be changed
+  after saving. (M)
+- Duplicate state and label names accepted; unsaved team settings dropped on
+  navigation. (L)
+- `I` and `Ctrl+.` are in the shortcuts help but do nothing. (A)
+
+**Administration**
+- CSV import: bad values silently defaulted, skipped rows unexplained, a second
+  click imports everything again, no undo. (W)
+- Automation rules can't be edited; one that can't apply still counts as a run. (W)
+- SAML form accepts a certificate that isn't one, hides why a save failed, has an
+  unused "IDP Metadata URL", and can't be tested before it is on for everyone. (W P)
+- Editing one plan limit stores all five, with no reset. (P)
+- Platform audit log omits what changed; impersonated actions are not logged
+  although the banner says so. (P)
+- SSO start without SSO redirects to `http://0.0.0.0:<port>` (built from
+  `req.url`; use `APP_URL`). (P G)
+- No delete workspace, session list, or UI to create a workspace label. (W)
+
+**Layout and accessibility**
+- Clipped pickers: triage assignee and label, Members role menu, list-row status
+  menu, workspace switcher under the group header. (M R P)
+- Project page scrolls sideways on phones; the active cycle's name vanishes. (A)
+- Selects have no focus ring and an incomplete name; editors and the comment menu
+  have none; keyboard drag reads UUIDs aloud. (A M)
+- React hydration error #418, intermittent, no visible effect, met by five
+  validators. Cause unknown. (N A G R P)
+
+**Offline and speed**
+- Offline navigation can leave the app; comments aren't queued; no offline sign
+  for up to 75 s; a closed tab's queue waits for a reload. (R)
+- Board drag stutters at 1,500 issues (all cards rendered). (R)
+- Inbox badge lags up to 60 s. (R)
+
+### 11.3 Low, worth batching
+
+Pasting a code with a space gives five digits (N, medium); archived issues look
+normal; toasts cover Save; new-cycle default dates overlap automatic cycles; the
+inbox has no keyboard use, archive or delete; filters aren't in the URL; no "+" on
+board columns; "Manual order" lists can't be dragged; pasted headings stay raw;
+"links will stop working" is untrue for a changed workspace URL; literal `{key}`
+in the create-team dialog; Spanish uses "En curso" for two different things; a
+read-only API key's refused write answers HTTP 500; XML escapes in SSO names.
