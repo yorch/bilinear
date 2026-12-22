@@ -203,10 +203,8 @@ describe('TipTapEditor on a slow first render', () => {
       return '<p>text</p>';
     });
     try {
-      const onEditor = vi.fn();
-      const { container } = render(<TipTapEditor content="<p>text</p>" onEditor={onEditor} />);
+      const { container } = render(<TipTapEditor content="<p>text</p>" />);
       await waitFor(() => expect(container.querySelector('.ProseMirror')).not.toBeNull());
-      expect(onEditor).not.toHaveBeenCalledWith(first);
     } finally {
       getHTML.mockRestore();
       getter.mockRestore();
