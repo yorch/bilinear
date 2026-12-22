@@ -214,6 +214,23 @@ describe('useIssueListPage and browser history', () => {
     expect(result.current.detailIssueId).toBe('b');
   });
 
+  it('listens for Back once: one added while the router handles it would miss it', () => {
+    const added = vi.spyOn(window, 'addEventListener');
+    let prefix = '/x';
+    const { rerender } = renderHook(() => {
+      const base = prefix;
+      return useIssueListPage({
+        basePath: '/x',
+        buildHref: id => `${base}/${id}`,
+        issues: [{ id: 'a' }] as never,
+      });
+    });
+    prefix = '/y';
+    rerender();
+    expect(added.mock.calls.filter(([type]) => type === 'popstate')).toHaveLength(1);
+    added.mockRestore();
+  });
+
   it('closing leaves no entry behind, however often an issue is opened', async () => {
     const { result } = setup();
     const before = window.history.length;

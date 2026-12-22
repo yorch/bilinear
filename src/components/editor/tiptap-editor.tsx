@@ -169,6 +169,13 @@ async function insertPastedImage(
           editorRef.current?.chain().focus().setImage({ src: json.url }).run();
           return;
         }
+      } else if (
+        ((await res.json().catch(() => null)) as { code?: string } | null)?.code ===
+        'CONTENT_MISMATCH'
+      ) {
+        // Not a picture, so embedding it would only show a broken one.
+        toast.error(IMAGE_UPLOAD_FAILED_MESSAGE.current);
+        return;
       }
       uploadFailed = true;
     } catch {
@@ -622,17 +629,21 @@ function EditorSurface({
     },
   });
 
+  // TipTap destroys an editor that has not mounted within a millisecond of being
+  // created, which a slow first render reaches, and makes another in its own
+  // effect. These effects then run once with the destroyed one: it has no schema,
+  // and touching it throws. They run again with the replacement.
   const onEditorRef = useRef(onEditor);
   onEditorRef.current = onEditor;
   useEffect(() => {
     editorRef.current = editor;
-    if (editor) {
+    if (editor && !editor.isDestroyed) {
       onEditorRef.current?.(editor);
     }
   }, [editor]);
 
   useEffect(() => {
-    if (editor && editor.isEditable !== editable) {
+    if (editor && !editor.isDestroyed && editor.isEditable !== editable) {
       editor.setEditable(editable, false);
     }
   }, [editor, editable]);
@@ -641,7 +652,7 @@ function EditorSurface({
   // someone who has typed: there it is usually the echo of an older save. Emptied
   // is always meant (a comment was posted).
   useEffect(() => {
-    if (!editor || room || typeof content !== 'string') {
+    if (!editor || editor.isDestroyed || room || typeof content !== 'string') {
       return;
     }
     if (editor.getHTML() !== content && (!(editor.isFocused && touchedRef.current) || !content)) {

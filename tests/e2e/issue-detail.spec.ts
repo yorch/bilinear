@@ -49,6 +49,17 @@ test.describe('Issue Detail Panel', () => {
     await expect(panel).not.toBeVisible();
   });
 
+  test('browser Back closes the panel and returns to the list', async ({ page }) => {
+    const list = page.url();
+    await titleButton(page, SEED_TITLE).click();
+    const panel = page.getByTestId('issue-detail-panel');
+    // The description editor too: the first one after a load once crashed the view.
+    await expect(panel.locator('.ProseMirror').first()).toBeVisible();
+    await page.goBack();
+    await expect(panel).not.toBeVisible();
+    expect(page.url()).toBe(list);
+  });
+
   test('inline title edit persists the change', async ({ page }) => {
     // Create a throwaway issue we are willing to mutate so we don't pollute
     // seeded data shared with other parallel tests.

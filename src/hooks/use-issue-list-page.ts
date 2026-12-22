@@ -196,12 +196,17 @@ export function useIssueListPage({
     [onOpen, showDetail, writeOpenIssue],
   );
 
+  // Subscribed once. Next's own `popstate` listener runs first and re-renders the
+  // page there and then, so a listener that this effect replaced on that render
+  // would be added during the event and never hear it.
+  const writeOpenIssueRef = useRef(writeOpenIssue);
+  writeOpenIssueRef.current = writeOpenIssue;
   useEffect(() => {
     const onPopState = () => {
       if (goingBackRef.current) {
         goingBackRef.current = false;
         if (detailIdRef.current) {
-          writeOpenIssue(detailIdRef.current);
+          writeOpenIssueRef.current(detailIdRef.current);
         }
         return;
       }
@@ -209,7 +214,7 @@ export function useIssueListPage({
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
-  }, [showDetail, writeOpenIssue]);
+  }, [showDetail]);
 
   // Back from another page to the list with an issue open.
   useEffect(() => {

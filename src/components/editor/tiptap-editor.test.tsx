@@ -182,3 +182,34 @@ describe('suggestionPopupHost', () => {
     expect(at('out')).toBe(document.body);
   });
 });
+
+describe('TipTapEditor on a slow first render', () => {
+  it('survives the editor TipTap destroyed before it mounted', async () => {
+    // TipTap gives an editor one millisecond to mount, then destroys it and makes
+    // another; the effects of the first commit still get the destroyed one.
+    const { Editor: CoreEditor } = await import('@tiptap/react');
+    const getter = vi.spyOn(CoreEditor.prototype, 'isDestroyed', 'get');
+    let first: Editor | undefined;
+    getter.mockImplementation(function (this: Editor) {
+      first ??= this;
+      return this === first;
+    });
+    const getHTML = vi.spyOn(CoreEditor.prototype, 'getHTML').mockImplementation(function (
+      this: Editor,
+    ) {
+      if (this === first) {
+        throw new TypeError("Cannot read properties of null (reading 'cached')");
+      }
+      return '<p>text</p>';
+    });
+    try {
+      const onEditor = vi.fn();
+      const { container } = render(<TipTapEditor content="<p>text</p>" onEditor={onEditor} />);
+      await waitFor(() => expect(container.querySelector('.ProseMirror')).not.toBeNull());
+      expect(onEditor).not.toHaveBeenCalledWith(first);
+    } finally {
+      getHTML.mockRestore();
+      getter.mockRestore();
+    }
+  });
+});
