@@ -502,7 +502,9 @@ export class AnalyticsService {
           }),
         ]);
 
-        const cycleTimeRows = await this.prisma.$queryRaw<Array<{ avg_days: number | null }>>`
+        const cycleTimeRows = await this.prisma.$queryRaw<
+          Array<{ avg_days: number | null }>
+        >(Prisma.sql`
           SELECT AVG(EXTRACT(EPOCH FROM (completed_at - started_at)) / 86400.0) AS avg_days
           FROM issues
           WHERE team_id = ${team.id}::uuid
@@ -510,7 +512,7 @@ export class AnalyticsService {
             AND started_at IS NOT NULL
             AND completed_at > started_at
             AND ${COUNTED_IN_HISTORY_SQL}
-        `;
+        `);
 
         return {
           avgCycleTimeDays: Number(cycleTimeRows[0]?.avg_days ?? 0),

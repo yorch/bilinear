@@ -37,7 +37,7 @@ export function withScim<P extends { id?: string } = Record<string, never>>(
 ) {
   return withRequestContext(
     `scim/${route}`,
-    async (req: NextRequest, { params }: { params: Promise<P> }) => {
+    async (req: NextRequest, { params }: { params: Promise<P> | undefined }) => {
       const bearer = req.headers.get('authorization')?.match(/^Bearer\s+(.+)$/i)?.[1];
       if (!bearer) {
         return scimError(401, 'Missing Bearer token');
@@ -48,7 +48,8 @@ export function withScim<P extends { id?: string } = Record<string, never>>(
       }
       bindRequestContext({ orgId: auth.orgId });
 
-      const resolved = await params;
+      // Next passes no params at all to a route without a dynamic segment.
+      const resolved = (await params) ?? ({} as P);
       if (resolved.id !== undefined && !UUID_RE.test(resolved.id)) {
         return scimError(404, 'Resource not found');
       }

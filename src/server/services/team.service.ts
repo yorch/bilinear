@@ -427,7 +427,7 @@ export class TeamService {
       const to = pickStateForTeamMove(from, targetStates, updatedTarget.defaultIssueStateId);
       return Prisma.sql`(${from.id}::uuid, ${from.type}::text, ${to?.id}::uuid, ${to?.type}::text)`;
     });
-    const movedCount = await tx.$executeRaw`
+    const movedCount = await tx.$executeRaw(Prisma.sql`
       WITH state_map (from_id, from_type, to_id, to_type) AS (VALUES ${Prisma.join(stateMap)}),
       numbered AS (
         SELECT "id", ${firstNumber}::int - 1 + (row_number() OVER (ORDER BY "number"))::int AS num
@@ -453,7 +453,7 @@ export class TeamService {
           WHEN m.to_type = 'canceled' THEN now() END,
         "updated_at" = now()
       FROM numbered n, state_map m
-      WHERE i."id" = n."id" AND m.from_id = i."state_id"`;
+      WHERE i."id" = n."id" AND m.from_id = i."state_id"`);
     if (movedCount > count) {
       // Issues restored since the count took numbers past the ones reserved; the
       // counter must cover them or every later create in the target collides.

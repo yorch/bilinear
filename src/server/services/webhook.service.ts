@@ -17,6 +17,7 @@ import { type ConfigReader, DEFAULTS_ONLY_CONFIG } from '../config/reader';
 import { env } from '../lib/env';
 import { MAX_WEBHOOK_NAME_LENGTH } from '../lib/limits';
 import { childLogger } from '../lib/logger';
+import { stripPrivateUserFields } from '../lib/private-user-fields';
 import { SYNC_PAYLOAD_OMITTED_FIELDS } from './sync.service';
 
 const log = childLogger({ module: 'webhook' });
@@ -883,7 +884,9 @@ export class WebhookService {
   private buildPayload(deliveryId: string, orgId: string, event: string, data: object) {
     return {
       data: Object.fromEntries(
-        Object.entries(data).filter(([field]) => !PAYLOAD_OMITTED_FIELDS.has(field)),
+        Object.entries(stripPrivateUserFields(data)).filter(
+          ([field]) => !PAYLOAD_OMITTED_FIELDS.has(field),
+        ),
       ),
       // Stable id matching the X-Bilinear-Delivery header. Receivers can
       // use it for at-least-once delivery deduplication (we may retry).

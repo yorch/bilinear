@@ -732,6 +732,46 @@ describe('SyncService — atomic write helpers', () => {
     expect(payloads[1]).toEqual({ id: modelId, title: 'y' });
   });
 
+  it('strips private user columns from every nested user, on write and on read', async () => {
+    const secrets = {
+      calendarFeedToken: 'feed-secret',
+      githubId: 'gh',
+      googleId: 'go',
+      isPlatformAdmin: true,
+      passwordHash: 'hash',
+    };
+    const ben = { displayName: 'Ben', id: 'ben', ...secrets };
+    const comment = {
+      author: ben,
+      createdAt: new Date('2026-12-22T00:00:00.000Z'),
+      id: 'c1',
+      replies: [{ author: ben, reactions: [{ emoji: '👍', user: ben }] }],
+    };
+    const clean = { displayName: 'Ben', id: 'ben' };
+    const expected = {
+      author: clean,
+      createdAt: '2026-12-22T00:00:00.000Z',
+      id: 'c1',
+      replies: [{ author: clean, reactions: [{ emoji: '👍', user: clean }] }],
+    };
+    // The stored row still holds them, as rows written before the strip do.
+    const stored = JSON.parse(JSON.stringify(comment));
+    const raw = vi.fn().mockResolvedValue([makeRawRow(BigInt(15), '1500', { data: stored })]);
+
+    const row = await svc.recordSyncAction(
+      { $queryRaw: raw } as never,
+      TEST_ORG.id,
+      'I',
+      'Comment',
+      'c1',
+      comment,
+    );
+
+    const [[q]] = raw.mock.calls;
+    expect(JSON.parse((q as { values: unknown[] }).values[4] as string)).toEqual(expected);
+    expect(row.data).toEqual(expected);
+  });
+
   // The Organization entry in SYNC_PAYLOAD_OMITTED_FIELDS is gone along with
   // the `authSettings`/`securitySettings` columns it existed to hide. Org
   // configuration now lives in `settings`, which is never part of a synced

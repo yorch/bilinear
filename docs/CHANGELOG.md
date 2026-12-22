@@ -17,6 +17,37 @@ Conventions elsewhere live in [`PATTERNS.md`](PATTERNS.md); open findings live i
 
 ---
 
+## Recently shipped (2026-12-22, fixes from the browser validation)
+
+Eight validators used a production build as different people. These could not
+wait for the rest of their findings.
+
+### Three regressions from the review below, seen only in a production build
+
+- **Workspace analytics, and deleting a team while moving its issues, answered
+  500.** Both nested a `Prisma.sql` fragment inside a tagged `$queryRaw`. The
+  production build holds several copies of the Prisma runtime and shares one
+  global client between them, so the client did not recognise the caller's
+  fragment and bound it as a JSON parameter. Unit tests, dev and the e2e suite
+  load one copy, so all were green. Build the whole query with `Prisma.sql` and
+  pass it as an argument; `raw-sql-nesting.test.ts` rejects the other form.
+- **Every SCIM list and create call answered 500.** Next hands a route without a
+  dynamic segment `params: undefined`; `withScim` read `.id` from it. The test
+  passed `{}`, which Next never does, and now passes what Next passes.
+
+### A comment or reaction no longer carries its author's private columns
+
+Older than the review. The rows were synced with their `author`/`user` relation
+whole, so every member of the workspace received `calendarFeedToken` (a working
+secret), `passwordHash` and the OAuth ids; `comment.created` webhooks sent them
+outside. `USER_SYNC_OMIT` covered only top-level `User` rows.
+`stripPrivateUserFields` now removes them at any depth, when a SyncAction is
+written, when one is read (stored rows still hold them) and in webhook payloads.
+**Calendar feed tokens of anyone who commented or reacted should be treated as
+exposed to their workspace and regenerated.**
+
+---
+
 ## Recently shipped (2026-12-22, full platform review and remediation)
 
 Nine reviewers read the whole codebase by area, ten fixers worked on disjoint
