@@ -1,11 +1,14 @@
 'use client';
 
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import type { MentionItem } from '@/components/editor/mention-list';
 import { InlineRetry } from '@/components/shared/inline-retry';
 import { LoadingRegion, Skeleton } from '@/components/ui/skeleton';
+import { useCommentDraft } from '@/hooks/use-comment-draft';
+import { useDiscussionSync } from '@/hooks/use-discussion-sync';
 import { useRetryableFetch } from '@/hooks/use-retryable-fetch';
 import { useTranslations } from '@/hooks/use-translations';
+import { isBlankComment } from '@/lib/comment-drafts';
 import { gqlMutate, gqlQuery } from '@/lib/graphql';
 import {
   COMMENT_CREATE_MUTATION,
@@ -26,6 +29,8 @@ interface CommentThreadProps {
   issueId: string;
   mentionIssues?: MentionItem[];
   mentionUsers?: MentionItem[];
+  /** The viewer may read the discussion but not take part in it. */
+  readOnly?: boolean;
   teamId?: string;
 }
 
@@ -51,9 +56,11 @@ export function CommentThread({
   currentUserId,
   mentionIssues,
   mentionUsers,
+  readOnly = false,
 }: CommentThreadProps) {
   const t = useTranslations();
-  const [newComment, setNewComment] = useState('');
+  const [newComment, setNewComment, clearPosted] = useCommentDraft(issueId);
+  const postingRef = useRef(false);
   const [submitting, setSubmitting] = useState(false);
   const [showReplyTo, setShowReplyTo] = useState<string | null>(null);
 
@@ -74,6 +81,23 @@ export function CommentThread({
     [],
   );
 
+  useDiscussionSync(
+    ({ issueId: changed, model, modelId }) => {
+      if (model === 'IssueReaction') {
+        return false;
+      }
+      if (changed) {
+        return changed === issueId;
+      }
+      return comments
+        .flatMap(c => [c, ...c.replies])
+        .some(
+          c => (model === 'Comment' ? c : c.reactions.find(r => r.id === modelId))?.id === modelId,
+        );
+    },
+    () => void fetchComments({ background: true, silent: true }),
+  );
+
   /**
    * Returns `false` when the post was rejected, so the caller keeps the body the
    * user typed. `gqlMutate` throws on a GraphQL-level rejection (FORBIDDEN from
@@ -81,22 +105,34 @@ export function CommentThread({
    * `errors` set — silently destroying a long comment.
    */
   const submitComment = async (body: string, parentId?: string): Promise<boolean> => {
-    if (!body.trim() || body === '<p></p>') {
+    // A ref: a second Enter arrives before `submitting` has rendered.
+    if (isBlankComment(body) || postingRef.current) {
       return false;
     }
+    postingRef.current = true;
     setSubmitting(true);
     try {
       await gqlMutate(COMMENT_CREATE_MUTATION, {
         input: { body, issueId, parentId: parentId ?? null },
       });
-      setNewComment('');
-      setShowReplyTo(null);
+      if (parentId) {
+        setShowReplyTo(null);
+      } else {
+        clearPosted(body);
+      }
       await fetchComments({ silent: true });
       return true;
     } catch (err) {
-      toast.error(getErrorMessage(err, t('issueDetail.comments.failedToPost')));
+      // `fetch` rejects with a TypeError when it cannot reach the server; its
+      // message is the browser's and means nothing to the user.
+      toast.error(
+        navigator.onLine === false || err instanceof TypeError
+          ? t('issueDetail.comments.postOffline')
+          : getErrorMessage(err, t('issueDetail.comments.failedToPost')),
+      );
       return false;
     } finally {
+      postingRef.current = false;
       setSubmitting(false);
     }
   };
@@ -191,24 +227,34 @@ export function CommentThread({
           onUpdate={updated =>
             setComments(prev => updateCommentInTree(prev, updated.id, () => updated))
           }
+          readOnly={readOnly}
           showReplyTo={showReplyTo}
           teamId={teamId}
         />
       ))}
 
+      {readOnly && !loadError && comments.length === 0 && (
+        <p className="text-xs italic text-muted-foreground">{t('issueDetail.comments.empty')}</p>
+      )}
+
       {/* New comment composer */}
-      <div className="mt-4 border-t border-border pt-4">
-        <CommentComposer
-          issueId={issueId}
-          mentionIssues={mentionIssues}
-          mentionUsers={mentionUsers}
-          onChange={setNewComment}
-          onSubmit={body => submitComment(body)}
-          placeholder={t('issueDetail.comments.writePlaceholder')}
-          submitting={submitting}
-          value={newComment}
-        />
-      </div>
+      {!readOnly && (
+        <div className="mt-4 border-t border-border pt-4">
+          <CommentComposer
+            ariaLabel={t('issueDetail.comments.commentButton')}
+            issueId={issueId}
+            // One composer per issue: its editor must not carry over the text.
+            key={issueId}
+            mentionIssues={mentionIssues}
+            mentionUsers={mentionUsers}
+            onChange={setNewComment}
+            onSubmit={body => submitComment(body)}
+            placeholder={t('issueDetail.comments.writePlaceholder')}
+            submitting={submitting}
+            value={newComment}
+          />
+        </div>
+      )}
     </div>
   );
 }

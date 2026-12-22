@@ -3,17 +3,26 @@
 import { observer } from 'mobx-react-lite';
 import { useTranslations } from '@/hooks/use-translations';
 import { useStore } from '@/providers/store-provider';
+import type { SyncStore } from '@/stores/sync-store';
+
+/**
+ * Whether changes are reaching the server. The socket alone cannot say: when the
+ * network drops without closing it, it looks connected until its heartbeat
+ * times out.
+ */
+export function isLive(syncStore: SyncStore): boolean {
+  return syncStore.wsConnected && syncStore.status !== 'offline';
+}
 
 /** True when the pill would render — lets a caller reserve (or skip) its slot. */
 export function useShowConnectionStatus(): boolean {
   const { syncStore } = useStore();
   const bootstrapping = syncStore.status === 'idle' || syncStore.status === 'bootstrapping';
-  return !syncStore.wsConnected && !bootstrapping;
+  return !isLive(syncStore) && !bootstrapping;
 }
 
 /**
- * Presentational pill surfacing the WebSocket connection state syncStore
- * already tracks. Renders nothing while connected or during initial
+ * Presentational pill surfacing the connection state syncStore already tracks. Renders nothing while connected or during initial
  * bootstrap. Transition toasts live in ConnectionToasts (always mounted in
  * WorkspaceClient) — this pill remounts on sidebar collapse toggles.
  */
@@ -26,7 +35,7 @@ export const ConnectionStatus = observer(function ConnectionStatus({
   const t = useTranslations();
 
   const bootstrapping = syncStore.status === 'idle' || syncStore.status === 'bootstrapping';
-  if (syncStore.wsConnected || bootstrapping) {
+  if (isLive(syncStore) || bootstrapping) {
     return null;
   }
 

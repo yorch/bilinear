@@ -39,6 +39,8 @@ export { DELTA_PAGE_SIZE };
  * `propagate` in resolvers/setting.ts and docs/CONFIG_ASSESSMENT.md §4.3.
  */
 export const SYNC_PAYLOAD_OMITTED_FIELDS: Record<string, readonly string[]> = {
+  // Server-side bookkeeping behind the cycle statistics, which clients query.
+  Cycle: ['carriedIssueIds', 'completionSnapshot'],
   Document: ['contentState'],
   Issue: ['descriptionState'],
 };
@@ -75,6 +77,9 @@ const BOOTSTRAP_PROJECT_UPDATES_PER_PROJECT = 50;
  * Anything beyond is reachable online through `Project.updates`.
  */
 const BOOTSTRAP_PROJECT_UPDATES_TOTAL = 1000;
+
+/** Rows per multi-row insert; each binds five of the 65535 parameters allowed. */
+const SYNC_INSERT_CHUNK = 1000;
 
 export type SyncActionType = 'I' | 'U' | 'D' | 'A';
 
@@ -210,6 +215,21 @@ export const TEAM_BOUND_MODELS: ReadonlySet<string> = new Set([
   'TeamMembership',
   'WorkflowState',
 ]);
+
+/** Models that always hang off exactly one project and must carry its `projectId`. */
+export const PROJECT_BOUND_MODELS: ReadonlySet<string> = new Set([
+  'InitiativeProject',
+  'ProjectMilestone',
+  'ProjectUpdate',
+]);
+
+/**
+ * The scope, or how to read it. Callers that also read rows pass the function:
+ * the scope must be read AFTER the bootstrap cursor and AFTER a delta page, or
+ * a change of scope committed in between is neither applied to these rows nor
+ * replayed later.
+ */
+export type VisibilitySource = SyncVisibility | (() => Promise<SyncVisibility>);
 
 /** The key of an issue identifier (`SEC-12` -> `SEC`). */
 function identifierKey(identifier: string): string {
@@ -387,6 +407,36 @@ export class SyncService {
   }
 
   /**
+   * {@link recordSyncAction} for many rows of one model, in a single statement.
+   * The actions come back, and are numbered, in the order of `rows`.
+   */
+  async recordSyncActions(
+    client: SyncWriteClient,
+    orgId: string,
+    action: SyncActionType,
+    modelName: string,
+    rows: ReadonlyArray<{ id: string }>,
+  ): Promise<SyncActionRow[]> {
+    if (rows.length === 0) {
+      return [];
+    }
+    const payload = JSON.stringify(
+      rows.map(row => ({
+        data: stripPrivateUserFields(stripSyncPayload(modelName, row)),
+        id: row.id,
+      })),
+    );
+    const inserted = await client.$queryRaw<RawSyncActionRow[]>(Prisma.sql`
+      INSERT INTO "sync_actions" ("organization_id", "action", "model_name", "model_id", "data")
+      SELECT ${orgId}::uuid, ${action}, ${modelName}, (r.item->>'id')::uuid, r.item->'data'
+      FROM jsonb_array_elements(${payload}::jsonb) WITH ORDINALITY AS r(item, ord)
+      ORDER BY r.ord
+      RETURNING ${SYNC_ACTION_COLUMNS}
+    `);
+    return inserted.map(mapRow).sort((a, b) => (a.id < b.id ? -1 : 1));
+  }
+
+  /**
    * Broadcast an already-persisted SyncAction to the org's WebSocket clients.
    * Fire-and-forget — the DB row is the source of truth and delta sync fills
    * any gap from a failed publish, so awaiting here would add latency for no
@@ -427,6 +477,41 @@ export class SyncService {
   }
 
   /**
+   * {@link createSyncAction} for many rows of one org, in as few statements as
+   * the driver's parameter limit allows.
+   */
+  async createSyncActions(
+    orgId: string,
+    items: ReadonlyArray<{
+      action: SyncActionType;
+      data: object | null;
+      modelId: string;
+      modelName: string;
+    }>,
+  ): Promise<void> {
+    for (let i = 0; i < items.length; i += SYNC_INSERT_CHUNK) {
+      const values = items.slice(i, i + SYNC_INSERT_CHUNK).map(item => {
+        const payload = stripPrivateUserFields(stripSyncPayload(item.modelName, item.data));
+        return Prisma.sql`(
+          ${orgId}::uuid,
+          ${item.action},
+          ${item.modelName},
+          ${item.modelId}::uuid,
+          ${payload === null ? null : JSON.stringify(payload)}::jsonb
+        )`;
+      });
+      const rows = await this.prisma.$queryRaw<RawSyncActionRow[]>(Prisma.sql`
+        INSERT INTO "sync_actions" ("organization_id", "action", "model_name", "model_id", "data")
+        VALUES ${Prisma.join(values)}
+        RETURNING ${SYNC_ACTION_COLUMNS}
+      `);
+      for (const row of rows) {
+        this.publish(mapRow(row));
+      }
+    }
+  }
+
+  /**
    * @param visibility The caller's replication scope — see
    * `src/server/lib/sync-visibility.ts`. Two narrowings apply, mirroring the
    * rules every GraphQL resolver enforces per request:
@@ -443,11 +528,27 @@ export class SyncService {
    *   issues the caller created, OR issues the caller is assigned to — the
    *   same rule the top-level `issues` query and `Project.issues` apply.
    *
-   * An unrestricted scope (both arrays empty) adds no clauses at all,
+   * - `hiddenProjectIds`: neither those projects nor their milestones, updates,
+   *   documents or initiative links are returned. An issue keeps its
+   *   `projectId`; the id alone says nothing.
+   *
+   * An unrestricted scope (every array empty) adds no clauses at all,
    * preserving the plain org-wide read for ordinary members/admins/owners.
    */
-  async getBootstrapData(orgId: string, visibility: SyncVisibility) {
-    const { guestTeamIds, hiddenTeamIds, userId } = visibility;
+  async getBootstrapData(orgId: string, visibility: VisibilitySource) {
+    // Take the cursor BEFORE the scope and the (non-atomic,
+    // individually-snapshotted) entity reads below — never inside their
+    // `Promise.all`. Under READ COMMITTED each query gets its own snapshot, so a
+    // transaction that commits DURING bootstrap could otherwise land in the
+    // cursor (settled by the cursor read) yet be absent from an entity read that
+    // snapshotted earlier — and delta, which reads strictly after the cursor,
+    // would never re-fetch it. Reading the cursor first guarantees it sits at or
+    // below every entity snapshot: any transaction still in flight at cursor
+    // time has `xact_id` ABOVE the cursor (the fence excludes it from the max),
+    // so the first delta re-reads it, closing the bootstrap→delta gap.
+    const bootstrapCursor = await this.latestSettledCursor(orgId);
+    const { guestTeamIds, hiddenProjectIds, hiddenTeamIds, userId } =
+      typeof visibility === 'function' ? await visibility() : visibility;
     const guestVisibilityClause =
       guestTeamIds.length > 0
         ? {
@@ -489,18 +590,17 @@ export class SyncService {
     };
     const onLiveTeamOrWorkspace = { OR: [{ teamId: null }, onLiveTeam] };
 
-    // Take the cursor BEFORE the (non-atomic, individually-snapshotted) entity
-    // reads below — never inside their `Promise.all`. Under READ COMMITTED each
-    // query gets its own snapshot, so a transaction that commits DURING
-    // bootstrap could otherwise land in the cursor (settled by the cursor read)
-    // yet be absent from an entity read that snapshotted earlier — and delta,
-    // which reads strictly after the cursor, would never re-fetch it. Reading
-    // the cursor first guarantees it sits at or below every entity snapshot:
-    // any transaction still in flight at cursor time has `xact_id` ABOVE the
-    // cursor (the fence excludes it from the max), so the first delta re-reads
-    // it, closing the bootstrap→delta gap. Costs one sequential round-trip, the
-    // same shape the former `watermark()` pre-fetch had.
-    const bootstrapCursor = await this.latestSettledCursor(orgId);
+    const visibleProject = {
+      archivedAt: null,
+      organizationId: orgId,
+      trashed: false,
+      ...(hiddenProjectIds.length > 0 ? { id: { notIn: hiddenProjectIds } } : {}),
+    };
+    // For rows with a nullable `projectId`; see `teamVisibleOrWorkspace`.
+    const projectVisibleOrNone =
+      hiddenProjectIds.length > 0
+        ? { AND: [{ OR: [{ projectId: null }, { projectId: { notIn: hiddenProjectIds } }] }] }
+        : {};
 
     const [
       organizations,
@@ -567,7 +667,12 @@ export class SyncService {
         }),
       }),
       this.prisma.workflowState.findMany({
-        where: { archivedAt: null, ...onLiveTeam },
+        // An archived state that still holds issues is shipped with them, or
+        // they would render without a status in no board column.
+        where: {
+          OR: [{ archivedAt: null }, { issues: { some: { archivedAt: null, trashed: false } } }],
+          ...onLiveTeam,
+        },
       }),
       this.prisma.issueLabel.findMany({
         where: { archivedAt: null, organizationId: orgId, ...onLiveTeamOrWorkspace },
@@ -582,22 +687,23 @@ export class SyncService {
         },
       }),
       this.prisma.cycle.findMany({
+        omit: { carriedIssueIds: true, completionSnapshot: true },
         where: { archivedAt: null, organizationId: orgId, ...onLiveTeam },
       }),
       this.prisma.document.findMany({
         // contentState is the analogous YJS blob for documents — same
         // over-fetch reasoning as Issue.descriptionState above.
         omit: { contentState: true },
-        where: { archivedAt: null, organizationId: orgId, ...teamVisibleOrWorkspace },
-      }),
-      this.prisma.project.findMany({
-        where: { archivedAt: null, organizationId: orgId, trashed: false },
-      }),
-      this.prisma.projectMilestone.findMany({
         where: {
           archivedAt: null,
-          project: { archivedAt: null, organizationId: orgId, trashed: false },
+          organizationId: orgId,
+          ...teamVisibleOrWorkspace,
+          ...projectVisibleOrNone,
         },
+      }),
+      this.prisma.project.findMany({ where: visibleProject }),
+      this.prisma.projectMilestone.findMany({
+        where: { archivedAt: null, project: visibleProject },
       }),
       // Read through the project relation so the cap applies PER PROJECT
       // (Prisma runs a nested `take` once per parent row) instead of once
@@ -613,7 +719,7 @@ export class SyncService {
             where: { archivedAt: null },
           },
         },
-        where: { archivedAt: null, organizationId: orgId, trashed: false },
+        where: visibleProject,
       }),
       this.prisma.customView.findMany({
         // An unshared view is its creator's alone. `AND`, not a top-level `OR`:
@@ -665,7 +771,10 @@ export class SyncService {
         where: { archivedAt: null, organizationId: orgId },
       }),
       this.prisma.initiativeProject.findMany({
-        where: { initiative: { archivedAt: null, organizationId: orgId } },
+        where: {
+          initiative: { archivedAt: null, organizationId: orgId },
+          ...(hiddenProjectIds.length > 0 ? { projectId: { notIn: hiddenProjectIds } } : {}),
+        },
       }),
       // The VIEWER's pending reminders only — per-user rows (PER_USER_MODELS),
       // scoped by `userId` here exactly as the delta/WS paths scope by payload —
@@ -844,7 +953,7 @@ export class SyncService {
     fromCursor: DeltaCursor,
     toCursor: DeltaCursor | undefined,
     limit: number,
-    visibility: SyncVisibility,
+    visibility: VisibilitySource,
   ): Promise<{
     actions: SyncActionRow[];
     hasMore: boolean;
@@ -908,7 +1017,10 @@ export class SyncService {
     const last = page[page.length - 1];
     const nextCursor = last ? encodeCursor(last.xactId, last.id) : null;
 
-    const actions = await this.filterVisibleActions(page, visibility);
+    const actions = await this.filterVisibleActions(
+      page,
+      typeof visibility === 'function' ? await visibility() : visibility,
+    );
     return { actions, hasMore, nextCursor, staleCursor: false };
   }
 
@@ -924,6 +1036,11 @@ export class SyncService {
    * - A `Team` row for a hidden team is rewritten to a delete so a client
    *   that held the team before it went private drops it, instead of being
    *   silently starved of updates while keeping a stale copy.
+   * - A `Project` row for a hidden project becomes a delete too, marked
+   *   `{ hidden: true }` so the client knows to reload the rest of what it holds
+   *   for the project; an insert is dropped. Any other row carrying the
+   *   `projectId` of a hidden project is dropped, except an Issue, where the bare
+   *   id reveals nothing.
    * - Any row carrying `teamId` (Issue, Cycle, WorkflowState, IssueTemplate,
    *   CustomView, Document, CustomFieldDefinition, …) is dropped when that
    *   team is hidden. `Issue` rows on a guest team additionally require the
@@ -958,6 +1075,7 @@ export class SyncService {
     const { userId } = visibility;
     const guestTeamSet = new Set(visibility.guestTeamIds);
     const hiddenTeamSet = new Set(visibility.hiddenTeamIds);
+    const hiddenProjectSet = new Set(visibility.hiddenProjectIds);
 
     const relatedIssueIds = new Set<string>();
     for (const row of rows) {
@@ -1045,6 +1163,21 @@ export class SyncService {
         }
         continue;
       }
+      if (row.modelName === 'Project') {
+        if (!hiddenProjectSet.has(row.modelId)) {
+          out.push(row);
+        } else if (row.action !== 'I') {
+          out.push({ ...row, action: 'D', data: { hidden: true } });
+        }
+        continue;
+      }
+      if (
+        row.modelName !== 'Issue' &&
+        typeof data.projectId === 'string' &&
+        hiddenProjectSet.has(data.projectId)
+      ) {
+        continue;
+      }
       // A user's own membership row always reaches them, above all the one that
       // locks them out: it is what tells their client to reload what it holds.
       if (row.modelName === 'TeamMembership' && data.userId === userId) {
@@ -1071,6 +1204,9 @@ export class SyncService {
           continue;
         }
         if (TEAM_BOUND_MODELS.has(row.modelName) && typeof data.teamId !== 'string') {
+          continue;
+        }
+        if (PROJECT_BOUND_MODELS.has(row.modelName) && typeof data.projectId !== 'string') {
           continue;
         }
       }

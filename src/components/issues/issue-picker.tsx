@@ -27,10 +27,11 @@ interface IssuePickerProps {
 
 const RECENT_COUNT = 5;
 
-function mostRecent(
+/** The most recently touched issues: what an issue search offers before anything is typed. */
+export function mostRecentIssues(
   issues: readonly DBIssue[],
-  excludeId: string | undefined,
-  excludeIds: ReadonlySet<string> | undefined,
+  excludeIds?: ReadonlySet<string>,
+  excludeId?: string,
 ): DBIssue[] {
   const top: DBIssue[] = [];
   for (const issue of issues) {
@@ -75,7 +76,7 @@ export const IssuePicker = observer(function IssuePicker({
   // the list without changing the size. One pass, no full sort: every mounted
   // picker re-runs this on any issue change, over thousands of issues.
   const recent = useMemo(
-    () => computed(() => mostRecent(issueStore.all, excludeId, excludeIds)),
+    () => computed(() => mostRecentIssues(issueStore.all, excludeIds, excludeId)),
     [excludeId, excludeIds, issueStore],
   ).get();
 

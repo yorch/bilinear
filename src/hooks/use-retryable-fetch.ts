@@ -1,8 +1,11 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { isPermissionError } from '@/lib/graphql';
 
 interface RefetchOptions {
+  /** Not asked for by the user, so failing again is not reported through `onError`. */
+  background?: boolean;
   /**
    * Skip flipping `loading` back to true — for a quiet background refresh
    * (e.g. re-syncing after a related mutation) rather than the initial or
@@ -109,7 +112,9 @@ export function useRetryableFetch<T>(
       } catch (err) {
         if (requestId === requestIdRef.current) {
           setFailure({ cause: err });
-          onErrorRef.current?.(err);
+          if (!opts?.background) {
+            onErrorRef.current?.(err);
+          }
         }
       } finally {
         if (requestId === requestIdRef.current) {
@@ -123,6 +128,29 @@ export function useRetryableFetch<T>(
   useEffect(() => {
     refetch();
   }, [refetch]);
+
+  // A load that failed offline, or because the issue it is about had not reached
+  // the server yet, can succeed once the browser reconnects or a queued write
+  // goes out. A refusal cannot.
+  useEffect(() => {
+    if (failure === null) {
+      return;
+    }
+    const retry = () => {
+      if (!isPermissionError(failure.cause)) {
+        void refetch({ background: true, silent: true });
+      }
+    };
+    const events = ['online', 'bilinear:transaction-drained'];
+    for (const name of events) {
+      window.addEventListener(name, retry);
+    }
+    return () => {
+      for (const name of events) {
+        window.removeEventListener(name, retry);
+      }
+    };
+  }, [refetch, failure]);
 
   return {
     // `failure === null`, not `failure?.cause ?? null` — the box exists precisely

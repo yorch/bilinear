@@ -22,9 +22,10 @@ import { LoadingRegion, Skeleton } from '@/components/ui/skeleton';
 import { Textarea } from '@/components/ui/textarea';
 import { useDocumentTitle } from '@/hooks/use-document-title';
 import { useFormatters } from '@/hooks/use-formatters';
+import { useOrgRole } from '@/hooks/use-org-role';
 import { useRetryableFetch } from '@/hooks/use-retryable-fetch';
 import { useTranslations } from '@/hooks/use-translations';
-import { getCycleDisplayName, isActiveCycle } from '@/lib/cycle-utils';
+import { getCycleDisplayName, isActiveCycle, lastCycleDay } from '@/lib/cycle-utils';
 import { gql, gqlMutate, gqlQuery } from '@/lib/graphql';
 import {
   CYCLE_ARCHIVE_MUTATION,
@@ -41,7 +42,7 @@ import { sortIssuesByState } from '@/lib/planning-utils';
 import { toast } from '@/lib/toast';
 import { TransactionQueue } from '@/lib/transaction-queue';
 import { cn, getErrorMessage, TOUCH_TARGET, TOUCH_TARGET_SQUARE } from '@/lib/utils';
-import { isViewerTeamGuest } from '@/lib/viewer-team-roles';
+import { canWriteToTeam, isViewerTeamGuest } from '@/lib/viewer-team-roles';
 import { useStore } from '@/providers/store-provider';
 
 interface CycleDetailViewProps {
@@ -132,6 +133,7 @@ export const CycleDetailView = observer(function CycleDetailView({
   const t = useTranslations();
   const { formatDate } = useFormatters();
   const router = useRouter();
+  const { isGuest } = useOrgRole();
 
   const txQueue = useMemo(() => new TransactionQueue(), []);
 
@@ -320,8 +322,21 @@ export const CycleDetailView = observer(function CycleDetailView({
   const isUpcoming = startsAtMs > now;
   const isCompleted = !isActive && !isUpcoming;
 
-  // Show rollover button for active cycles or cycles whose end date has passed
-  const showRollover = isActive || endsAtMs <= now;
+  // Cycles are team configuration, which guests of the team or the workspace
+  // may read but not change.
+  const canEdit = canWriteToTeam(cycle.teamId) && !isGuest;
+  const canRemoveIssues = canWriteToTeam(cycle.teamId) || isTeamGuest;
+
+  // Once completed, the progress above is the cycle's record and no longer says
+  // what is left in it.
+  const unfinishedCount = cycle.completedAt
+    ? cycleIssues.filter(i => {
+        const type = workflowStateStore.findById(i.stateId)?.type;
+        return type !== 'completed' && type !== 'canceled';
+      }).length
+    : scopeCount - completedCount;
+  const showRollover =
+    canEdit && (cycle.completedAt ? unfinishedCount > 0 : isActive || endsAtMs <= now);
 
   const statusLabel = isActive
     ? t('cycles.status.active')
@@ -349,9 +364,10 @@ export const CycleDetailView = observer(function CycleDetailView({
       CYCLE_UPDATE_MUTATION,
       { id: cycle.id, input: patch },
       {
-        onError: () => {
+        onError: err => {
           cycleStore.optimisticUpdate(cycle.id, previous);
-          toast.error(t(errorKey));
+          // The refusal names the cycle whose dates are in the way.
+          toast.error(getErrorMessage(err, t(errorKey)));
         },
         onSuccess: () => {
           if (successKey) {
@@ -384,19 +400,30 @@ export const CycleDetailView = observer(function CycleDetailView({
     );
   };
 
+  const savedStart = toDateInputValue(cycle.startsAt);
+  const savedEnd = toDateInputValue(lastCycleDay(cycle.endsAt).toISOString());
   const datesValid = isValidCycleRange(startValue, endValue);
 
   const handleSaveDates = () => {
     if (!datesValid) {
       return;
     }
+    setEditingDates(false);
+    // Only what was edited: a generated cycle starts and ends at UTC midnight,
+    // and resending an untouched day in local time would move it into its
+    // neighbour.
+    const patch: Partial<typeof cycle> = {};
     const startsAt = fromDateInputValue(startValue);
     const endsAt = fromDateInputValue(endValue, true);
-    setEditingDates(false);
-    if (!startsAt || !endsAt || (startsAt === cycle.startsAt && endsAt === cycle.endsAt)) {
-      return;
+    if (startsAt && startValue !== savedStart) {
+      patch.startsAt = startsAt;
     }
-    patchCycle({ endsAt, startsAt }, 'cycles.detail.updateDatesError', 'cycles.detail.datesSaved');
+    if (endsAt && endValue !== savedEnd) {
+      patch.endsAt = endsAt;
+    }
+    if (Object.keys(patch).length > 0) {
+      patchCycle(patch, 'cycles.detail.updateDatesError', 'cycles.detail.datesSaved');
+    }
   };
 
   const handleArchive = async () => {
@@ -457,56 +484,58 @@ export const CycleDetailView = observer(function CycleDetailView({
                 </span>
               </Button>
             )}
-            <SelectPopover
-              align="right"
-              disabled={acting}
-              panelClassName="min-w-[160px] py-1"
-              triggerChildren={<MoreHorizontal className="h-4 w-4" />}
-              triggerClassName={cn(
-                'rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground-secondary',
-                TOUCH_TARGET,
-              )}
-              triggerTitle={t('cycles.detail.moreActions')}
-            >
-              {close => (
-                <>
-                  {/* Below sm the header has no room for Roll over beside the title. */}
-                  {showRollover && (
+            {canEdit && (
+              <SelectPopover
+                align="right"
+                disabled={acting}
+                panelClassName="min-w-[160px] py-1"
+                triggerChildren={<MoreHorizontal className="h-4 w-4" />}
+                triggerClassName={cn(
+                  'rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground-secondary',
+                  TOUCH_TARGET,
+                )}
+                triggerTitle={t('cycles.detail.moreActions')}
+              >
+                {close => (
+                  <>
+                    {/* Below sm the header has no room for Roll over beside the title. */}
+                    {showRollover && (
+                      <button
+                        className={cn(POPOVER_ITEM_CLASS, 'sm:hidden')}
+                        disabled={rollingOver}
+                        onClick={() => {
+                          close();
+                          setConfirmAction('rollover');
+                        }}
+                        type="button"
+                      >
+                        {rollingOver ? t('cycles.detail.rollingOver') : t('cycles.detail.rollOver')}
+                      </button>
+                    )}
                     <button
-                      className={cn(POPOVER_ITEM_CLASS, 'sm:hidden')}
-                      disabled={rollingOver}
+                      className={POPOVER_ITEM_CLASS}
                       onClick={() => {
+                        setConfirmAction('archive');
                         close();
-                        setConfirmAction('rollover');
                       }}
                       type="button"
                     >
-                      {rollingOver ? t('cycles.detail.rollingOver') : t('cycles.detail.rollOver')}
+                      {t('cycles.detail.archive')}
                     </button>
-                  )}
-                  <button
-                    className={POPOVER_ITEM_CLASS}
-                    onClick={() => {
-                      setConfirmAction('archive');
-                      close();
-                    }}
-                    type="button"
-                  >
-                    {t('cycles.detail.archive')}
-                  </button>
-                  <button
-                    className={cn(POPOVER_ITEM_CLASS, 'text-danger-subtle-foreground')}
-                    onClick={() => {
-                      setConfirmAction('delete');
-                      close();
-                    }}
-                    type="button"
-                  >
-                    {t('cycles.detail.delete')}
-                  </button>
-                </>
-              )}
-            </SelectPopover>
+                    <button
+                      className={cn(POPOVER_ITEM_CLASS, 'text-danger-subtle-foreground')}
+                      onClick={() => {
+                        setConfirmAction('delete');
+                        close();
+                      }}
+                      type="button"
+                    >
+                      {t('cycles.detail.delete')}
+                    </button>
+                  </>
+                )}
+              </SelectPopover>
+            )}
           </>
         }
         leading={
@@ -543,12 +572,13 @@ export const CycleDetailView = observer(function CycleDetailView({
             />
           ) : (
             <button
-              className="text-sm font-semibold text-foreground hover:text-brand"
+              className="text-sm font-semibold text-foreground enabled:hover:text-brand"
+              disabled={!canEdit}
               onClick={() => {
                 setNameValue(cycle.name ?? '');
                 setEditingName(true);
               }}
-              title={t('cycles.detail.clickToEditName')}
+              title={canEdit ? t('cycles.detail.clickToEditName') : undefined}
               type="button"
             >
               {displayName}
@@ -560,9 +590,9 @@ export const CycleDetailView = observer(function CycleDetailView({
       <ConfirmDialog
         confirmLabel={t('cycles.detail.rollOver')}
         message={
-          serverProgress
+          serverProgress || cycle.completedAt
             ? t('cycles.detail.rolloverConfirm', {
-                count: scopeCount - completedCount,
+                count: unfinishedCount,
                 name: displayName,
               })
             : t('cycles.detail.rolloverConfirmUnknown', { name: displayName })
@@ -630,20 +660,25 @@ export const CycleDetailView = observer(function CycleDetailView({
               </div>
             ) : (
               <button
-                className="flex items-center gap-1.5 rounded px-1 py-0.5 hover:bg-muted"
+                className="flex items-center gap-1.5 rounded px-1 py-0.5 enabled:hover:bg-muted"
+                disabled={!canEdit}
                 onClick={() => {
-                  setStartValue(toDateInputValue(cycle.startsAt));
-                  setEndValue(toDateInputValue(cycle.endsAt));
+                  setStartValue(savedStart);
+                  setEndValue(savedEnd);
                   setEditingDates(true);
                 }}
-                title={t('cycles.detail.clickToEditDates')}
+                title={canEdit ? t('cycles.detail.clickToEditDates') : undefined}
                 type="button"
               >
                 <Calendar className="h-3.5 w-3.5 text-muted-foreground" />
                 <span className="text-xs text-muted-foreground">
                   {formatDate(cycle.startsAt, { day: 'numeric', month: 'short', year: 'numeric' })}{' '}
                   &rarr;{' '}
-                  {formatDate(cycle.endsAt, { day: 'numeric', month: 'short', year: 'numeric' })}
+                  {formatDate(lastCycleDay(cycle.endsAt), {
+                    day: 'numeric',
+                    month: 'short',
+                    year: 'numeric',
+                  })}
                 </span>
               </button>
             )}
@@ -668,6 +703,10 @@ export const CycleDetailView = observer(function CycleDetailView({
               rows={3}
               value={descriptionValue}
             />
+          ) : !canEdit ? (
+            cycle.description && (
+              <p className="mt-4 px-1 py-0.5 text-sm text-muted-foreground">{cycle.description}</p>
+            )
           ) : (
             <button
               className="mt-4 block w-full rounded px-1 py-0.5 text-left text-sm text-muted-foreground hover:bg-muted"
@@ -873,18 +912,20 @@ export const CycleDetailView = observer(function CycleDetailView({
                         {issue.title}
                       </Link>
                       <IssueTrailing issue={issue} />
-                      <button
-                        className={cn(
-                          // Faded, not `hidden`: it must stay in the tab order and on touch.
-                          'rounded px-1.5 py-0.5 text-[10px] text-muted-foreground opacity-0 transition-opacity hover:bg-muted hover:text-foreground-secondary focus-visible:opacity-100 group-hover:opacity-100 max-md:opacity-100',
-                          TOUCH_TARGET,
-                        )}
-                        onClick={() => handleRemoveIssue(issue.id)}
-                        title={t('cycles.detail.removeFromCycle')}
-                        type="button"
-                      >
-                        {t('cycles.detail.remove')}
-                      </button>
+                      {canRemoveIssues && (
+                        <button
+                          className={cn(
+                            // Faded, not `hidden`: it must stay in the tab order and on touch.
+                            'rounded px-1.5 py-0.5 text-[10px] text-muted-foreground opacity-0 transition-opacity hover:bg-muted hover:text-foreground-secondary focus-visible:opacity-100 group-hover:opacity-100 max-md:opacity-100',
+                            TOUCH_TARGET,
+                          )}
+                          onClick={() => handleRemoveIssue(issue.id)}
+                          title={t('cycles.detail.removeFromCycle')}
+                          type="button"
+                        >
+                          {t('cycles.detail.remove')}
+                        </button>
+                      )}
                     </div>
                   );
                 })

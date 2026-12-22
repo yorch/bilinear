@@ -38,7 +38,9 @@ describe('POST /api/graphql', () => {
 
   it('refuses a mutation from a read-only API key and still answers its queries', async () => {
     const key = { apiKeyScopes: ['read'] };
-    expect((await send(key, 'mutation { logout { success } }')).code).toBe('FORBIDDEN');
+    const refused = await send(key, 'mutation { logout { success } }');
+    expect(refused.code).toBe('FORBIDDEN');
+    expect(refused.status).toBe(403);
     expect((await send(key, '{ __typename }')).body.data).toEqual({ __typename: 'Query' });
   });
 

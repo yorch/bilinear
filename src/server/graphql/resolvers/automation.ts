@@ -1,5 +1,5 @@
 import { GraphQLError } from 'graphql';
-import { requireAuth, requireOrgRole } from '../../middleware/auth';
+import { requireAuth, requireOrgAdmin, requireOrgRole } from '../../middleware/auth';
 import {
   ACTION_TYPES,
   AutomationInvalidConfigError,
@@ -8,6 +8,7 @@ import {
   type RuleUpdateInput,
   TRIGGER_TYPES,
 } from '../../services/automation.service';
+import { audit } from '../audit';
 import type { GraphQLContext } from '../context';
 
 function mapError(err: unknown): never {
@@ -37,6 +38,7 @@ export const automationResolvers = {
       requireOrgRole(ctx, ['owner', 'admin']);
       try {
         const rule = await ctx.services.automation.archive(id, ctx.orgId);
+        audit(ctx, 'automation.deleted', 'AutomationRule', rule.id, { name: rule.name });
         return { lastSyncId: PLACEHOLDER_LAST_SYNC_ID, rule, success: true };
       } catch (err) {
         mapError(err);
@@ -55,6 +57,7 @@ export const automationResolvers = {
           createdById: ctx.userId,
           organizationId: ctx.orgId,
         });
+        audit(ctx, 'automation.created', 'AutomationRule', rule.id, { name: rule.name });
         return { lastSyncId: PLACEHOLDER_LAST_SYNC_ID, rule, success: true };
       } catch (err) {
         mapError(err);
@@ -68,7 +71,20 @@ export const automationResolvers = {
       requireAuth(ctx);
       requireOrgRole(ctx, ['owner', 'admin']);
       try {
-        const rule = await ctx.services.automation.update(id, ctx.orgId, input);
+        const rule = await ctx.services.automation.update(id, ctx.orgId, input, ctx.userId);
+        const changed = Object.keys(input);
+        const toggled = changed.length === 1 && changed[0] === 'enabled';
+        audit(
+          ctx,
+          toggled
+            ? rule.enabled
+              ? 'automation.enabled'
+              : 'automation.disabled'
+            : 'automation.updated',
+          'AutomationRule',
+          rule.id,
+          { changed, name: rule.name },
+        );
         return { lastSyncId: PLACEHOLDER_LAST_SYNC_ID, rule, success: true };
       } catch (err) {
         mapError(err);
@@ -78,7 +94,7 @@ export const automationResolvers = {
   Query: {
     automationActionTypes: () => [...ACTION_TYPES],
     automationRule: async (_p: unknown, { id }: { id: string }, ctx: GraphQLContext) => {
-      requireAuth(ctx);
+      requireOrgAdmin(ctx);
       const rule = await ctx.services.automation.findById(id, ctx.orgId);
       if (!rule) {
         throw new GraphQLError('Automation rule not found', {
@@ -88,7 +104,8 @@ export const automationResolvers = {
       return rule;
     },
     automationRules: async (_p: unknown, _args: unknown, ctx: GraphQLContext) => {
-      requireAuth(ctx);
+      // Rules carry their comment text and are managed by admins only.
+      requireOrgAdmin(ctx);
       return ctx.services.automation.listByOrg(ctx.orgId);
     },
     automationTriggerTypes: () => [...TRIGGER_TYPES],

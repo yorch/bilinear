@@ -5,12 +5,12 @@ import {
   requireAuth,
   requireIssueAccessNotGuestOrOwn,
   requireTeamMember,
-  requireTeamMemberNotGuest,
 } from '../../middleware/auth';
 import type { CycleCreateInput, CycleUpdateInput } from '../../services/cycle.service';
 import { IssueService } from '../../services/issue.service';
 import type { GraphQLContext } from '../context';
 import { teamUserKey } from '../loaders';
+import { requireTeamConfigAccess, requireTeamReader } from '../team-access';
 
 export const cycleResolvers = {
   Cycle: {
@@ -125,7 +125,7 @@ export const cycleResolvers = {
           extensions: { code: 'NOT_FOUND' },
         });
       }
-      await requireTeamMemberNotGuest(ctx.prisma, existing.teamId, ctx.userId, ctx.orgId);
+      await requireTeamConfigAccess(ctx, existing.teamId);
 
       const cycle = await ctx.services.cycle.archive(id);
       const sync = await ctx.services.sync.createSyncAction(ctx.orgId, 'A', 'Cycle', id, cycle);
@@ -138,7 +138,7 @@ export const cycleResolvers = {
       ctx: GraphQLContext,
     ) => {
       requireAuth(ctx);
-      await requireTeamMemberNotGuest(ctx.prisma, input.teamId, ctx.userId, ctx.orgId);
+      await requireTeamConfigAccess(ctx, input.teamId);
 
       // Verify team belongs to user's org
       const team = await ctx.services.team.findById(input.teamId);
@@ -181,7 +181,7 @@ export const cycleResolvers = {
           extensions: { code: 'NOT_FOUND' },
         });
       }
-      await requireTeamMemberNotGuest(ctx.prisma, existing.teamId, ctx.userId, ctx.orgId);
+      await requireTeamConfigAccess(ctx, existing.teamId);
 
       const { unassignedIssueIds } = await ctx.services.cycle.delete(id);
       // Re-read the affected issues so remote clients see the cleared
@@ -241,7 +241,7 @@ export const cycleResolvers = {
           extensions: { code: 'NOT_FOUND' },
         });
       }
-      await requireTeamMemberNotGuest(ctx.prisma, existing.teamId, ctx.userId, ctx.orgId);
+      await requireTeamConfigAccess(ctx, existing.teamId);
 
       try {
         await ctx.services.cycle.topUpUpcomingCycles(ctx.orgId, existing.teamId);
@@ -328,7 +328,7 @@ export const cycleResolvers = {
           extensions: { code: 'NOT_FOUND' },
         });
       }
-      await requireTeamMemberNotGuest(ctx.prisma, existing.teamId, ctx.userId, ctx.orgId);
+      await requireTeamConfigAccess(ctx, existing.teamId);
 
       try {
         const cycle = await ctx.services.cycle.unarchive(id);
@@ -359,7 +359,7 @@ export const cycleResolvers = {
           extensions: { code: 'NOT_FOUND' },
         });
       }
-      await requireTeamMemberNotGuest(ctx.prisma, existing.teamId, ctx.userId, ctx.orgId);
+      await requireTeamConfigAccess(ctx, existing.teamId);
 
       try {
         const cycle = await ctx.services.cycle.update(id, input);
@@ -391,7 +391,7 @@ export const cycleResolvers = {
           extensions: { code: 'NOT_FOUND' },
         });
       }
-      await requireTeamMember(ctx.prisma, cycle.teamId, ctx.userId, ctx.orgId);
+      await requireTeamReader(ctx, cycle.teamId);
       return cycle;
     },
 
@@ -408,7 +408,7 @@ export const cycleResolvers = {
           extensions: { code: 'NOT_FOUND' },
         });
       }
-      await requireTeamMember(ctx.prisma, cycle.teamId, ctx.userId, ctx.orgId);
+      await requireTeamReader(ctx, cycle.teamId);
 
       return ctx.services.cycle.getBurndown(cycleId);
     },
@@ -422,7 +422,7 @@ export const cycleResolvers = {
       ctx: GraphQLContext,
     ) => {
       requireAuth(ctx);
-      await requireTeamMember(ctx.prisma, args.teamId, ctx.userId, ctx.orgId);
+      await requireTeamReader(ctx, args.teamId);
 
       return ctx.services.cycle.findByTeamId(args.teamId, args.includeArchived ?? false);
     },
@@ -433,7 +433,7 @@ export const cycleResolvers = {
       ctx: GraphQLContext,
     ) => {
       requireAuth(ctx);
-      await requireTeamMember(ctx.prisma, teamId, ctx.userId, ctx.orgId);
+      await requireTeamReader(ctx, teamId);
       return ctx.services.cycle.getVelocity(teamId, cycleCount ?? 8);
     },
   },

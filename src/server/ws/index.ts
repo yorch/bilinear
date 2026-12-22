@@ -10,7 +10,7 @@
  *  3. Broadcasts incoming SyncActions to all connected org clients
  *  4. Sends periodic pings and handles pong / reconnection
  *  5. Periodically re-validates each connection's auth (see
- *     `sweepRevokedConnections`) so a socket authenticated at connect time
+ *     `revalidateConnections`) so a socket authenticated at connect time
  *     doesn't keep receiving the org's sync stream forever after the
  *     underlying user/org is deactivated/suspended — the 60s `ws_ticket`
  *     only proves auth was valid AT CONNECT TIME, and unlike an HTTP
@@ -27,6 +27,7 @@ import { env } from '@/server/lib/env';
 import { verifyWsTicket } from '@/server/lib/jwt';
 import { childLogger } from '@/server/lib/logger';
 import { prisma } from '@/server/lib/prisma';
+import { SESSION_REVOKED_CHANNEL, type SessionRevocation } from '@/server/lib/session-revocation';
 import { getSyncVisibility, getSyncVisibilityBatch } from '@/server/lib/sync-visibility';
 import {
   checkSessionValidity,
@@ -43,7 +44,7 @@ import { StaleIssueService } from '@/server/services/stale-issue.service';
 import { type SyncActionRow, SyncService } from '@/server/services/sync.service';
 import { WebhookService } from '@/server/services/webhook.service';
 import { createConnectionHandler } from './connection-handler';
-import { ConnectionManager } from './connection-manager';
+import { type ClientInfo, ConnectionManager } from './connection-manager';
 import { OrgBroadcaster, refreshScopes } from './org-broadcaster';
 import { SyncBroadcastBatcher } from './sync-batcher';
 
@@ -153,10 +154,26 @@ const broadcastBatcher = new SyncBroadcastBatcher<SyncActionRow>((orgId, actions
   void broadcaster.send(orgId, actions);
 }, WS_BROADCAST_COALESCE_MS);
 
+redisSubscriber.subscribe(SESSION_REVOKED_CHANNEL).catch((err: unknown) => {
+  log.error({ err }, 'Failed to subscribe to session revocations');
+});
+
 redisSubscriber.on('message', (channel: string, message: string) => {
+  if (channel === SESSION_REVOKED_CHANNEL) {
+    const revoked = JSON.parse(message) as SessionRevocation;
+    recheckNow(conn =>
+      'orgId' in revoked ? conn.orgId === revoked.orgId : conn.userId === revoked.userId,
+    );
+    return;
+  }
   // channel = "sync:<orgId>"
   const orgId = channel.slice('sync:'.length);
-  broadcastBatcher.add(orgId, JSON.parse(message));
+  const action = JSON.parse(message) as SyncActionRow;
+  broadcastBatcher.add(orgId, action);
+  if (action.modelName === 'OrganizationMember' && action.action === 'D') {
+    const removedId = (action.data as { userId?: string } | null)?.userId;
+    recheckNow(conn => conn.orgId === orgId && conn.userId === removedId);
+  }
 });
 
 redisSubscriber.on('error', (err: Error) => {
@@ -222,15 +239,23 @@ export function shouldTerminateConnection(
   return !ssoExempt && !!membership && ssoRequiredFor(membership.role, org?.samlConfiguration);
 }
 
+/** Re-check the matching connections without waiting for the sweep. */
+function recheckNow(matches: (conn: ClientInfo) => boolean): void {
+  track(revalidateConnections(connectionManager.getAll().filter(matches))).catch((err: unknown) => {
+    log.error({ err }, 'Re-checking revoked connections failed');
+  });
+}
+
 /**
- * Re-validate every live connection in one pass. Batches the
+ * Re-validate live connections in one pass and close the ones whose session no
+ * longer holds. Batches the
  * user/org/membership lookups into three `findMany` queries (keyed by the
  * distinct ids currently connected) instead of one query per connection, so
  * the sweep's DB cost is bounded by the number of distinct users/orgs, not
  * the number of sockets.
  */
-async function sweepRevokedConnections(): Promise<void> {
-  // Snapshot the connections up front — ConnectionManager is the single
+async function revalidateConnections(conns: ClientInfo[]): Promise<void> {
+  // `conns` is a snapshot taken by the caller — ConnectionManager is the single
   // source of truth for "what's connected right now" (see its `getAll()`).
   // The terminate loop below must only consider sockets whose user/org were
   // actually included in the batched lookups — a connection that joins
@@ -240,7 +265,6 @@ async function sweepRevokedConnections(): Promise<void> {
   // spuriously kill brand-new, fully-authorized connections. Anything that
   // joins mid-sweep just authenticated at connect and is picked up on the
   // next cycle.
-  const conns = connectionManager.getAll();
   if (conns.length === 0) {
     return;
   }
@@ -354,7 +378,7 @@ function track<T>(work: Promise<T>): Promise<T> {
 
 // ─── Re-auth sweep scheduler ────────────────────────────────────────────────
 const reauthTimer = setInterval(() => {
-  track(sweepRevokedConnections()).catch((err: unknown) => {
+  track(revalidateConnections(connectionManager.getAll())).catch((err: unknown) => {
     log.error({ err }, 'Re-auth sweep failed');
   });
 }, REAUTH_SWEEP_INTERVAL_MS);

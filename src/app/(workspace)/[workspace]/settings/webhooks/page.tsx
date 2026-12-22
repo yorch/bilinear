@@ -20,9 +20,9 @@ import { useDocumentTitle } from '@/hooks/use-document-title';
 import { useFormatters } from '@/hooks/use-formatters';
 import { useRetryableFetch } from '@/hooks/use-retryable-fetch';
 import { useTranslations } from '@/hooks/use-translations';
-import { gql, gqlQuery, isPermissionError } from '@/lib/graphql';
+import { gql, gqlMutate, gqlQuery, isPermissionError } from '@/lib/graphql';
 import { toast } from '@/lib/toast';
-import { cn, TOUCH_TARGET } from '@/lib/utils';
+import { cn, getErrorMessage, TOUCH_TARGET } from '@/lib/utils';
 import { deliveryErrorText, deliveryStatusLabel, deliveryTone } from '@/lib/webhook-delivery';
 
 /**
@@ -99,6 +99,10 @@ const WEBHOOK_UPDATE_MUTATION = `
   }
 `;
 
+const WEBHOOK_REDELIVER_MUTATION = `
+  mutation WebhookRedeliver($id: ID!) { webhookRedeliver(id: $id) { success } }
+`;
+
 const WEBHOOK_TEST_MUTATION = `
   mutation WebhookTest($id: ID!) {
     webhookTest(id: $id) {
@@ -163,6 +167,7 @@ function DeliveryError({ text, title }: { text: string | null; title?: string })
 function WebhookDeliveries({ webhookId }: { webhookId: string }) {
   const t = useTranslations();
   const { formatDateTime } = useFormatters();
+  const [sendingId, setSendingId] = useState<string | null>(null);
   const {
     data: deliveries,
     loading,
@@ -192,15 +197,54 @@ function WebhookDeliveries({ webhookId }: { webhookId: string }) {
       />
     );
   }
+  const refresh = (
+    <div className="mb-2 flex justify-end">
+      <Button onClick={() => void refetch()} size="xs" type="button" variant="outline">
+        {t('settings.webhooks.deliveries.refresh')}
+      </Button>
+    </div>
+  );
+
   if (deliveries.length === 0) {
-    return <EmptyState size="compact" title={t('settings.webhooks.deliveries.empty')} />;
+    return (
+      <>
+        {refresh}
+        <EmptyState size="compact" title={t('settings.webhooks.deliveries.empty')} />
+      </>
+    );
   }
+
+  async function redeliver(id: string) {
+    setSendingId(id);
+    try {
+      await gqlMutate(WEBHOOK_REDELIVER_MUTATION, { id });
+      await refetch();
+    } catch (err) {
+      toast.error(getErrorMessage(err, t('settings.webhooks.deliveries.redeliverError')));
+    } finally {
+      setSendingId(null);
+    }
+  }
+
+  const redeliverButton = (d: WebhookDelivery) =>
+    d.status === 'failed' || d.status === 'success' ? (
+      <Button
+        disabled={sendingId !== null}
+        onClick={() => void redeliver(d.id)}
+        size="xs"
+        type="button"
+        variant="ghost"
+      >
+        {t('settings.webhooks.deliveries.redeliver')}
+      </Button>
+    ) : null;
 
   const formatTime = (iso: string) =>
     formatDateTime(iso, { day: 'numeric', hour: '2-digit', minute: '2-digit', month: 'short' });
 
   return (
     <>
+      {refresh}
       {/* Below md a 5-column table forces a horizontal scroll that clips the Error
           and Time columns, so each delivery becomes a stacked card instead. */}
       <ul className="space-y-2 md:hidden">
@@ -222,6 +266,7 @@ function WebhookDeliveries({ webhookId }: { webhookId: string }) {
             <div className="mt-1">
               <DeliveryError text={deliveryErrorText(t, d)} title={d.errorMessage ?? undefined} />
             </div>
+            {redeliverButton(d)}
           </li>
         ))}
       </ul>
@@ -236,6 +281,7 @@ function WebhookDeliveries({ webhookId }: { webhookId: string }) {
               </th>
               <th className="px-3 py-1.5">{t('settings.webhooks.deliveries.colError')}</th>
               <th className="px-3 py-1.5">{t('settings.webhooks.deliveries.colTime')}</th>
+              <th className="px-3 py-1.5" />
             </tr>
           </thead>
           <tbody className="divide-y divide-border">
@@ -260,6 +306,7 @@ function WebhookDeliveries({ webhookId }: { webhookId: string }) {
                 <td className="min-w-36 whitespace-nowrap px-3 py-1.5 font-mono tabular-nums text-muted-foreground">
                   {formatTime(d.createdAt)}
                 </td>
+                <td className="whitespace-nowrap px-3 py-1.5 text-right">{redeliverButton(d)}</td>
               </tr>
             ))}
           </tbody>

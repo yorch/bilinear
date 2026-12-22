@@ -98,14 +98,17 @@ function fromAddress(appName: string): string {
 // Shared HTML building blocks
 // ---------------------------------------------------------------------------
 
-function htmlWrap(bodyHtml: string, locale: string | null | undefined): string {
+/** `footer` says why the recipient gets this mail; leave it out for mail they asked for. */
+function htmlWrap(bodyHtml: string, footer?: string): string {
   return `
     <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;max-width:560px;margin:0 auto;color:#111">
       ${bodyHtml}
-      <hr style="border:none;border-top:1px solid #e5e7eb;margin:32px 0"/>
-      <p style="color:#9ca3af;font-size:12px">
-        ${emailT(locale, 'email.footer')}
-      </p>
+      ${
+        footer
+          ? `<hr style="border:none;border-top:1px solid #e5e7eb;margin:32px 0"/>
+      <p style="color:#9ca3af;font-size:12px">${footer}</p>`
+          : ''
+      }
     </div>
   `;
 }
@@ -126,11 +129,15 @@ export async function sendMagicLinkEmail(
   email: string,
   code: string,
   locale?: string | null,
+  /** In-app path to continue to; already validated by the caller. */
+  next?: string | null,
 ): Promise<void> {
   const transport = createTransport();
   const appName = await getAppName();
   const base = appUrl();
-  const verifyUrl = `${base}/verify?email=${encodeURIComponent(email)}&code=${code}`;
+  const verifyUrl = `${base}/verify?email=${encodeURIComponent(email)}&code=${code}${
+    next ? `&next=${encodeURIComponent(next)}` : ''
+  }`;
 
   const info = await transport.sendMail({
     from: fromAddress(appName),
@@ -139,10 +146,9 @@ export async function sendMagicLinkEmail(
       <h2 style="font-size:20px;font-weight:600;margin-bottom:8px">${emailT(locale, 'email.magicLink.heading', { appName: escapeHtml(appName) })}</h2>
       <p style="color:#374151">${emailT(locale, 'email.magicLink.codeIntro')}</p>
       <div style="font-size:36px;font-weight:700;letter-spacing:10px;padding:16px 0;color:#111">${code}</div>
-      <p>${emailT(locale, 'email.magicLink.or')} <a href="${verifyUrl}" style="color:#6366f1">${emailT(locale, 'email.magicLink.clickHere')}</a>.</p>
+      <p>${emailT(locale, 'email.magicLink.or')} <a href="${escapeHtml(verifyUrl)}" style="color:#6366f1">${emailT(locale, 'email.magicLink.clickHere')}</a>.</p>
       <p style="color:#6b7280;font-size:13px">${emailT(locale, 'email.magicLink.expiry')}</p>
     `,
-      locale,
     ),
     subject: emailT(locale, 'email.magicLink.subject', { code }),
     text: emailT(locale, 'email.magicLink.textBody', { code, url: verifyUrl }),
@@ -208,12 +214,14 @@ export async function sendOrganizationInviteEmail(params: {
       ${ctaButton(params.inviteUrl, emailT(locale, 'email.invite.cta'))}
       <p style="color:#6b7280;font-size:13px">${expiry}</p>
     `,
-      locale,
     ),
     subject: emailT(locale, 'email.invite.subject', { organization: params.organizationName }),
     text: emailT(locale, 'email.invite.textBody', {
       expiry,
-      organization: params.organizationName,
+      intro: emailT(locale, bodyKey, {
+        inviter: params.inviterName ?? '',
+        organization: params.organizationName,
+      }),
       url: params.inviteUrl,
     }),
     to: params.to,
@@ -258,7 +266,7 @@ async function sendNotificationEmail(params: {
   bodyHtml: string;
   subject: string;
   text: string;
-  issueIdentifier: string;
+  issueIdentifier?: string;
   logLabel: string;
 }): Promise<void> {
   const { to, locale, bodyHtml, subject, text, issueIdentifier, logLabel } = params;
@@ -266,7 +274,7 @@ async function sendNotificationEmail(params: {
   const appName = await getAppName();
   const info = await transport.sendMail({
     from: fromAddress(appName),
-    html: htmlWrap(bodyHtml, locale),
+    html: htmlWrap(bodyHtml, emailT(locale, 'email.footer')),
     subject,
     text,
     to,
@@ -357,6 +365,44 @@ export async function sendMentionNotificationEmail(
       identifier: issueIdentifier,
       title: issueTitle,
       url: issueUrl,
+    }),
+    to,
+  });
+}
+
+export interface DocumentMentionNotificationEmailParams {
+  actorName: string;
+  documentTitle: string;
+  documentUrl: string;
+  /** Plain-text excerpt of the paragraph with the mention */
+  excerpt?: string;
+  locale?: string | null;
+  to: string;
+}
+
+export async function sendDocumentMentionNotificationEmail(
+  params: DocumentMentionNotificationEmailParams,
+): Promise<void> {
+  const { actorName, documentUrl, excerpt, locale, to } = params;
+  const title = params.documentTitle || emailT(locale, 'documents.untitled');
+
+  await sendNotificationEmail({
+    bodyHtml: `
+      <p style="color:#374151">${emailT(locale, 'email.documentMention.body', {
+        actor: `<strong>${escapeHtml(actorName)}</strong>`,
+        documentLink: `<a href="${documentUrl}" style="color:#6366f1">${escapeHtml(title)}</a>`,
+      })}</p>
+      ${excerptBlockquote(excerpt)}
+      ${ctaButton(documentUrl, emailT(locale, 'email.viewDocument'))}
+    `,
+    locale,
+    logLabel: 'Document mention notification email (dev)',
+    subject: emailT(locale, 'email.documentMention.subject', { actor: actorName, title }),
+    text: emailT(locale, 'email.documentMention.text', {
+      actor: actorName,
+      excerpt: excerpt ? `\n"${excerpt}"\n` : '',
+      title,
+      url: documentUrl,
     }),
     to,
   });

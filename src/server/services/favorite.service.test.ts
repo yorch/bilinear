@@ -236,6 +236,7 @@ describe('FavoriteService', () => {
       prisma.team.findMany.mockResolvedValue([
         { id: teamId, memberships: [], organizationId: TEST_ORG.id },
       ]);
+      prisma.project.findMany.mockResolvedValue([]);
     }
 
     it.each(['Issue', 'Document', 'Cycle', 'Team'] as const)(
@@ -309,6 +310,7 @@ describe('FavoriteService', () => {
       prisma.team.findMany.mockResolvedValue([
         { id: 'team-private', memberships: [], organizationId: TEST_ORG.id },
       ]);
+      prisma.project.findMany.mockResolvedValue([]);
       prisma.issue.findMany.mockResolvedValue([
         {
           assigneeId: null,

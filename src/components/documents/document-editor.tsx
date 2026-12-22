@@ -13,17 +13,21 @@ import {
 } from '@/components/documents/document-mutations';
 import { createSaveQueue, type SaveStatus } from '@/components/documents/document-save-queue';
 import type { MentionItem } from '@/components/editor/mention-list';
+import type { EditorChange } from '@/components/editor/tiptap-editor';
 import { TipTapEditor } from '@/components/editor/tiptap-editor.lazy';
+import { useUnsyncedBase } from '@/components/editor/use-unsynced-base';
 import { ConfirmDialog } from '@/components/shared/confirm-dialog';
 import { Button } from '@/components/ui/button';
 import { EmptyState } from '@/components/ui/empty-state';
 import { PageHeader } from '@/components/ui/page-header';
 import { POPOVER_ITEM_CLASS, SelectPopover } from '@/components/ui/select-popover';
+import { useOrgRole } from '@/hooks/use-org-role';
 import { useTranslations } from '@/hooks/use-translations';
 import { gqlMutate } from '@/lib/graphql';
 import { toast } from '@/lib/toast';
 import { TransactionQueue } from '@/lib/transaction-queue';
 import { cn, TOUCH_TARGET_SQUARE } from '@/lib/utils';
+import { canWriteToTeam } from '@/lib/viewer-team-roles';
 import { useStore } from '@/providers/store-provider';
 
 interface DocumentEditorProps {
@@ -34,6 +38,7 @@ export const DocumentEditor = observer(function DocumentEditor({
   documentId,
 }: DocumentEditorProps) {
   const { documentStore, projectStore, teamStore, userStore } = useStore();
+  const { isGuest } = useOrgRole();
   const t = useTranslations();
   const router = useRouter();
   const { workspace } = useParams<{ workspace: string }>();
@@ -53,6 +58,8 @@ export const DocumentEditor = observer(function DocumentEditor({
   const bodyRef = useRef<HTMLDivElement>(null);
   const titleRef = useRef<HTMLTextAreaElement>(null);
 
+  const contentBase = useUnsyncedBase();
+
   // One queue, two independent debounced fields. Flushed (not dropped) on
   // unmount so leaving the page inside the debounce window keeps the edit.
   const saveQueue = useMemo(
@@ -60,17 +67,45 @@ export const DocumentEditor = observer(function DocumentEditor({
       createSaveQueue({
         onStatus: setSaveStatus,
         send: (field, value, callbacks) => {
+          const save = field === 'content' ? contentBase.take(value) : null;
+          const prior = documentStore.findById(documentId)?.content;
+          if (field === 'content') {
+            // What the next edit starts from, also before the echo is here.
+            documentStore.optimisticUpdate(documentId, { content: value });
+          }
           txQueue.enqueue(
             DOCUMENT_UPDATE_MUTATION,
-            { id: documentId, input: { [field]: value } },
-            callbacks,
+            {
+              id: documentId,
+              input: {
+                [field]: value,
+                ...(save && !save.onlyIfLate && { contentBase: save.base }),
+              },
+            },
+            {
+              ...callbacks,
+              onError: () => {
+                save?.undo();
+                if (field === 'content' && documentStore.findById(documentId)?.content === value) {
+                  documentStore.optimisticUpdate(documentId, { content: prior });
+                }
+                callbacks.onError();
+              },
+            },
+            save?.onlyIfLate ? { lateInput: { contentBase: save.base } } : undefined,
           );
         },
       }),
-    [documentId, txQueue],
+    [contentBase, documentId, documentStore, txQueue],
   );
 
-  useEffect(() => () => saveQueue.flush(), [saveQueue]);
+  useEffect(
+    () => () => {
+      saveQueue.flush();
+      contentBase.reset();
+    },
+    [contentBase, saveQueue],
+  );
 
   // Sync title from the store when a remote update arrives — but never over a
   // local edit that is still waiting to be saved OR sent and unacknowledged, or
@@ -103,11 +138,23 @@ export const DocumentEditor = observer(function DocumentEditor({
     }
   }, [localTitle]);
 
+  // An editor without a live document follows the stored text whenever it is not
+  // focused, so it must not get to see one that lacks edits still on their way.
+  const shownContentRef = useRef(doc?.content);
+  if (!saveQueue.isDirty('content')) {
+    shownContentRef.current = doc?.content;
+  }
+
   const handleContentChange = useCallback(
-    (html: string) => {
+    (html: string, change: EditorChange) => {
+      // Somebody else's edit is theirs to save, but belongs in a save of mine.
+      if (change.remote && !saveQueue.hasPending('content')) {
+        return;
+      }
+      contentBase.note(change, documentStore.findById(documentId)?.content ?? '');
       saveQueue.schedule('content', html);
     },
-    [saveQueue],
+    [contentBase, documentId, documentStore, saveQueue],
   );
 
   const handleTitleChange = useCallback(
@@ -141,8 +188,13 @@ export const DocumentEditor = observer(function DocumentEditor({
   const docsHref = team ? `/${workspace}/team/${team.key}/docs` : `/${workspace}/docs`;
 
   const isArchived = !!doc.archivedAt;
+  const canWrite = !doc.teamId || canWriteToTeam(doc.teamId);
+  const readOnly = isArchived || !canWrite;
   // Delete is creator-only on the server.
-  const canDelete = !!userStore.currentUser && doc.creatorId === userStore.currentUser.id;
+  const canDelete =
+    canWrite && !!userStore.currentUser && doc.creatorId === userStore.currentUser.id;
+  // The server refuses a guest archiving or restoring someone else's document.
+  const canArchive = canWrite && (canDelete || !isGuest);
 
   const restore = async () => {
     const { archivedAt } = doc;
@@ -211,7 +263,7 @@ export const DocumentEditor = observer(function DocumentEditor({
                 </button>
               )}
             </span>
-            {(!isArchived || canDelete) && (
+            {(isArchived ? canDelete : canArchive) && (
               <SelectPopover
                 align="right"
                 panelClassName="min-w-[160px] py-1"
@@ -224,7 +276,7 @@ export const DocumentEditor = observer(function DocumentEditor({
               >
                 {close => (
                   <>
-                    {!isArchived && (
+                    {!isArchived && canArchive && (
                       <button
                         className={cn(POPOVER_ITEM_CLASS, 'text-foreground-secondary')}
                         onClick={() => {
@@ -322,11 +374,21 @@ export const DocumentEditor = observer(function DocumentEditor({
           role="status"
         >
           <span>{t('documents.archivedNotice')}</span>
-          <Button disabled={restoring} onClick={() => void restore()} size="sm" variant="outline">
-            <Undo2 className="h-3.5 w-3.5" />
-            {t('common.restore')}
-          </Button>
+          {canArchive && (
+            <Button disabled={restoring} onClick={() => void restore()} size="sm" variant="outline">
+              <Undo2 className="h-3.5 w-3.5" />
+              {t('common.restore')}
+            </Button>
+          )}
         </div>
+      )}
+      {!canWrite && (
+        <p
+          className="border-b border-border bg-muted/50 px-4 py-2 text-sm text-foreground-secondary md:px-8"
+          role="note"
+        >
+          {team ? t('documents.viewOnly', { team: team.name }) : t('documents.viewOnlyNoTeam')}
+        </p>
       )}
       <div className="flex-1 overflow-y-auto" ref={bodyRef}>
         <div className="mx-auto w-full max-w-3xl px-4 py-4 md:px-8">
@@ -341,24 +403,23 @@ export const DocumentEditor = observer(function DocumentEditor({
               }
             }}
             placeholder={t('documents.untitled')}
-            readOnly={isArchived}
+            readOnly={readOnly}
             ref={titleRef}
             rows={1}
             value={localTitle}
           />
           <div className="pt-4">
             <TipTapEditor
+              ariaLabel={t('documents.bodyLabel')}
               collabDocId={`document:${documentId}`}
               collabUserName={currentUserName}
-              content={doc.content ?? ''}
-              // Restoring has to rebuild the editor: collaboration is only
-              // wired up for an editable instance.
-              key={isArchived ? 'archived' : 'live'}
+              content={shownContentRef.current ?? ''}
               mentionUsers={mentionUsers}
               onChange={handleContentChange}
               placeholder={t('documents.startWriting')}
-              readOnly={isArchived}
+              readOnly={readOnly}
               showToolbar
+              uploadProjectId={doc.projectId ?? undefined}
             />
           </div>
         </div>

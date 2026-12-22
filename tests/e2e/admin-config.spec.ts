@@ -100,7 +100,7 @@ test.describe('Configuration console — as a platform admin', () => {
     await expect(field).toBeVisible();
 
     // Inherited to begin with: nothing is stored, so the code default supplies it.
-    await expect(row).toContainText('Inherited from');
+    await expect(row).toContainText('Using the built-in default');
 
     await field.fill('7');
     await field.blur();
@@ -120,7 +120,7 @@ test.describe('Configuration console — as a platform admin', () => {
     // "Reset to inherited" only appears once this scope stores a row, which is
     // the distinction between clearing and writing the default back.
     await row.getByRole('button', { name: 'Reset to inherited' }).click();
-    await expect(row).toContainText('Inherited from');
+    await expect(row).toContainText('Using the built-in default');
   });
 
   test('an env-backed knob renders locked and names its variable', async ({ page }) => {

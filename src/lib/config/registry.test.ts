@@ -50,6 +50,10 @@ describe('registry invariants', () => {
       if (!s.bounds) {
         continue;
       }
+      if (s.type === 'string') {
+        // Bounds are a length there; the validator check below covers it.
+        continue;
+      }
       for (const scope of s.scopes) {
         const value = defaultForScope(s, scope);
         expect(typeof value, s.key).toBe('number');
@@ -57,6 +61,16 @@ describe('registry invariants', () => {
         expect(value as number, `${s.key} @ ${scope}`).toBeLessThanOrEqual(s.bounds.max);
       }
     }
+  });
+
+  it('bounds the length of a text knob and trims it', () => {
+    const name = getSetting('branding.appName') as SettingDefinition;
+    expect(validateSettingValue(name, '  Acme  ')).toBe('Acme');
+    for (const bad of ['', '   ', 'x'.repeat(61)]) {
+      expect(() => validateSettingValue(name, bad), bad).toThrow(InvalidSettingValueError);
+    }
+    // An AI model left blank means "use the provider's default".
+    expect(validateSettingValue(getSetting('ai.openaiModel') as SettingDefinition, '')).toBe('');
   });
 
   it('gives every default a value its own validator accepts', () => {

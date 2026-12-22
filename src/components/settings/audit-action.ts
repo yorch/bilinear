@@ -6,11 +6,19 @@ export const AUDIT_ACTIONS = [
   'api_key.created',
   'api_key.revoked',
   'audit_log.exported',
+  'automation.created',
+  'automation.deleted',
+  'automation.disabled',
+  'automation.enabled',
+  'automation.updated',
   'auth.login',
-  'auth.login_failed',
   'auth.logout',
   'github.webhook_secret_revealed',
   'github.webhook_secret_rotated',
+  'impersonation.action',
+  'impersonation.ended',
+  'impersonation.started',
+  'import.completed',
   'issue.archived',
   'issue.bulk_updated',
   'issue.created',
@@ -21,20 +29,25 @@ export const AUDIT_ACTIONS = [
   'member.left',
   'member.removed',
   'member.role_changed',
-  'project.created',
-  'project.deleted',
+  'organization.updated',
   'saml.configured',
   'saml.disabled',
   'saml.enabled',
+  'scim.group_created',
+  'scim.group_deleted',
+  'scim.group_updated',
   'scim.token_created',
   'scim.token_revoked',
+  'scim.user_deprovisioned',
+  'scim.user_provisioned',
+  'scim.user_updated',
   'settings.config_changed',
-  'settings.security_changed',
   'team.created',
   'team.deleted',
   'webhook.archived',
   'webhook.created',
   'webhook.deleted',
+  'webhook.redelivered',
   'webhook.secret_rotated',
   'webhook.tested',
   'webhook.updated',
@@ -90,10 +103,10 @@ export interface AuditNameLookups {
 }
 
 /**
- * Best human name for an audit row's resource. Members and teams come from the
- * client stores; a webhook has no store, but every webhook audit row records
- * its `name` in metadata (which also survives the webhook being deleted).
- * Null when nothing resolves, so the caller falls back to the short id.
+ * Best human name for an audit row's resource: the client stores' current name
+ * for members and teams, else the `name` the entry recorded, which also survives
+ * the thing being deleted. Null when nothing resolves, so the caller falls back
+ * to the short id.
  */
 export function resolveAuditResourceName(
   type: string,
@@ -101,17 +114,14 @@ export function resolveAuditResourceName(
   metadata: Record<string, unknown> | null | undefined,
   lookups: AuditNameLookups,
 ): string | null {
-  if (type === 'Team') {
-    return lookups.team(id);
-  }
-  if (type === 'OrganizationMember') {
-    return lookups.member(id);
-  }
-  if (type === 'Webhook') {
-    const name = metadata?.name;
-    return typeof name === 'string' && name.trim() ? name : null;
-  }
-  return null;
+  const found =
+    type === 'Team'
+      ? lookups.team(id)
+      : type === 'OrganizationMember' || type === 'User'
+        ? lookups.member(id)
+        : null;
+  const recorded = metadata?.name;
+  return found ?? (typeof recorded === 'string' && recorded.trim() ? recorded : null);
 }
 
 /** `YYYY-MM-DD` (a date input value) -> ISO instant at the start of that local day. */

@@ -116,3 +116,41 @@ describe('userUpdateProfile', () => {
     ).rejects.toSatisfy(err => (err as GraphQLError).extensions?.code === 'BAD_USER_INPUT');
   });
 });
+
+describe('API key audit trail', () => {
+  const token = {
+    expiresAt: new Date('2027-01-01T00:00:00Z'),
+    id: 'tok-1',
+    label: 'CI',
+    scopes: ['read'],
+    tokenHash: 'HASH',
+  };
+
+  it('records creation and revocation, never the key or its hash', async () => {
+    const ctx = createMockContext();
+    vi.spyOn(ctx.services.auth, 'createApiToken').mockResolvedValue({
+      plaintext: 'bil_SECRET',
+      token: token as never,
+    });
+    vi.spyOn(ctx.services.auth, 'revokeApiToken').mockResolvedValue();
+    ctx.prisma.authToken.findFirst.mockResolvedValue({ label: 'CI' });
+    const log = vi.spyOn(ctx.services.auditLog, 'log').mockResolvedValue();
+
+    await userResolvers.Mutation.apiTokenCreate(null, { label: 'CI' }, ctx as never);
+    await userResolvers.Mutation.apiTokenRevoke(null, { id: 'tok-1' }, ctx as never);
+
+    expect(log.mock.calls.map(c => c[0].action)).toEqual(['api_key.created', 'api_key.revoked']);
+    expect(JSON.stringify(log.mock.calls)).not.toMatch(/SECRET|HASH/);
+  });
+
+  it("records nothing for a key that is not the caller's", async () => {
+    const ctx = createMockContext();
+    vi.spyOn(ctx.services.auth, 'revokeApiToken').mockResolvedValue();
+    ctx.prisma.authToken.findFirst.mockResolvedValue(null);
+    const log = vi.spyOn(ctx.services.auditLog, 'log').mockResolvedValue();
+
+    await userResolvers.Mutation.apiTokenRevoke(null, { id: 'tok-9' }, ctx as never);
+
+    expect(log).not.toHaveBeenCalled();
+  });
+});

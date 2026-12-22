@@ -1,3 +1,4 @@
+import { mergeHtml } from '@/lib/rich-text-merge';
 import type { Document, Prisma, PrismaClient } from '../../generated/prisma';
 import { assertMaxLength, MAX_RICH_TEXT_LENGTH } from '../lib/limits';
 
@@ -8,14 +9,24 @@ const MAX_DOCUMENT_TITLE_LENGTH = 255;
 const MAX_PARENT_WALK = 100;
 
 /**
- * Who is asking, as far as document visibility goes. `hiddenTeamIds` is the
- * private teams in `orgId` the caller is NOT a member of — the same set the
- * bootstrap/delta paths use (`getSyncVisibility`). A document is visible when
- * it has no team, or its team is not hidden.
+ * Who is asking, as far as document visibility goes: the hidden teams and
+ * projects the bootstrap/delta paths use (`getSyncVisibility`). A document is
+ * visible when neither its team nor its project is hidden.
  */
 export interface DocumentScope {
+  hiddenProjectIds: string[];
   hiddenTeamIds: string[];
   orgId: string;
+}
+
+function isHidden(
+  scope: DocumentScope,
+  doc: { projectId: string | null; teamId: string | null },
+): boolean {
+  return (
+    (doc.teamId !== null && scope.hiddenTeamIds.includes(doc.teamId)) ||
+    (doc.projectId !== null && scope.hiddenProjectIds.includes(doc.projectId))
+  );
 }
 
 export interface DocumentCreateInput {
@@ -30,6 +41,8 @@ export interface DocumentCreateInput {
 
 export interface DocumentUpdateInput {
   content?: string;
+  /** What `content` was edited from; merged when the stored text has moved on. */
+  contentBase?: string | null;
   icon?: string;
   parentId?: string | null;
   sortOrder?: number;
@@ -73,25 +86,18 @@ export class DocumentService {
   }
 
   /**
-   * The document if it is in `scope.orgId` AND not in a private team the caller
-   * cannot see; otherwise null (indistinguishable from "does not exist", so a
+   * The document if it is in `scope.orgId` AND in neither a team nor a project
+   * hidden from the caller; otherwise null (indistinguishable from "does not exist", so a
    * hidden id leaks nothing).
    */
   async findVisibleById(id: string, scope: DocumentScope): Promise<Document | null> {
     const doc = await this.prisma.document.findUnique({ where: { id } });
-    if (!doc || doc.organizationId !== scope.orgId) {
-      return null;
-    }
-    if (doc.teamId && scope.hiddenTeamIds.includes(doc.teamId)) {
-      return null;
-    }
-    return doc;
+    return doc && doc.organizationId === scope.orgId && !isHidden(scope, doc) ? doc : null;
   }
 
   async findByOrg(
-    orgId: string,
+    { hiddenProjectIds, hiddenTeamIds, orgId }: DocumentScope,
     filters: { teamId?: string; projectId?: string; includeArchived?: boolean },
-    hiddenTeamIds: string[] = [],
   ): Promise<Document[]> {
     return this.prisma.document.findMany({
       orderBy: [{ sortOrder: 'asc' }, { createdAt: 'desc' }],
@@ -102,15 +108,21 @@ export class DocumentService {
         ...(filters.projectId ? { projectId: filters.projectId } : {}),
         // `NOT IN` never matches NULL, so workspace-scoped rows are admitted
         // explicitly — the same shape as the bootstrap's document query.
-        ...(hiddenTeamIds.length > 0
-          ? { OR: [{ teamId: null }, { teamId: { notIn: hiddenTeamIds } }] }
-          : {}),
+        AND: [
+          ...(hiddenTeamIds.length > 0
+            ? [{ OR: [{ teamId: null }, { teamId: { notIn: hiddenTeamIds } }] }]
+            : []),
+          ...(hiddenProjectIds.length > 0
+            ? [{ OR: [{ projectId: null }, { projectId: { notIn: hiddenProjectIds } }] }]
+            : []),
+        ],
       },
     });
   }
 
   private assertValidFields(input: {
     content?: string | null;
+    contentBase?: string | null;
     icon?: string | null;
     title?: string;
   }): void {
@@ -118,6 +130,7 @@ export class DocumentService {
     assertMaxLength(input.title, MAX_DOCUMENT_TITLE_LENGTH, err, 'title');
     assertMaxLength(input.icon, MAX_DOCUMENT_TITLE_LENGTH, err, 'icon');
     assertMaxLength(input.content, MAX_RICH_TEXT_LENGTH, err, 'content');
+    assertMaxLength(input.contentBase, MAX_RICH_TEXT_LENGTH, err, 'contentBase');
   }
 
   /**
@@ -146,14 +159,10 @@ export class DocumentService {
       throw new DocumentInvalidParentError('A document cannot be its own parent');
     }
     const parent = await tx.document.findUnique({
-      select: { id: true, organizationId: true, parentId: true, teamId: true },
+      select: { id: true, organizationId: true, parentId: true, projectId: true, teamId: true },
       where: { id: parentId },
     });
-    if (
-      !parent ||
-      parent.organizationId !== scope.orgId ||
-      (parent.teamId && scope.hiddenTeamIds.includes(parent.teamId))
-    ) {
+    if (!parent || parent.organizationId !== scope.orgId || isHidden(scope, parent)) {
       throw new DocumentInvalidParentError('Parent document not found');
     }
     if ((parent.teamId ?? null) !== (childTeamId ?? null)) {
@@ -178,13 +187,12 @@ export class DocumentService {
   }
 
   async create(
-    orgId: string,
+    scope: DocumentScope,
     creatorId: string,
     input: DocumentCreateInput,
-    hiddenTeamIds: string[] = [],
   ): Promise<Document> {
     this.assertValidFields(input);
-    const scope: DocumentScope = { hiddenTeamIds, orgId };
+    const { hiddenProjectIds, hiddenTeamIds, orgId } = scope;
     if (input.teamId) {
       const team = await this.prisma.team.findUnique({
         select: { organizationId: true },
@@ -199,7 +207,11 @@ export class DocumentService {
         select: { organizationId: true },
         where: { id: input.projectId },
       });
-      if (!project || project.organizationId !== orgId) {
+      if (
+        !project ||
+        project.organizationId !== orgId ||
+        hiddenProjectIds.includes(input.projectId)
+      ) {
         throw new DocumentNotFoundError(input.projectId);
       }
     }
@@ -240,11 +252,14 @@ export class DocumentService {
     if (input.sortOrder !== undefined) {
       data.sortOrder = input.sortOrder;
     }
-    if (input.parentId === undefined) {
+    const { content, contentBase, parentId } = input;
+    const merging = typeof content === 'string' && typeof contentBase === 'string';
+    if (parentId !== undefined) {
+      data.parentId = parentId;
+    }
+    if (!parentId && !merging) {
       return this.prisma.document.update({ data, where: { id } });
     }
-    data.parentId = input.parentId;
-    const parentId = input.parentId;
     return this.prisma.$transaction(async tx => {
       if (parentId) {
         await this.lockParentWrites(tx, scope.orgId);
@@ -256,6 +271,11 @@ export class DocumentService {
           throw new DocumentNotFoundError(id);
         }
         await this.assertParent(tx, scope, parentId, id, self.teamId);
+      }
+      if (merging) {
+        await tx.$queryRaw`SELECT id FROM documents WHERE id = ${id}::uuid FOR UPDATE`;
+        const current = await tx.document.findUnique({ select: { content: true }, where: { id } });
+        data.content = mergeHtml(contentBase, content, current?.content ?? '');
       }
       return tx.document.update({ data, where: { id } });
     });

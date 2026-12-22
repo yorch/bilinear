@@ -152,6 +152,15 @@ export function validateActions(actions: AutomationAction[]): void {
   }
 }
 
+/** The texts a rule's `post_comment` actions post. */
+function commentBodies(actions: unknown): unknown[] {
+  return Array.isArray(actions)
+    ? (actions as AutomationAction[])
+        .filter(a => a?.type === 'post_comment')
+        .map(a => a.config?.body)
+    : [];
+}
+
 /**
  * Deps the engine needs to apply actions through the same write paths used by
  * user-initiated mutations. Injecting them keeps the engine decoupled from
@@ -198,9 +207,14 @@ export class AutomationService {
     });
   }
 
-  async update(id: string, orgId: string, input: RuleUpdateInput): Promise<AutomationRule> {
+  async update(
+    id: string,
+    orgId: string,
+    input: RuleUpdateInput,
+    editorId?: string,
+  ): Promise<AutomationRule> {
     const existing = await this.prisma.automationRule.findFirst({
-      where: { id, organizationId: orgId },
+      where: { archivedAt: null, id, organizationId: orgId },
     });
     if (!existing) {
       throw new AutomationRuleNotFoundError();
@@ -212,9 +226,14 @@ export class AutomationService {
       validateActions(input.actions);
     }
     validateConditions(input.conditions);
+    // Its comments are posted in the rule author's name, so nobody else may put
+    // words in their mouth: whoever writes the text becomes the author.
+    const written = new Set(commentBodies(existing.actions));
+    const rewritten = commentBodies(input.actions).some(body => !written.has(body));
     return this.prisma.automationRule.update({
       data: {
         actions: input.actions as object | undefined,
+        ...(rewritten && editorId && { createdById: editorId }),
         // Prisma's Json column accepts JsonNull as a sentinel for SQL NULL;
         // explicit `null` must be passed through that sentinel.
         conditions:
@@ -285,7 +304,8 @@ export class AutomationService {
     try {
       const teamIds = [...new Set(events.map(e => e.issue.teamId))];
       const rules = await this.prisma.automationRule.findMany({
-        orderBy: { sortOrder: 'desc' },
+        // The order the settings page lists them in: a later rule wins.
+        orderBy: [{ sortOrder: 'desc' }, { createdAt: 'asc' }],
         where: {
           archivedAt: null,
           enabled: true,
@@ -336,12 +356,19 @@ export class AutomationService {
     ) {
       return;
     }
+    let applied = false;
     for (const action of actions) {
       try {
-        await this.executeAction(orgId, rule, action, event, actorUserId);
+        if (await this.executeAction(orgId, rule, action, event, actorUserId)) {
+          applied = true;
+        }
       } catch (err) {
         logger.error({ actionType: action.type, err, ruleId: rule.id }, 'Automation action failed');
       }
+    }
+    // A rule that could not apply to this issue did not run.
+    if (!applied) {
+      return;
     }
     await this.prisma.automationRule.update({
       data: { lastRunAt: new Date(), runCount: { increment: 1 } },
@@ -413,22 +440,22 @@ export class AutomationService {
     action: AutomationAction,
     event: TriggerEvent,
     actorUserId: string | null,
-  ): Promise<void> {
+  ): Promise<boolean> {
     switch (action.type) {
       case 'set_state': {
         const stateId = action.config.stateId as string | undefined;
         if (!stateId) {
-          return;
+          return false;
         }
         // Tenant safety: verify state belongs to the issue's team
         const state = await this.prisma.workflowState.findFirst({
           where: { id: stateId, teamId: event.issue.teamId },
         });
         if (!state) {
-          return;
+          return false;
         }
         await this.applyUpdate(orgId, event.issue.id, { stateId });
-        return;
+        return true;
       }
       case 'set_assignee': {
         const assigneeId = action.config.assigneeId as string | null | undefined;
@@ -448,32 +475,32 @@ export class AutomationService {
               { assigneeId, issueId: event.issue.id, ruleId: rule.id },
               'Automation set_assignee rejected: user not a member of issue team',
             );
-            return;
+            return false;
           }
         }
         await this.applyUpdate(orgId, event.issue.id, { assigneeId: assigneeId ?? null });
-        return;
+        return true;
       }
       case 'set_priority': {
         const priority = action.config.priority as number | undefined;
         if (priority === undefined) {
-          return;
+          return false;
         }
         await this.applyUpdate(orgId, event.issue.id, { priority });
-        return;
+        return true;
       }
       case 'add_label': {
         const labelId = action.config.labelId as string | undefined;
         if (!labelId) {
-          return;
+          return false;
         }
         await this.applyUpdate(orgId, event.issue.id, { addLabelIds: [labelId] });
-        return;
+        return true;
       }
       case 'post_comment': {
         const body = action.config.body as string | undefined;
         if (!body) {
-          return;
+          return false;
         }
         // Attribute the auto-comment to the rule's author rather than
         // the user who triggered the rule. The triggerer may be a guest
@@ -484,19 +511,20 @@ export class AutomationService {
         const authorId = rule.createdById ?? actorUserId;
         if (!authorId) {
           logger.warn({ ruleId: rule.id }, 'Automation post_comment skipped: no author left');
-          return;
+          return false;
         }
         const comment = await this.deps.comment.create(authorId, {
           body,
           issueId: event.issue.id,
         });
         await announceComment(this.deps, { comment, orgId, teamId: event.issue.teamId });
-        return;
+        return true;
       }
       default: {
         // exhaustive switch — unknown actions are caught at validate time
         const _exhaustive: never = action.type;
         void _exhaustive;
+        return false;
       }
     }
   }

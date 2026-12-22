@@ -4,6 +4,7 @@ import { Smile } from 'lucide-react';
 import { ReactionEmojiOptions } from '@/components/issues/reaction-emoji-options';
 import { InlineRetry } from '@/components/shared/inline-retry';
 import { SelectPopover } from '@/components/ui/select-popover';
+import { useDiscussionSync } from '@/hooks/use-discussion-sync';
 import { useReactionCounts } from '@/hooks/use-reaction-counts';
 import { useRetryableFetch } from '@/hooks/use-retryable-fetch';
 import { useTranslations } from '@/hooks/use-translations';
@@ -26,9 +27,14 @@ interface Reaction {
 interface IssueReactionBarProps {
   currentUserId: string | undefined;
   issueId: string;
+  readOnly?: boolean;
 }
 
-export function IssueReactionBar({ issueId, currentUserId }: IssueReactionBarProps) {
+export function IssueReactionBar({
+  issueId,
+  currentUserId,
+  readOnly = false,
+}: IssueReactionBarProps) {
   const t = useTranslations();
   const {
     data: reactions,
@@ -45,6 +51,13 @@ export function IssueReactionBar({ issueId, currentUserId }: IssueReactionBarPro
     },
     [issueId],
     [],
+  );
+
+  useDiscussionSync(
+    ({ issueId: changed, model, modelId }) =>
+      model === 'IssueReaction' &&
+      (changed === issueId || (!changed && reactions.some(r => r.id === modelId))),
+    () => void fetchReactions({ background: true, silent: true }),
   );
 
   const counts = useReactionCounts(reactions, currentUserId);
@@ -75,6 +88,10 @@ export function IssueReactionBar({ issueId, currentUserId }: IssueReactionBarPro
     );
   }
 
+  if (readOnly && !hasAny) {
+    return null;
+  }
+
   return (
     <div className="flex flex-wrap items-center gap-1">
       {Object.entries(counts).map(([emoji, { count, reacted }]) => (
@@ -85,6 +102,7 @@ export function IssueReactionBar({ issueId, currentUserId }: IssueReactionBarPro
               ? 'bg-brand-subtle text-brand-subtle-foreground'
               : 'bg-muted text-muted-foreground hover:bg-foreground/10',
           )}
+          disabled={readOnly}
           key={emoji}
           onClick={() => toggle(emoji, reacted)}
           type="button"
@@ -93,31 +111,33 @@ export function IssueReactionBar({ issueId, currentUserId }: IssueReactionBarPro
           <span>{count}</span>
         </button>
       ))}
-      <SelectPopover
-        panelClassName="flex gap-1 p-1.5"
-        triggerChildren={
-          <>
-            <Smile className="h-3.5 w-3.5" />
-            {!hasAny && <span>{t('issueDetail.reactions.react')}</span>}
-          </>
-        }
-        triggerClassName={cn(
-          'rounded-full p-1 text-muted-foreground hover:bg-muted hover:text-foreground-secondary',
-          TOUCH_TARGET,
-          hasAny ? '' : 'flex items-center gap-1 px-2 text-xs',
-        )}
-        triggerTitle={t('issueDetail.reactions.addReaction')}
-      >
-        {close => (
-          <ReactionEmojiOptions
-            counts={counts}
-            onPick={(emoji, reacted) => {
-              toggle(emoji, reacted);
-              close();
-            }}
-          />
-        )}
-      </SelectPopover>
+      {!readOnly && (
+        <SelectPopover
+          panelClassName="flex gap-1 p-1.5"
+          triggerChildren={
+            <>
+              <Smile className="h-3.5 w-3.5" />
+              {!hasAny && <span>{t('issueDetail.reactions.react')}</span>}
+            </>
+          }
+          triggerClassName={cn(
+            'rounded-full p-1 text-muted-foreground hover:bg-muted hover:text-foreground-secondary',
+            TOUCH_TARGET,
+            hasAny ? '' : 'flex items-center gap-1 px-2 text-xs',
+          )}
+          triggerTitle={t('issueDetail.reactions.addReaction')}
+        >
+          {close => (
+            <ReactionEmojiOptions
+              counts={counts}
+              onPick={(emoji, reacted) => {
+                toggle(emoji, reacted);
+                close();
+              }}
+            />
+          )}
+        </SelectPopover>
+      )}
     </div>
   );
 }

@@ -9,7 +9,7 @@ import { useTranslations } from '@/hooks/use-translations';
 import type { SettingScope } from '@/lib/config';
 import type { ResolvedSettingDto } from '@/lib/settings-api';
 import { cn, TOUCH_TARGET, TOUCH_TARGET_SQUARE } from '@/lib/utils';
-import { parseNumberDraft } from './number-draft';
+import { parseNumberDraft, parseTextDraft } from './number-draft';
 
 /** A resolved value in the form a text field holds it. */
 function toDraft(value: ResolvedSettingDto['value']): string {
@@ -35,7 +35,9 @@ function provenance(
       ? t('config.lockedByEnv', { name: setting.envVarName })
       : t('config.unsetEnv', { name: setting.envVarName });
   }
-  return storedHere ? t('config.setHere') : t('config.inheritedFrom', { source: setting.source });
+  return storedHere
+    ? t('config.setHere')
+    : t(`config.sources.${setting.source}`, { name: setting.envVarName ?? '' });
 }
 
 interface SettingControlProps {
@@ -141,32 +143,55 @@ function SettingControl({ disabled, label, onCommit, setting }: SettingControlPr
 
   const isNumber = setting.type !== 'string';
 
-  // Number knobs commit on blur or Enter, but only a valid number: an emptied
-  // field is rejected (not stored as 0) and an out-of-range one is explained
-  // inline instead of surfacing later as a server toast.
-  const commitDraft = () => {
-    if (draft === serverValue) {
-      setDraftError(null);
-      return;
-    }
+  /** The value to store, or null after saying next to the field what is wrong. */
+  const checkDraft = (): { value: number | string } | null => {
     if (!isNumber) {
-      commit(draft);
-      return;
+      const parsed = parseTextDraft(draft, { max: setting.max, min: setting.min });
+      if (!parsed.ok) {
+        setDraftError(
+          parsed.reason === 'tooLong'
+            ? t('config.textTooLong', { max: setting.max ?? 0 })
+            : t('config.textRequired'),
+        );
+        return null;
+      }
+      return parsed;
     }
-    const parsed = parseNumberDraft(draft, { max: setting.max, min: setting.min });
-    if (!parsed.ok) {
-      setDraftError(
-        parsed.reason === 'range'
-          ? t('config.numberRange', {
-              max: String(setting.max ?? '∞'),
-              min: String(setting.min ?? '-∞'),
-            })
+    const parsed = parseNumberDraft(draft, {
+      integer: setting.type === 'int',
+      max: setting.max,
+      min: setting.min,
+    });
+    if (parsed.ok) {
+      return parsed;
+    }
+    setDraftError(
+      parsed.reason === 'range'
+        ? t('config.numberRange', {
+            max: String(setting.max ?? '∞'),
+            min: String(setting.min ?? '-∞'),
+          })
+        : parsed.reason === 'fraction'
+          ? t('config.integerRequired')
           : t('config.numberRequired'),
-      );
+    );
+    return null;
+  };
+
+  const commitDraft = () => {
+    setDraftError(null);
+    if (draft === serverValue) {
       return;
     }
-    setDraftError(null);
-    commit(parsed.value);
+    const checked = checkDraft();
+    if (!checked) {
+      return;
+    }
+    if (String(checked.value) === serverValue) {
+      setDraft(serverValue);
+      return;
+    }
+    commit(checked.value);
   };
 
   return (
@@ -198,7 +223,11 @@ function SettingControl({ disabled, label, onCommit, setting }: SettingControlPr
         onKeyDown={e => {
           if (e.key === 'Enter') {
             e.preventDefault();
-            commitDraft();
+            // Saving disables the field, which blurs it. Going through blur
+            // makes that one submit instead of two.
+            if (checkDraft()) {
+              e.currentTarget.blur();
+            }
           } else if (e.key === 'Escape') {
             setDraft(serverValue);
             setDraftError(null);
@@ -237,8 +266,8 @@ interface SettingRowProps {
  * Rendered identically by the platform console and the workspace settings
  * pages — the registry declaration decides the control type, the bounds and
  * the enum members, so neither page hand-writes a form field. This is the
- * generalisation of `PLAN_LIMIT_FIELDS`, which already did exactly this for
- * five knobs across two pages.
+ * generalisation of `PLAN_LIMIT_FIELDS`, which still labels the read-only plan
+ * limits on the workspace settings page.
  *
  * Two states are load-bearing rather than cosmetic:
  *
@@ -270,6 +299,7 @@ export function SettingRow({ onChange, scope, setting, writable }: SettingRowPro
   };
 
   const label = t(setting.labelKey);
+  const isNumberKnob = setting.type === 'int' || setting.type === 'number';
 
   return (
     <div
@@ -294,6 +324,9 @@ export function SettingRow({ onChange, scope, setting, writable }: SettingRowPro
         <p className="break-all font-mono text-muted-foreground text-xs">{setting.key}</p>
         <p className="mt-0.5 text-muted-foreground text-xs">
           {provenance(t, setting, storedHere)}
+          {isNumberKnob && setting.min !== null && setting.max !== null && !setting.locked
+            ? ` · ${t('config.range', { max: setting.max, min: setting.min })}`
+            : null}
           {setting.restartRequired && ` · ${t('config.restartRequired')}`}
         </p>
       </div>

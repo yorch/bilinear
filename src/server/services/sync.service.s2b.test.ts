@@ -22,7 +22,12 @@ const HIDDEN = 'team-hidden';
 const OPEN = 'team-open';
 const GUEST_TEAM = 'team-guest';
 const VIEWER = 'viewer';
-const scope = { guestTeamIds: [GUEST_TEAM], hiddenTeamIds: [HIDDEN], userId: VIEWER };
+const scope = {
+  guestTeamIds: [GUEST_TEAM],
+  hiddenProjectIds: [],
+  hiddenTeamIds: [HIDDEN],
+  userId: VIEWER,
+};
 
 let n = 0;
 function row(modelName: string, data: Record<string, unknown> | null, extra = {}) {
@@ -140,7 +145,10 @@ describe('per-creator custom views', () => {
       prisma[m].findMany.mockResolvedValue([]);
     }
     prisma.$queryRaw.mockResolvedValue([{ id: BigInt(1), xactId: '10' }]);
-    for (const s of [{ ...scope, guestTeamIds: [], hiddenTeamIds: [] }, scope]) {
+    for (const s of [
+      { ...scope, guestTeamIds: [], hiddenProjectIds: [], hiddenTeamIds: [] },
+      scope,
+    ]) {
       prisma.customView.findMany.mockClear();
       await svc.getBootstrapData(TEST_ORG.id, s);
       const where = (
@@ -182,7 +190,12 @@ describe('origin team redaction after a private -> public move', () => {
   });
 
   it('leaves the row intact for a member of the origin team', async () => {
-    const member = { guestTeamIds: [GUEST_TEAM], hiddenTeamIds: ['other-hidden'], userId: VIEWER };
+    const member = {
+      guestTeamIds: [GUEST_TEAM],
+      hiddenProjectIds: [],
+      hiddenTeamIds: ['other-hidden'],
+      userId: VIEWER,
+    };
     const original = move();
     const [out] = await svc.filterVisibleActions([original], member);
     expect(out).toBe(original);
@@ -194,7 +207,11 @@ describe('origin team redaction after a private -> public move', () => {
     ]);
     const data = await svc.getBootstrapData(TEST_ORG.id, scope);
     expect(data.issues[0].previousIdentifiers).toEqual(['OLD-3']);
-    const members = await svc.getBootstrapData(TEST_ORG.id, { ...scope, hiddenTeamIds: [] });
+    const members = await svc.getBootstrapData(TEST_ORG.id, {
+      ...scope,
+      hiddenProjectIds: [],
+      hiddenTeamIds: [],
+    });
     expect(members.issues[0].previousIdentifiers).toEqual(['SEC-12', 'OLD-3']);
   });
 });

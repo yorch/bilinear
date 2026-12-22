@@ -136,29 +136,33 @@ describe('IssueStore', () => {
       expect(store.findById('1')?.labelIds).toEqual(['keep']);
     });
 
-    it('removes a matching optimistic placeholder when a real issue arrives', () => {
+    it('leaves another unsaved issue with the same title alone', () => {
       store.upsertMany([
-        makeIssue({ id: 'opt', identifier: 'ENG-…', teamId: 'team-1', title: 'New work' }),
+        makeIssue({ id: 'second', identifier: 'ENG-…', teamId: 'team-1', title: 'New work' }),
       ]);
       store.applySyncAction(
         'I',
-        'real',
-        makeIssue({ id: 'real', identifier: 'ENG-7', teamId: 'team-1', title: 'New work' }),
+        'first',
+        makeIssue({ id: 'first', identifier: 'ENG-7', teamId: 'team-1', title: 'New work' }),
       );
-      expect(store.findById('opt')).toBeNull();
-      expect(store.findById('real')?.identifier).toBe('ENG-7');
+      expect(store.findById('second')).not.toBeNull();
     });
 
-    it('does not drop a placeholder with a different title/team', () => {
-      store.upsertMany([
-        makeIssue({ id: 'opt', identifier: 'ENG-…', teamId: 'team-1', title: 'Other' }),
-      ]);
-      store.applySyncAction(
-        'I',
-        'real',
-        makeIssue({ id: 'real', identifier: 'ENG-7', teamId: 'team-1', title: 'New work' }),
-      );
-      expect(store.findById('opt')).not.toBeNull();
+    it('still finds an issue by its old identifier after a move answered without that column', () => {
+      store.applySyncAction('I', '1', makeIssue({ id: '1', identifier: 'ENG-7' }));
+      store.applySyncAction('U', '1', makeIssue({ id: '1', identifier: 'OPS-2' }));
+      store.applySyncAction('U', '1', makeIssue({ id: '1', identifier: 'OPS-2', title: 'x' }));
+      expect(store.findByIdentifier('eng-7')?.id).toBe('1');
+      expect(store.findByIdentifier('ops-2')?.id).toBe('1');
+      // An issue holding the identifier now wins over one that used to.
+      store.applySyncAction('I', '2', makeIssue({ id: '2', identifier: 'ENG-7' }));
+      expect(store.findByIdentifier('ENG-7')?.id).toBe('2');
+    });
+
+    it('does not remember the placeholder of an unsaved issue as an identifier', () => {
+      store.applySyncAction('I', '1', makeIssue({ id: '1', identifier: 'ENG-…' }));
+      store.applySyncAction('I', '1', makeIssue({ id: '1', identifier: 'ENG-7' }));
+      expect(store.findById('1')?.previousIdentifiers).toBeUndefined();
     });
 
     it('deletes on D', () => {

@@ -3,11 +3,13 @@
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
 import { useState } from 'react';
+import { SuspendTenantDialog } from '@/components/admin/suspend-tenant-dialog';
+import { SettingRow } from '@/components/settings/setting-row';
+import { useSettingsEditor } from '@/components/settings/use-settings-editor';
 import { ConfirmDialog } from '@/components/shared/confirm-dialog';
 import { InlineRetry } from '@/components/shared/inline-retry';
-import { PromptDialog } from '@/components/shared/prompt-dialog';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
+import { RowsSkeleton } from '@/components/ui/skeleton';
 import { useDocumentTitle } from '@/hooks/use-document-title';
 import { useFormatters } from '@/hooks/use-formatters';
 import { useRetryableFetch } from '@/hooks/use-retryable-fetch';
@@ -20,13 +22,7 @@ import {
   restoreTenant,
   startImpersonation,
   suspendTenant,
-  updateTenantLimits,
 } from '@/lib/admin-api';
-import {
-  type OrganizationPlanLimits,
-  PLAN_LIMIT_FIELDS,
-  type PlanLimitKey,
-} from '@/lib/plan-limits';
 import { toast } from '@/lib/toast';
 import { cn, getErrorMessage } from '@/lib/utils';
 
@@ -57,17 +53,55 @@ function Stat({ label, value }: { label: string; value: number }) {
   );
 }
 
+/**
+ * This workspace's plan limits. Each row stores only itself, so a limit nobody
+ * touched keeps following the platform setting.
+ */
+function TenantLimits({ tenantId }: { tenantId: string }) {
+  const t = useTranslations();
+  const { cause, change, error, loading, refetch, settings } = useSettingsEditor('org', tenantId);
+  const limits = settings.filter(s => s.key.startsWith('limits.'));
+
+  return (
+    <section>
+      <h2 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+        {t('admin.tenants.limits.title')}
+      </h2>
+      <p className="mt-0.5 mb-3 text-xs text-muted-foreground">
+        {t('admin.tenants.limits.description')}
+      </p>
+      {loading ? (
+        <RowsSkeleton count={5} />
+      ) : error ? (
+        <InlineRetry
+          message={getErrorMessage(cause, t('config.loadError'))}
+          onRetry={() => refetch()}
+        />
+      ) : (
+        <div className="rounded-lg border border-border bg-card px-4">
+          {limits.map(setting => (
+            <SettingRow
+              key={setting.key}
+              onChange={value => change(setting, value)}
+              scope="org"
+              setting={setting}
+              writable={setting.writable}
+            />
+          ))}
+        </div>
+      )}
+    </section>
+  );
+}
+
 export default function AdminTenantDetailPage() {
   const t = useTranslations();
-  const { formatDate, intlLocale } = useFormatters();
+  const { formatDate } = useFormatters();
   const { id } = useParams<{ id: string }>();
   const router = useRouter();
   const [busy, setBusy] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [suspendOpen, setSuspendOpen] = useState(false);
-  // null = not editing; otherwise a draft of the five caps as strings (so the
-  // inputs stay controlled while mid-edit, including a transient empty value).
-  const [limitsDraft, setLimitsDraft] = useState<Record<PlanLimitKey, string> | null>(null);
 
   // A missing tenant resolves to `null` rather than throwing, which keeps it
   // distinct from a failed request below: "no such tenant" is not retryable,
@@ -100,13 +134,13 @@ export default function AdminTenantDetailPage() {
     }
   }
 
-  async function handleSuspendConfirmed(reason: string) {
+  async function handleSuspendConfirmed(reason: string | null) {
     setSuspendOpen(false);
     if (!tenant) {
       return;
     }
     await withBusy(async () => {
-      mergeBase(await suspendTenant(tenant.id, reason.trim() || null));
+      mergeBase(await suspendTenant(tenant.id, reason));
       toast.success(t('admin.tenants.suspendedToast', { name: tenant.name }));
     });
   }
@@ -116,8 +150,18 @@ export default function AdminTenantDetailPage() {
       return;
     }
     await withBusy(async () => {
-      mergeBase(await restoreTenant(tenant.id));
-      toast.success(t('admin.tenants.restoredToast', { name: tenant.name }));
+      const restored = await restoreTenant(tenant.id);
+      mergeBase(restored);
+      toast.success(
+        t(
+          restored.suspendedAt
+            ? 'admin.tenants.restoredSuspendedToast'
+            : 'admin.tenants.restoredToast',
+          {
+            name: tenant.name,
+          },
+        ),
+      );
     });
   }
 
@@ -130,40 +174,6 @@ export default function AdminTenantDetailPage() {
       await deleteTenant(tenant.id);
       toast.success(t('admin.tenants.archivedToast', { name: tenant.name }));
       router.push('/admin/tenants');
-    });
-  }
-
-  function startEditingLimits() {
-    if (!tenant) {
-      return;
-    }
-    const draft = {} as Record<PlanLimitKey, string>;
-    for (const { key } of PLAN_LIMIT_FIELDS) {
-      draft[key] = String(tenant.limits[key]);
-    }
-    setLimitsDraft(draft);
-  }
-
-  async function handleSaveLimits() {
-    if (!tenant || !limitsDraft) {
-      return;
-    }
-    // Parse every field up front; a non-integer or empty value aborts the save
-    // with a toast rather than sending NaN to the server.
-    const parsed = {} as OrganizationPlanLimits;
-    for (const { key } of PLAN_LIMIT_FIELDS) {
-      const n = Number(limitsDraft[key]);
-      if (!Number.isInteger(n) || n < 1) {
-        toast.error(t('admin.tenants.limits.invalid'));
-        return;
-      }
-      parsed[key] = n;
-    }
-    await withBusy(async () => {
-      const updated = await updateTenantLimits(tenant.id, parsed);
-      setTenant(updated);
-      setLimitsDraft(null);
-      toast.success(t('admin.tenants.limits.savedToast', { name: tenant.name }));
     });
   }
 
@@ -229,11 +239,11 @@ export default function AdminTenantDetailPage() {
       </div>
 
       <div className="flex flex-wrap gap-1.5">
-        {status === 'suspended' ? (
+        {status !== 'active' ? (
           <Button disabled={busy} onClick={handleRestore} size="sm" type="button" variant="outline">
             {t('admin.tenants.restore')}
           </Button>
-        ) : status === 'active' ? (
+        ) : (
           <Button
             className="border-warning/40 text-warning-subtle-foreground hover:bg-warning-subtle"
             disabled={busy}
@@ -244,7 +254,7 @@ export default function AdminTenantDetailPage() {
           >
             {t('admin.tenants.suspend')}
           </Button>
-        ) : null}
+        )}
         {status !== 'archived' && (
           <Button
             className="border-danger/40 text-danger-subtle-foreground hover:bg-danger-subtle"
@@ -305,75 +315,7 @@ export default function AdminTenantDetailPage() {
           </div>
         )}
       </section>
-      <section>
-        <div className="mb-3 flex items-center justify-between gap-2">
-          <div>
-            <h2 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-              {t('admin.tenants.limits.title')}
-            </h2>
-            <p className="mt-0.5 text-xs text-muted-foreground">
-              {t('admin.tenants.limits.description')}
-            </p>
-          </div>
-          {limitsDraft ? (
-            <div className="flex shrink-0 gap-1.5">
-              <Button
-                disabled={busy}
-                onClick={() => setLimitsDraft(null)}
-                size="sm"
-                type="button"
-                variant="outline"
-              >
-                {t('common.cancel')}
-              </Button>
-              <Button disabled={busy} onClick={handleSaveLimits} size="sm" type="button">
-                {t('admin.tenants.limits.save')}
-              </Button>
-            </div>
-          ) : (
-            <Button
-              className="shrink-0"
-              disabled={busy}
-              onClick={startEditingLimits}
-              size="sm"
-              type="button"
-              variant="outline"
-            >
-              {t('admin.tenants.limits.edit')}
-            </Button>
-          )}
-        </div>
-        <div className="overflow-x-auto rounded-lg border border-border">
-          <table className="w-full text-sm">
-            <tbody className="divide-y divide-border">
-              {PLAN_LIMIT_FIELDS.map(({ key, labelKey }) => (
-                <tr className="bg-background" key={key}>
-                  <td className="px-4 py-2 text-foreground">{t(`admin.tenants.${labelKey}`)}</td>
-                  <td className="px-4 py-2 text-right">
-                    {limitsDraft ? (
-                      <Input
-                        aria-label={t(`admin.tenants.${labelKey}`)}
-                        className="ml-auto w-28 text-right font-mono tabular-nums"
-                        inputMode="numeric"
-                        min={1}
-                        onChange={e =>
-                          setLimitsDraft(prev => (prev ? { ...prev, [key]: e.target.value } : prev))
-                        }
-                        type="number"
-                        value={limitsDraft[key]}
-                      />
-                    ) : (
-                      <span className="font-medium tabular-nums text-foreground">
-                        {tenant.limits[key].toLocaleString(intlLocale)}
-                      </span>
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </section>
+      <TenantLimits tenantId={tenant.id} />
       <ConfirmDialog
         confirmLabel={t('admin.tenants.archive')}
         message={t('admin.tenants.archiveConfirm', { name: tenant.name })}
@@ -383,13 +325,11 @@ export default function AdminTenantDetailPage() {
         requireText={tenant.urlKey}
         title={t('admin.tenants.archive')}
       />
-      <PromptDialog
-        confirmLabel={t('admin.tenants.suspend')}
-        label={t('admin.tenants.suspendPrompt', { name: tenant.name })}
+      <SuspendTenantDialog
+        name={tenant.name}
         onCancel={() => setSuspendOpen(false)}
-        onSubmit={reason => void handleSuspendConfirmed(reason)}
+        onConfirm={reason => void handleSuspendConfirmed(reason)}
         open={suspendOpen}
-        title={t('admin.tenants.suspend')}
       />
     </div>
   );

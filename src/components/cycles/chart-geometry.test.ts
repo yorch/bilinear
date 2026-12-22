@@ -149,6 +149,10 @@ describe('burndown ideal line', () => {
     );
     expect(axis.length).toBe(9);
     expect(axis[axis.length - 1].date).toBe('2026-11-30');
+    // The midnight a generated cycle ends at is not one of its days.
+    expect(extendAxis([{ date: '2026-11-22' }], '2026-11-25T00:00:00.000Z').at(-1)?.date).toBe(
+      '2026-11-24',
+    );
     // No end date, or an end before the data: nothing to add.
     expect(extendAxis([{ date: '2026-11-24' }], null)).toHaveLength(1);
     expect(extendAxis([{ date: '2026-11-24' }], '2026-11-20T00:00:00Z')).toHaveLength(1);

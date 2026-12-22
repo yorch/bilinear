@@ -1,5 +1,6 @@
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
+import { GqlError } from '@/lib/graphql';
 import { useRetryableFetch } from './use-retryable-fetch';
 
 /** A promise plus the handles to settle it from the test body. */
@@ -28,6 +29,29 @@ describe('useRetryableFetch', () => {
       await result.current.refetch();
     });
     expect(onData).toHaveBeenCalledTimes(2);
+  });
+
+  it('loads again by itself once back online or a queued write went out, but not after a refusal', async () => {
+    const onError = vi.fn();
+    const fetcher = vi.fn().mockRejectedValue(new Error('Failed to fetch'));
+    const { result } = renderHook(() => useRetryableFetch(fetcher, [], '', { onError }));
+    await waitFor(() => expect(result.current.error).toBe(true));
+
+    await act(async () => void window.dispatchEvent(new Event('online')));
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(onError).toHaveBeenCalledTimes(1);
+
+    fetcher.mockResolvedValue('loaded');
+    await act(async () => void window.dispatchEvent(new Event('bilinear:transaction-drained')));
+    expect(result.current).toMatchObject({ data: 'loaded', error: false });
+    await act(async () => void window.dispatchEvent(new Event('online')));
+    expect(fetcher).toHaveBeenCalledTimes(3);
+
+    const refused = vi.fn().mockRejectedValue(new GqlError('No', 'FORBIDDEN'));
+    const second = renderHook(() => useRetryableFetch(refused, [], ''));
+    await waitFor(() => expect(second.result.current.error).toBe(true));
+    await act(async () => void window.dispatchEvent(new Event('online')));
+    expect(refused).toHaveBeenCalledTimes(1);
   });
 
   it('does not call onData when the fetch fails', async () => {

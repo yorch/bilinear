@@ -5,6 +5,7 @@ import { observer } from 'mobx-react-lite';
 import { useRef, useState } from 'react';
 import { ConfirmDialog } from '@/components/shared/confirm-dialog';
 import { useIssueRemoval } from '@/hooks/use-issue-removal';
+import { useRestoreFocus } from '@/hooks/use-restore-focus';
 import { useTranslations } from '@/hooks/use-translations';
 import { cn, TOUCH_TARGET } from '@/lib/utils';
 import { useStore } from '@/providers/store-provider';
@@ -37,9 +38,10 @@ export const IssueActionsMenu = observer(function IssueActionsMenu({
   const { issueStore } = useStore();
   const buttonRef = useRef<HTMLButtonElement>(null);
   const [anchor, setAnchor] = useState<{ x: number; y: number } | null>(null);
-  const { archive, deleteDialogProps, requestDelete } = useIssueRemoval({
+  const { archive, deleteDialogProps, requestDelete, unarchive } = useIssueRemoval({
     onRemoved: () => onRemoved(),
   });
+  useRestoreFocus(anchor !== null, buttonRef);
   // Read from the store so the menu's current-value ticks follow live edits.
   const live = issueStore.findById(issue.id);
 
@@ -76,7 +78,13 @@ export const IssueActionsMenu = observer(function IssueActionsMenu({
           labels={labels}
           onArchive={() => archive(issue.id)}
           onClose={() => setAnchor(null)}
-          onDelete={() => requestDelete(issue.id)}
+          onDelete={() => {
+            // The dialog returns focus to whatever had it, and the menu item
+            // that opened it is about to unmount.
+            buttonRef.current?.focus();
+            requestDelete(issue.id);
+          }}
+          onUnarchive={() => unarchive(issue.id)}
           onUpdate={patch => onUpdate(issue.id, patch)}
           states={states}
           title={issue.title}

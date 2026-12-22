@@ -52,7 +52,7 @@ type Mutation {
   organizationCreate(input: OrganizationCreateInput!): OrganizationCreatePayload!
 }
 
-input EmailLoginInput { email: String! }
+input EmailLoginInput { email: String!, next: String }  # next: same-origin path carried in the mailed link; anything else is dropped
 input EmailVerifyInput { email: String!, code: String! }
 input OrganizationCreateInput { name: String!, urlKey: String! }
 
@@ -443,6 +443,7 @@ type Project {
   milestones: [ProjectMilestone!]!
   updates: [ProjectUpdate!]!
   progressHistory: [ProgressHistoryPoint!]!   # since 2026-05-18
+                                              # progress, scope and history count only issues the viewer can see
 }
 
 # Per-day progress snapshot. Stamped once per UTC day on the first
@@ -705,7 +706,8 @@ type Initiative {
 when no updates have been posted. See PATTERNS §60.
 
 `Initiative.progress` averages the `progress` of directly linked projects plus
-the `progress` of child initiatives (equal weight). A parent initiative's
+the `progress` of child initiatives (equal weight), counting only projects and
+issues the whole workspace can see. A parent initiative's
 progress is recomputed one level up the chain after any child write. See
 PATTERNS §46.
 
@@ -817,7 +819,7 @@ type Query {
 
   # Public roadmap
   publicRoadmap: PublicRoadmap                              # authed; current org's config
-  publicRoadmapPage(slug: String!, password: String): PublicRoadmapPage!  # unauthenticated
+  publicRoadmapPage(slug: String!, password: String): PublicRoadmapPage!  # unauthenticated; its roadmap is a PublicRoadmapInfo (slug, title, description, hasPassword), no ids
 }
 ```
 
@@ -838,14 +840,20 @@ source.
 ```
 emailLogin, emailVerify, googleAuthStart (Query), googleAuthExchange, githubAuthStart (Query), githubAuthExchange, tokenRefresh, logout
 organizationCreate
+organizationInviteCreate(email, role, teamIds)     # teamIds are joined on acceptance; one that is gone is BAD_USER_INPUT now, ignored then
+organizationInviteAccept(token | id)               # either way the session's email must be the invited one
 ```
+
+A suspended account gets `FORBIDDEN` with `extensions.reason: 'ACCOUNT_SUSPENDED'`, only after the code, OAuth exchange or refresh token has been verified.
 
 ### Teams
 
 ```
 teamCreate, teamUpdate, teamDelete         # teamDelete requires TeamDeleteInput (MOVE|DELETE issues)
-teamMembershipCreate, teamMembershipUpdate, teamMembershipDelete
-workflowStateCreate, workflowStateUpdate, workflowStateArchive
+teamJoin(teamId)                           # a public team, by yourself; not for guests. Private and unknown teams are both NOT_FOUND
+teamMembershipCreate, teamMembershipUpdate, teamMembershipDelete   # deleting your own is leaving
+workflowStateCreate, workflowStateUpdate
+workflowStateArchive(id: ID!, moveToStateId: ID)   # moveToStateId is required while issues are in the state; workflowStateUsage(id) counts them
 ```
 
 ### Issues
@@ -900,6 +908,7 @@ commentReactionAdd, commentReactionRemove
 
 ```
 notificationMarkRead, notificationMarkAllRead
+notificationMarkIssueRead(issueId)      # everything unread about one issue, except snoozed
 notificationSnooze(id, until)
 notificationSubscribe(issueId), notificationUnsubscribe(issueId)
 ```
@@ -1053,6 +1062,7 @@ input IssueCreateInput {
 input IssueUpdateInput {
   title: String
   description: String
+  descriptionBase: String # the text `description` started from; merged with newer changes when set
   stateId: String
   assigneeId: String
   priority: Int
@@ -1250,7 +1260,10 @@ ws://<host>:3001?token=<accessToken>
 ## 10. File Uploads
 
 `POST /api/upload` (multipart/form-data, authed cookie). Body contains the
-file plus `issueId` or `projectId`. Response is the resulting `File` row:
+file plus `issueId` or `projectId`. A
+parentless upload is either `purpose=avatar` or `purpose=logo` (owner/admin;
+readable by a workspace's members while it is that workspace's `logoUrl`).
+Response is the resulting `File` row:
 
 ```jsonc
 { "file": { "id": "...", "name": "...", "key": "...", "url": "/api/uploads/<key>", ... } }

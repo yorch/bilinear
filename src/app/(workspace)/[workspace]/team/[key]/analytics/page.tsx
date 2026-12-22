@@ -274,7 +274,7 @@ const TeamAnalyticsPage = observer(function TeamAnalyticsPage() {
     });
   }, [issues, cutoff]);
 
-  const states = teamId ? workflowStateStore.findByTeamId(teamId) : [];
+  const states = teamId ? workflowStateStore.forIssues(teamId, issues) : [];
 
   const users = userStore.all;
 

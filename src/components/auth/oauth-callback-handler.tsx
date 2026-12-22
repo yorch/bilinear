@@ -12,9 +12,15 @@ import { installSessionCookies } from '@/lib/auth-session';
 import { gql } from '@/lib/graphql';
 import { createClientLogger } from '@/lib/logger';
 import { consumePostAuthNext } from '@/lib/safe-path';
+import { ACCOUNT_SUSPENDED } from '@/lib/session-renewal';
 import { gqlError } from '@/lib/utils';
 
 const log = createClientLogger('OAuthCallback');
+
+function isGqlSuspended(result: { errors?: unknown[] }): boolean {
+  const first = result.errors?.[0] as { extensions?: { reason?: string } } | undefined;
+  return first?.extensions?.reason === ACCOUNT_SUSPENDED;
+}
 
 /**
  * Configuration for one OAuth login provider: the shared start/storage
@@ -74,6 +80,10 @@ export function OAuthCallbackHandler({ provider }: { provider: OAuthProvider }) 
           log.error('OAuth exchange returned no session', undefined, {
             provider: provider.label,
           });
+          if (isGqlSuspended(result)) {
+            setError(t('auth.accountSuspended'));
+            return;
+          }
           setError(gqlError(result, t('auth.oauthSignInFailed', { provider: provider.label })));
           return;
         }

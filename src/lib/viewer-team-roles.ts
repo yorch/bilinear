@@ -54,6 +54,14 @@ export function canWriteToTeam(teamId: string): boolean {
   return role !== null && role !== 'guest';
 }
 
+/**
+ * True only once it is known that the viewer is not on the team. They may still
+ * read a public one.
+ */
+export function isOffTeam(teamId: string): boolean {
+  return roles.get(teamId) === null;
+}
+
 /** True only for a known guest of the team. */
 export function isViewerTeamGuest(teamId: string): boolean {
   return roles.get(teamId) === 'guest';

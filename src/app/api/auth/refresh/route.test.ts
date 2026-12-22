@@ -51,6 +51,14 @@ describe('POST /api/auth/refresh', () => {
     expect(res.headers.getSetCookie()).toHaveLength(2);
   });
 
+  it('says when the account is suspended, and ends the session', async () => {
+    refreshTokens.mockRejectedValue(named('AccountSuspendedError'));
+    const res = await POST(request('old-r'));
+    expect(res.status).toBe(401);
+    expect(await res.json()).toMatchObject({ reason: 'ACCOUNT_SUSPENDED' });
+    expect(res.headers.getSetCookie()).toHaveLength(2);
+  });
+
   it('refuses but keeps the session when only this workspace demands SSO', async () => {
     refreshTokens.mockRejectedValue(named('SsoRequiredError'));
     const res = await POST(request('old-r'));
@@ -127,6 +135,13 @@ describe('GET /api/auth/refresh', () => {
     const res = await load('/acme/inbox');
     expect(location(res)).toBe('/login?sso=required&org=acme&next=%2Facme%2Finbox');
     expect(res.headers.getSetCookie()).toEqual([]);
+  });
+
+  it('takes a suspended account to a sign-in page that says so', async () => {
+    refreshTokens.mockRejectedValue(named('AccountSuspendedError'));
+    const res = await load('/acme');
+    expect(location(res)).toBe('/login?next=%2Facme&account=suspended');
+    expect(res.headers.getSetCookie()).toHaveLength(2);
   });
 
   it('marks a failure of ours so sign-in does not try again, and keeps the session', async () => {

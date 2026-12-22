@@ -12,7 +12,8 @@ import { describe, expect, it } from 'vitest';
  */
 const TAGGED =
   /\$(?:queryRaw|executeRaw)(?:<[^`(]*>)?`((?:[^`$]|\$(?!\{)|\$\{(?:[^`{}]|`[^`]*`)*\})*)`/g;
-const FRAGMENT = /\$\{\s*(?:Prisma\.\w+|[A-Z][A-Z0-9_]*)\b/;
+/** A fragment is built in place, or is a constant named `…_SQL`. */
+const FRAGMENT = /\$\{\s*(?:Prisma\.\w+|[A-Z][A-Z0-9_]*_SQL\b)/;
 
 function nestedFragments(source: string): string[] {
   return [...source.matchAll(TAGGED)].map(m => m[1]).filter(body => FRAGMENT.test(body));
@@ -37,7 +38,7 @@ describe('raw SQL fragments', () => {
     // biome-ignore lint/suspicious/noTemplateCurlyInString: source text under test
     expect(nestedFragments('db.$queryRaw(Prisma.sql`WHERE ${LIVE_SQL}`)')).toHaveLength(0);
     // biome-ignore lint/suspicious/noTemplateCurlyInString: source text under test
-    expect(nestedFragments('db.$queryRaw`WHERE a = ${id}::uuid`')).toHaveLength(0);
+    expect(nestedFragments('db.$queryRaw`WHERE a = ${id}::uuid LIMIT ${MAX}`')).toHaveLength(0);
   });
 
   it('never nests one in a tagged query', () => {

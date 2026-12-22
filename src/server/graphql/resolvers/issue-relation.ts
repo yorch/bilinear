@@ -9,6 +9,7 @@ import { runIssueUpdateEffects } from '../../services/issue-update';
 import type { SyncActionRow } from '../../services/sync.service';
 import type { GraphQLContext } from '../context';
 import { getRequestVisibility } from '../request-visibility';
+import { requireIssueReader } from '../team-access';
 
 export const issueRelationResolvers = {
   IssueRelation: {
@@ -187,7 +188,7 @@ export const issueRelationResolvers = {
           extensions: { code: 'NOT_FOUND' },
         });
       }
-      await requireIssueAccessNotGuestOrOwn(ctx.prisma, issue, ctx.userId, ctx.orgId);
+      await requireIssueReader(ctx, issue);
       const relations = await ctx.services.issueRelation.findByIssueId(issueId);
       // A relation can point at an issue in a private team (or, for a guest,
       // someone else's work) — `relatedIssue { title }` would leak it.

@@ -114,6 +114,9 @@ const PAYLOAD_OMITTED_FIELDS: ReadonlySet<string> = new Set([
   'movedFromTeamId',
 ]);
 
+/** First attempts one dispatch makes at the same time. */
+const DISPATCH_CONCURRENCY = 20;
+
 /** One payload of a {@link WebhookService.dispatchEvents} call. */
 export interface WebhookEventItem {
   data: object;
@@ -317,6 +320,48 @@ export class WebhookService {
     return delivery;
   }
 
+  /**
+   * Send a finished delivery again and wait for the first attempt. It keeps its
+   * id and body, so a receiver that deduplicates can tell it is the same event.
+   * A failure goes back on the normal retry schedule.
+   */
+  async redeliver(orgId: string, deliveryId: string): Promise<WebhookDelivery> {
+    const found = await this.prisma.webhookDelivery.findFirst({
+      include: { webhook: true },
+      where: { id: deliveryId, webhook: { organizationId: orgId } },
+    });
+    if (!found) {
+      throw new WebhookNotFoundError();
+    }
+    if (found.webhook.archivedAt || !found.webhook.enabled) {
+      throw new WebhookTestUnavailableError();
+    }
+    // Conditional on a finished status, so a delivery already queued or being
+    // sent is not sent twice.
+    const reset = await this.prisma.webhookDelivery.updateMany({
+      data: {
+        attempts: 0,
+        deliveredAt: null,
+        errorCode: null,
+        errorMessage: null,
+        errorParams: Prisma.DbNull,
+        nextAttemptAt: new Date(),
+        responseBody: null,
+        responseStatus: null,
+        status: 'pending',
+      },
+      where: { id: deliveryId, status: { in: ['failed', 'success'] } },
+    });
+    if (reset.count > 0) {
+      await this.processDelivery(deliveryId);
+    }
+    const delivery = await this.prisma.webhookDelivery.findUnique({ where: { id: deliveryId } });
+    if (!delivery) {
+      throw new WebhookNotFoundError();
+    }
+    return delivery;
+  }
+
   async findById(orgId: string, id: string): Promise<Webhook | null> {
     return this.prisma.webhook.findFirst({
       where: { id, organizationId: orgId },
@@ -416,13 +461,12 @@ export class WebhookService {
     }
     await this.prisma.webhookDelivery.createMany({ data: rows });
 
-    // Fire the first attempt for each delivery in parallel. Errors are
-    // caught inside processDelivery; the catch here is belt-and-braces.
-    for (const r of rows) {
-      void this.processDelivery(r.id).catch(err => {
-        log.error({ deliveryId: r.id, err }, 'Webhook delivery failed');
-      });
-    }
+    // Not awaited. A bulk change can queue thousands of deliveries, so only so
+    // many are in the air at once.
+    void this.processDeliveries(
+      rows.map(r => r.id),
+      DISPATCH_CONCURRENCY,
+    );
 
     // Return the freshly-inserted rows so callers can observe the
     // dispatch (used by tests). createMany doesn't return rows, so we
@@ -772,26 +816,27 @@ export class WebhookService {
       },
     });
 
-    let cursor = 0;
-    const workers = Array.from(
-      { length: Math.min(concurrency, due.length) },
-      async (): Promise<void> => {
-        while (cursor < due.length) {
-          const idx = cursor++;
-          const d = due[idx];
-          if (!d) {
-            return;
-          }
-          try {
-            await this.processDelivery(d.id);
-          } catch (err) {
-            log.error({ deliveryId: d.id, err }, 'Webhook retry failed');
-          }
-        }
-      },
+    await this.processDeliveries(
+      due.map(d => d.id),
+      concurrency,
     );
-    await Promise.all(workers);
     return due.length;
+  }
+
+  /** {@link processDelivery} for each id, at most `concurrency` at a time. Never rejects. */
+  private async processDeliveries(ids: readonly string[], concurrency: number): Promise<void> {
+    let cursor = 0;
+    const worker = async (): Promise<void> => {
+      while (cursor < ids.length) {
+        const deliveryId = ids[cursor++];
+        try {
+          await this.processDelivery(deliveryId);
+        } catch (err) {
+          log.error({ deliveryId, err }, 'Webhook delivery failed');
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(concurrency, ids.length) }, worker));
   }
 
   // ─── Validation ───────────────────────────────────────────────────────────

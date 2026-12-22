@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseNumberDraft } from './number-draft';
+import { parseNumberDraft, parseTextDraft } from './number-draft';
 
 describe('parseNumberDraft', () => {
   it('rejects an empty draft instead of coercing it to 0', () => {
@@ -25,5 +25,20 @@ describe('parseNumberDraft', () => {
 
   it('treats null bounds as unbounded', () => {
     expect(parseNumberDraft('-5', { max: null, min: null })).toEqual({ ok: true, value: -5 });
+  });
+
+  it('rejects a fraction only for a whole-number knob', () => {
+    expect(parseNumberDraft('1.5', { integer: true })).toEqual({ ok: false, reason: 'fraction' });
+    expect(parseNumberDraft('1.5')).toEqual({ ok: true, value: 1.5 });
+  });
+});
+
+describe('parseTextDraft', () => {
+  it('trims, and applies the length bounds to what is left', () => {
+    const bounds = { max: 5, min: 1 };
+    expect(parseTextDraft('  Acme ', bounds)).toEqual({ ok: true, value: 'Acme' });
+    expect(parseTextDraft('   ', bounds)).toEqual({ ok: false, reason: 'empty' });
+    expect(parseTextDraft('Acme Inc', bounds)).toEqual({ ok: false, reason: 'tooLong' });
+    expect(parseTextDraft('', { max: null, min: null })).toEqual({ ok: true, value: '' });
   });
 });

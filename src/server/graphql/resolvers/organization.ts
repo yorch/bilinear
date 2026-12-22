@@ -1,7 +1,12 @@
 import { GraphQLError } from 'graphql';
-import type { Organization, OrganizationMember, OrganizationRole } from '../../../generated/prisma';
+import type {
+  Organization,
+  OrganizationInvite,
+  OrganizationMember,
+  OrganizationRole,
+} from '../../../generated/prisma';
 import { childLogger } from '../../lib/logger';
-import { announceJoin, broadcastMembership } from '../../lib/membership-sync';
+import { announceJoin, announceTeamJoins, broadcastMembership } from '../../lib/membership-sync';
 import {
   boundOrgId,
   clearOrgSession,
@@ -26,6 +31,7 @@ import {
 import {
   AlreadyMemberError,
   InvalidInviteEmailError,
+  InvalidInviteTeamError,
   InviteEmailFailedError,
   InviteEmailMismatchError,
   InviteNotFoundError,
@@ -33,6 +39,7 @@ import {
   InviteRoleNotAllowedError,
   TooManyInvitesError,
 } from '../../services/organization-invite.service';
+import { audit } from '../audit';
 import type { GraphQLContext } from '../context';
 
 const log = childLogger({ module: 'resolver/organization' });
@@ -70,6 +77,7 @@ function rethrowMembershipError(err: unknown): never {
   if (
     err instanceof InvalidRoleError ||
     err instanceof InvalidInviteEmailError ||
+    err instanceof InvalidInviteTeamError ||
     err instanceof AlreadyMemberError ||
     err instanceof TooManyInvitesError ||
     err instanceof CannotRemoveSelfError ||
@@ -156,7 +164,7 @@ export const organizationResolvers = {
 
     organizationInviteAccept: async (
       _parent: unknown,
-      { token }: { token: string },
+      { id, token }: { id?: string | null; token?: string | null },
       ctx: GraphQLContext,
     ) => {
       // `requireUserId`: the accepting session is frequently a brand-new
@@ -165,10 +173,16 @@ export const organizationResolvers = {
       refuseImpersonation(ctx);
       requireSessionAuth(ctx);
       refuseSsoSession(ctx);
+      const by = token ? { token } : id ? { id } : null;
+      if (!by) {
+        throw new GraphQLError('Either token or id is required', {
+          extensions: { code: 'BAD_USER_INPUT' },
+        });
+      }
 
       let accepted: Awaited<ReturnType<typeof ctx.services.organizationInvite.accept>>;
       try {
-        accepted = await ctx.services.organizationInvite.accept(token, ctx.userId);
+        accepted = await ctx.services.organizationInvite.accept(by, ctx.userId);
       } catch (err) {
         if (err instanceof InviteNotFoundError) {
           throw new GraphQLError(err.message, { extensions: { code: 'NOT_FOUND' } });
@@ -195,6 +209,7 @@ export const organizationResolvers = {
       if (accepted.created) {
         await announceJoin(ctx.prisma, ctx.services.sync, organization.id, accepted.membership);
       }
+      await announceTeamJoins(ctx.services.sync, organization.id, accepted.teamMemberships);
 
       ctx.services.auditLog
         .log({
@@ -213,7 +228,11 @@ export const organizationResolvers = {
 
     organizationInviteCreate: async (
       _parent: unknown,
-      { email, role }: { email: string; role: OrganizationRole },
+      {
+        email,
+        role,
+        teamIds,
+      }: { email: string; role: OrganizationRole; teamIds?: string[] | null },
       ctx: GraphQLContext,
     ) => {
       requireAuth(ctx);
@@ -227,6 +246,7 @@ export const organizationResolvers = {
           invitedById: ctx.userId,
           orgId: ctx.orgId,
           role,
+          teamIds: teamIds ?? [],
         });
       } catch (err) {
         rethrowMembershipError(err);
@@ -371,7 +391,7 @@ export const organizationResolvers = {
       //
       // Access itself does not depend on it: the removed user's session loses
       // the org on its next request (extractAuthContext re-checks membership)
-      // and their WebSocket closes on the next re-auth sweep.
+      // and the WebSocket server closes their socket when it relays this row.
       const sync = await broadcastMembership(ctx.services.sync, ctx.orgId, 'D', removed);
 
       ctx.services.auditLog
@@ -486,6 +506,21 @@ export const organizationResolvers = {
     ) => {
       requireAuth(ctx);
       requireOrgRole(ctx, ['owner', 'admin']);
+      const previous = await ctx.prisma.organization.findUnique({
+        select: { logoUrl: true, name: true, urlKey: true },
+        where: { id: ctx.orgId },
+      });
+      // An uploaded file becomes readable by members once it is the logo, so
+      // only the caller's own logo upload may be named.
+      if (
+        input.logoUrl &&
+        input.logoUrl !== previous?.logoUrl &&
+        !(await ctx.services.file.canUseAsLogo(input.logoUrl, ctx.userId))
+      ) {
+        throw new GraphQLError('Logo must be an image you uploaded as a logo', {
+          extensions: { code: 'BAD_USER_INPUT' },
+        });
+      }
       let organization: Organization;
       try {
         organization = await ctx.services.organization.update(ctx.orgId, input);
@@ -512,6 +547,20 @@ export const organizationResolvers = {
         organization.id,
         organization,
       );
+      const changes: Record<string, unknown> = {};
+      for (const field of ['logoUrl', 'name', 'urlKey'] as const) {
+        const from = previous?.[field] ?? null;
+        const to = organization[field] ?? null;
+        if (from !== to) {
+          changes[field] = { from, to };
+        }
+      }
+      if (Object.keys(changes).length > 0) {
+        audit(ctx, 'organization.updated', 'Organization', organization.id, changes);
+      }
+      if (previous?.logoUrl && previous.logoUrl !== organization.logoUrl) {
+        await ctx.services.file.discardLogo(previous.logoUrl);
+      }
       return { lastSyncId: sync.id.toString(), organization, success: true };
     },
   },
@@ -545,6 +594,13 @@ export const organizationResolvers = {
         maxInitiativeDepth,
         maxLabelGroupChildren,
       };
+    },
+  },
+  OrganizationInvite: {
+    // Teams that still exist; the rest are skipped on acceptance too.
+    teams: async (invite: OrganizationInvite, _args: unknown, ctx: GraphQLContext) => {
+      const teams = await Promise.all(invite.teamIds.map(id => ctx.loaders.team.load(id)));
+      return teams.filter(team => team && !team.archivedAt);
     },
   },
 
@@ -590,5 +646,9 @@ export const organizationResolvers = {
         urlKey: organization.urlKey,
       }));
     },
+  },
+
+  ViewerOrganization: {
+    sessionBound: (_org: unknown, _args: unknown, ctx: GraphQLContext) => Boolean(ctx.ssoOrgId),
   },
 };

@@ -103,5 +103,9 @@ export const aiResolvers = {
         return false;
       }
     },
+    aiConfigured: async (_parent: unknown, _args: unknown, ctx: GraphQLContext) => {
+      requireAuth(ctx);
+      return ctx.services.ai.isConfigured();
+    },
   },
 };

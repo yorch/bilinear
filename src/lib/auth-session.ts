@@ -1,4 +1,5 @@
 import { announceSession, endClientSession, getClientSession } from '@/lib/client-session';
+import { clearCommentDrafts } from '@/lib/comment-drafts';
 import { gql } from '@/lib/graphql';
 
 /**
@@ -36,6 +37,7 @@ async function adoptSession(accessToken: string): Promise<void> {
     // current session: writes queued before an expiry survive it.)
     const { TransactionQueue } = await import('@/lib/transaction-queue');
     await TransactionQueue.discardPending();
+    clearCommentDrafts();
   }
   announceSession(next);
 }

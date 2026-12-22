@@ -1,7 +1,8 @@
+import { randomInt } from 'node:crypto';
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { safeRelativePath } from '@/lib/safe-path';
-import { ssoLoginPath, ssoTestResultPath } from '@/lib/sso-login';
+import { type SamlFailure, ssoLoginPath, ssoTestResultPath } from '@/lib/sso-login';
 import { env } from '@/server/lib/env';
 import { childLogger } from '@/server/lib/logger';
 import { prisma } from '@/server/lib/prisma';
@@ -14,7 +15,7 @@ import {
 } from '@/server/lib/request-security';
 import { AuditLogService } from '@/server/services/audit-log.service';
 import { AuthService } from '@/server/services/auth.service';
-import { SamlAccessDeniedError, SamlService } from '@/server/services/saml.service';
+import { SamlAccessDeniedError, SamlParseError, SamlService } from '@/server/services/saml.service';
 import { UserService } from '@/server/services/user.service';
 
 const log = childLogger({ module: 'saml' });
@@ -28,14 +29,41 @@ const authService = new AuthService(prisma, new UserService(prisma));
  * Receives the SAML Response from the IdP (HTTP-POST binding).
  * Parses and validates the assertion, resolves it to a user this workspace may
  * sign in, issues a session bound to the workspace, and sets httpOnly cookies
- * before redirecting to it. Someone it may not sign in lands back on /login
- * with an explanation.
+ * before redirecting to it. A browser navigated here, so nothing answers with
+ * a bare error: every refusal lands back on /login, with a reference code when
+ * the why is only in the log.
  *
  * A test run (relay state `test`) stops after the validation: it reports
  * whether the assertion would work and leaves the session, the accounts and the
  * invitations alone. The relay state is the browser's to forge, which is fine:
- * the flag only ever takes the sign-in away.
+ * the flag only ever takes the sign-in away. A configuration that is not
+ * enabled is accepted for a test run alone, and only against the one-time
+ * permission `initiate` gave an owner (`SamlService.allowTestRun`).
  */
+
+const REFERENCE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+
+/** What a visitor quotes to an admin, who finds it in the log. */
+function newReference(): string {
+  return Array.from(
+    { length: 8 },
+    () => REFERENCE_ALPHABET[randomInt(REFERENCE_ALPHABET.length)],
+  ).join('');
+}
+
+/** 303: the browser follows with a GET, so a reload can't resubmit the answer. */
+function redirectTo(path: string): NextResponse {
+  const res = NextResponse.redirect(`${env.APP_URL}${path}`, 303);
+  res.cookies.delete('saml_relay');
+  return res;
+}
+
+function refuse(why: string, details: { org?: string; orgId?: string } = {}): NextResponse {
+  const ref = newReference();
+  log.warn({ orgId: details.orgId, ref, why }, 'SAML sign-in refused');
+  return redirectTo(ssoLoginPath({ org: details.org, reason: 'failed', ref }));
+}
+
 async function handlePost(req: NextRequest) {
   let samlResponse: string | null = null;
   let relayState: string | null = null;
@@ -46,51 +74,47 @@ async function handlePost(req: NextRequest) {
     relayState =
       (formData.get('RelayState') as string | null) ?? req.cookies.get('saml_relay')?.value ?? null;
   } catch {
-    return NextResponse.json({ error: 'Invalid form data' }, { status: 400 });
+    return refuse('unreadable form data');
   }
 
   if (!samlResponse) {
-    return NextResponse.json({ error: 'Missing SAMLResponse' }, { status: 400 });
+    return refuse('missing SAMLResponse');
   }
 
   // Decode relay state to get org key and redirect target
-  let orgKey: string;
-  let redirectPath: string = '/';
-  let isTest = false;
-
-  if (relayState) {
-    try {
-      const decoded = JSON.parse(Buffer.from(relayState, 'base64url').toString('utf8')) as {
-        orgKey?: string;
-        redirect?: string;
-        test?: boolean;
-      };
-      orgKey = decoded.orgKey ?? '';
-      redirectPath = decoded.redirect ?? '/';
-      isTest = decoded.test === true;
-    } catch {
-      return NextResponse.json({ error: 'Invalid relay state' }, { status: 400 });
-    }
-  } else {
-    return NextResponse.json({ error: 'Missing relay state' }, { status: 400 });
+  let orgKey: unknown;
+  let redirectPath: string | null = null;
+  let test: unknown;
+  try {
+    const decoded = JSON.parse(Buffer.from(relayState ?? '', 'base64url').toString('utf8'));
+    orgKey = decoded.orgKey;
+    test = decoded.test;
+    // The shared guard covers backslashes and control characters as well as
+    // protocol-relative URLs; some browsers turn those into an authority.
+    redirectPath = safeRelativePath(decoded.redirect);
+  } catch {
+    return refuse('missing or unreadable relay state');
   }
-
-  if (!orgKey) {
-    return NextResponse.json({ error: 'Missing org key in relay state' }, { status: 400 });
+  if (typeof orgKey !== 'string' || !orgKey) {
+    return refuse('no workspace in the relay state');
   }
+  const isTest = Boolean(test);
 
   const org = await prisma.organization.findUnique({
     where: { urlKey: orgKey },
   });
 
   if (!org || org.archivedAt || org.suspendedAt) {
-    return NextResponse.json({ error: 'Organization not found' }, { status: 404 });
+    return refuse('unknown or locked workspace', { orgId: org?.id });
   }
   bindRequestContext({ orgId: org.id });
 
   const config = await samlService.getConfig(org.id);
-  if (!config?.enabled) {
-    return NextResponse.json({ error: 'SAML SSO is not enabled' }, { status: 400 });
+  const accepted =
+    config?.enabled ||
+    (config && typeof test === 'string' && (await samlService.claimTestRun(org.id, test)));
+  if (!config || !accepted) {
+    return refuse('SAML is not enabled', { orgId: org.id });
   }
 
   // Computed the same way as the initiate/metadata routes so the audience
@@ -113,9 +137,24 @@ async function handlePost(req: NextRequest) {
   try {
     claims = await samlService.parseAndValidateResponse(samlConfig, samlResponse);
   } catch (err) {
-    const message = (err as Error).message;
-    log.warn({ message, orgId: org.id }, 'SAML response parse error');
-    return NextResponse.json({ error: message }, { status: 400 });
+    if (!(err instanceof SamlParseError)) {
+      throw err;
+    }
+    const code: SamlFailure = err.code;
+    if (code === 'used' && !isTest) {
+      // A reload or a double submit. The first one may have signed them in, in
+      // which case /login sends them on to where they were going.
+      log.warn({ orgId: org.id }, 'SAML response already used');
+      return redirectTo(
+        ssoLoginPath({ next: redirectPath ?? `/${orgKey}`, org: orgKey, reason: 'used' }),
+      );
+    }
+    if (!isTest) {
+      return refuse(err.message, { org: orgKey, orgId: org.id });
+    }
+    const ref = newReference();
+    log.warn({ orgId: org.id, ref, why: err.message }, 'SAML SSO test failed');
+    return redirectTo(ssoTestResultPath(org.urlKey, code, ref));
   }
 
   if (isTest) {
@@ -123,13 +162,11 @@ async function handlePost(req: NextRequest) {
       select: { id: true },
       where: { organizationId: org.id, user: { active: true, email: claims.email } },
     });
+    if (member) {
+      await samlService.recordWorked(org.id, config);
+    }
     log.info({ isMember: member !== null, orgId: org.id }, 'SAML SSO test passed validation');
-    const reported = NextResponse.redirect(
-      `${appUrl}${ssoTestResultPath(org.urlKey, member ? 'member' : 'stranger')}`,
-      303,
-    );
-    reported.cookies.delete('saml_relay');
-    return reported;
+    return redirectTo(ssoTestResultPath(org.urlKey, member ? 'member' : 'stranger'));
   }
 
   let userId: string;
@@ -141,15 +178,11 @@ async function handlePost(req: NextRequest) {
     if (err instanceof SamlAccessDeniedError) {
       // No email: it is PII, and the IdP's own log has the attempt.
       log.warn({ orgId: org.id, reason: err.reason }, 'SSO login refused');
-      const denied = NextResponse.redirect(
-        `${appUrl}${ssoLoginPath({ org: orgKey, reason: 'denied' })}`,
-        303,
-      );
-      denied.cookies.delete('saml_relay');
-      return denied;
+      return redirectTo(ssoLoginPath({ org: orgKey, reason: 'denied' }));
     }
     throw err;
   }
+  await samlService.recordWorked(org.id, config);
   bindRequestContext({ userId });
 
   // Bound to this org: its own admins control the identity provider, so the
@@ -167,20 +200,10 @@ async function handlePost(req: NextRequest) {
     userId,
   });
 
-  // Sanitize redirect through the shared guard. The inline check this
-  // replaced covered protocol-relative URLs but not backslashes or control
-  // characters, both of which some browsers normalize into a scheme or an
-  // authority — on an auth callback, of all places.
-  const safeRedirect = safeRelativePath(redirectPath) ?? `/${orgKey}`;
-  const destination = `${appUrl}${safeRedirect}`;
-
-  const res = NextResponse.redirect(destination, 302);
+  const res = redirectTo(redirectPath ?? `/${orgKey}`);
 
   setSessionCookie(res, 'access_token', accessToken, ACCESS_TOKEN_MAX_AGE);
   setSessionCookie(res, 'refresh_token', refreshToken, REFRESH_TOKEN_MAX_AGE);
-
-  // Clear the relay state cookie
-  res.cookies.delete('saml_relay');
 
   return res;
 }

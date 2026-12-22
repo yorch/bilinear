@@ -60,6 +60,7 @@ export class NotificationStore {
       hasMore: observable,
       loadState: observable,
       markAllRead: action,
+      markIssueRead: action,
       markRead: action,
       markUnread: action,
       nextSnoozeExpiry: computed,
@@ -246,6 +247,15 @@ export class NotificationStore {
     }
   }
 
+  /** Everything unread about one issue; a snoozed row stays put off. */
+  markIssueRead(issueId: string) {
+    for (const n of this.unread) {
+      if (n.issueId === issueId) {
+        this.markRead(n.id);
+      }
+    }
+  }
+
   // Marks all notifications in the pool as read. The pool is already scoped
   // to the current user/org, so no userId filter is needed.
   markAllRead() {
@@ -354,6 +364,12 @@ export class NotificationStore {
 
   applySyncAction(actionType: string, id: string, data: DBNotification | null) {
     this.clock = Date.now();
+    // A catch-up replays history the inbox fetch is already past: the insert of
+    // a row that has since been read must not make it unread again.
+    const held = this.pool.get(id);
+    if (held && data && Date.parse(held.updatedAt) > Date.parse(data.updatedAt)) {
+      return;
+    }
     applyPoolSyncAction(this.pool, actionType, id, data);
   }
 }

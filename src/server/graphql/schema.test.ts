@@ -1,3 +1,4 @@
+import { readdir } from 'node:fs/promises';
 import { makeExecutableSchema } from '@graphql-tools/schema';
 import { describe, expect, it } from 'vitest';
 import { resolvers } from './resolvers';
@@ -117,5 +118,36 @@ describe('resolver coverage', () => {
       }
     }
     expect(missing).toEqual([]);
+  });
+
+  it('every field resolver a resolver file defines is wired into the map', async () => {
+    // `index.ts` lists the types one by one, so a new type block in a resolver
+    // file is silently ignored until it is added there: a non-null field then
+    // fails every query that selects it.
+    const dir = new URL('./resolvers/', import.meta.url);
+    const files = (await readdir(dir)).filter(
+      f => f.endsWith('.ts') && !f.endsWith('.test.ts') && f !== 'index.ts',
+    );
+    const wired = resolvers as unknown as Record<string, Record<string, unknown> | undefined>;
+    const missing: string[] = [];
+    let checked = 0;
+    for (const file of files) {
+      const module = (await import(`./resolvers/${file.slice(0, -3)}.ts`)) as object;
+      for (const [name, map] of Object.entries(module)) {
+        if (!name.endsWith('Resolvers')) {
+          continue;
+        }
+        for (const [type, fields] of Object.entries(map as Record<string, object>)) {
+          for (const field of Object.keys(fields)) {
+            checked += 1;
+            if (!wired[type]?.[field]) {
+              missing.push(`${file}: ${type}.${field}`);
+            }
+          }
+        }
+      }
+    }
+    expect(missing).toEqual([]);
+    expect(checked).toBeGreaterThan(200);
   });
 });

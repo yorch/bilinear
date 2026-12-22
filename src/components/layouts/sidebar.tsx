@@ -49,7 +49,7 @@ import { FAVORITE_DELETE_MUTATION, FAVORITES_QUERY } from '@/lib/graphql-queries
 import { isPathWithin } from '@/lib/issue-nav';
 import { toast } from '@/lib/toast';
 import { cn, TOUCH_ROW, TOUCH_ROW_SQUARE, TOUCH_TARGET, TOUCH_TARGET_SQUARE } from '@/lib/utils';
-import { isViewerTeamGuest } from '@/lib/viewer-team-roles';
+import { canWriteToTeam, isViewerTeamGuest } from '@/lib/viewer-team-roles';
 import { useAppName } from '@/providers/branding-provider';
 import { useStore } from '@/providers/store-provider';
 import { useMobileDrawer } from './use-mobile-drawer';
@@ -676,7 +676,8 @@ export const Sidebar = observer(function Sidebar({
   onMobileClose,
   workspaceKey,
 }: SidebarProps) {
-  const { notificationStore, syncStore, uiStore } = useStore();
+  const { notificationStore, syncStore, teamStore, uiStore } = useStore();
+  const { isGuest } = useOrgRole();
   const pathname = usePathname();
   const t = useTranslations();
   const appName = useAppName();
@@ -694,6 +695,10 @@ export const Sidebar = observer(function Sidebar({
   // name is unknown, and the raw URL key ("demo") is not it.
   const workspaceLabel =
     syncStore.organizationName ?? (bootstrapping ? null : (workspaceKey ?? appName));
+
+  // A member without a team is told in the dialog how to join one; a guest can
+  // only wait to be added.
+  const canCreateIssue = !isGuest || teamStore.all.some(team => canWriteToTeam(team.id));
 
   const closeButtonRef = useRef<HTMLButtonElement>(null);
 
@@ -730,6 +735,12 @@ export const Sidebar = observer(function Sidebar({
     },
     {
       count: 0,
+      href: `${base}/docs`,
+      icon: <FileText className="h-4 w-4" />,
+      label: t('nav.docs'),
+    },
+    {
+      count: 0,
       href: `${base}/analytics`,
       icon: <BarChart2 className="h-4 w-4" />,
       label: t('nav.analytics'),
@@ -747,7 +758,7 @@ export const Sidebar = observer(function Sidebar({
         mobileOpen
           ? 'translate-x-0'
           : '-translate-x-full max-md:invisible max-md:transition-[transform,visibility]',
-        'md:relative md:z-auto md:translate-x-0 md:transition-[width]',
+        'md:relative md:z-auto md:translate-none md:transition-[width]',
         collapsed ? 'md:w-12' : 'md:w-60',
       )}
       data-collapsed={collapsed ? 'true' : 'false'}
@@ -821,7 +832,7 @@ export const Sidebar = observer(function Sidebar({
               )}
             </button>
           </RailTooltipIf>
-          {!effectiveCollapsed && (
+          {!effectiveCollapsed && canCreateIssue && (
             <button
               aria-keyshortcuts="C"
               aria-label={t('issues.newIssue')}
@@ -990,7 +1001,7 @@ const SidebarFooter = observer(function SidebarFooter({
       <SelectPopover
         align="left"
         className="w-full"
-        panelClassName="bottom-full mb-1 left-0 w-56 p-1"
+        panelClassName="w-56 p-1"
         triggerChildren={
           <>
             {avatar}

@@ -13,7 +13,9 @@ import {
 } from '@/lib/graphql-queries';
 import { toast } from '@/lib/toast';
 import { cn, TOUCH_TARGET } from '@/lib/utils';
+import { isOffTeam } from '@/lib/viewer-team-roles';
 import type { IssueDetail, IssueLabel, IssueUser, WorkflowState } from '@/types/issues';
+import { ArchivedIssueBanner } from './archived-issue-banner';
 import { IssueActionsMenu } from './issue-actions-menu';
 import { IssueDetailContent } from './issue-detail-content';
 import type { OpenProperty } from './issue-row';
@@ -42,10 +44,10 @@ export function useIssueSubscription(issueId: string | undefined) {
   const [subscribed, setSubscribed] = useState<boolean | null>(null);
 
   useEffect(() => {
+    setSubscribed(null);
     if (!issueId) {
       return;
     }
-    setSubscribed(null);
     gql(ISSUE_SUBSCRIPTION_QUERY, { issueId })
       .then(res => {
         if (res.errors?.length) {
@@ -154,7 +156,10 @@ export const IssueDetailPanel = observer(function IssueDetailPanel({
   openProperty,
 }: IssueDetailPanelProps) {
   const t = useTranslations();
-  const { subscribed, toggle } = useIssueSubscription(issue?.id);
+  // Subscribing needs team membership.
+  const { subscribed, toggle } = useIssueSubscription(
+    issue && !isOffTeam(issue.teamId) ? issue.id : undefined,
+  );
 
   useHotkeys('shift+s', toggle, {}, [subscribed, issue?.id]);
 
@@ -245,6 +250,8 @@ export const IssueDetailPanel = observer(function IssueDetailPanel({
             </button>
           </div>
         </div>
+
+        <ArchivedIssueBanner issueId={issue.id} />
 
         {/* Scrollable body */}
         <div className="flex-1 overflow-y-auto">

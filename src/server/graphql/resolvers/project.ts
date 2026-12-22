@@ -1,10 +1,12 @@
 import { GraphQLError } from 'graphql';
 import type { Prisma, Project, ProjectStatusType, ProjectUpdate } from '../../../generated/prisma';
-import { buildGuestVisibilityWhere } from '../../lib/issue-visibility';
+import { isProjectVisible } from '../../lib/entity-visibility';
 import { DEFAULT_LIST_LIMIT, MAX_LIST_LIMIT } from '../../lib/limits';
 import { logger } from '../../lib/logger';
 import { clampLimit } from '../../lib/pagination';
+import { getSyncVisibility } from '../../lib/sync-visibility';
 import { isOrgAdmin, requireAuth, requireOrgNotGuest } from '../../middleware/auth';
+import { issueVisibilityWhere } from '../../services/analytics.service';
 import { IssueService } from '../../services/issue.service';
 import type {
   ProjectCreateInput,
@@ -14,9 +16,8 @@ import type {
   ProjectUpdateInput,
   ProjectUpdateUpdateInput,
 } from '../../services/project.service';
-import type { SyncActionRow } from '../../services/sync.service';
 import type { GraphQLContext } from '../context';
-import { syncInitiativeRollups } from '../initiative-rollup';
+import { syncLinkedInitiativeRollups } from '../project-sync';
 import { getRequestVisibility } from '../request-visibility';
 import { canSeeTeam } from '../team-access';
 
@@ -31,23 +32,70 @@ function mapProjectError(err: unknown): never {
   throw err;
 }
 
+type AuthedContext = GraphQLContext & { orgId: string; userId: string };
+
 /**
- * Archiving, restoring or deleting a project — or moving its status — changes
- * what every linked initiative rolls up.
+ * The project, or NOT_FOUND. One that is missing, in another org, or hidden
+ * behind private teams gets the same answer, so an id cannot be probed.
  */
-async function syncLinkedInitiativeRollups(
-  ctx: GraphQLContext,
-  orgId: string,
-  projectId: string,
-  sync: SyncActionRow,
-): Promise<SyncActionRow> {
-  const initiatives = await ctx.services.initiative.getInitiativesForProject(projectId);
-  return syncInitiativeRollups(
-    ctx,
-    orgId,
-    initiatives.map(i => i.id),
-    sync,
-  );
+async function requireVisibleProject(
+  ctx: AuthedContext,
+  id: string,
+  notFound = 'Project not found',
+): Promise<Project> {
+  const project = await ctx.services.project.findById(id);
+  if (
+    !project ||
+    project.organizationId !== ctx.orgId ||
+    !isProjectVisible(await getRequestVisibility(ctx), project.id)
+  ) {
+    throw new GraphQLError(notFound, { extensions: { code: 'NOT_FOUND' } });
+  }
+  return project;
+}
+
+/** The same answer for a team that does not exist and one the caller cannot see. */
+async function requireVisibleTeam(ctx: AuthedContext, teamId: string): Promise<void> {
+  const team = await ctx.services.team.findById(teamId);
+  if (!team || !(await canSeeTeam(ctx, team))) {
+    throw new GraphQLError('Team not found', { extensions: { code: 'NOT_FOUND' } });
+  }
+}
+
+/**
+ * Changing a project's teams can hide it from the person doing it (an admin
+ * outside the private team, or someone removing its last public one). They stay
+ * on as a project member rather than lose it. Reads the scope afresh: the
+ * request's own was resolved before the change.
+ */
+async function keepActorOnProject(ctx: AuthedContext, projectId: string): Promise<void> {
+  const visibility = await getSyncVisibility(ctx.prisma, ctx.userId, ctx.orgId);
+  if (!isProjectVisible(visibility, projectId)) {
+    await ctx.services.project.addMember(projectId, ctx.userId);
+  }
+}
+
+/** A project hidden behind private teams goes only to the hooks of those teams. */
+async function dispatchProjectEvent(
+  ctx: AuthedContext,
+  event: 'project.created' | 'project.updated',
+  project: Project,
+): Promise<void> {
+  const teams = await ctx.services.project.getTeams(project.id);
+  if (teams.length > 0 && teams.every(team => team.private)) {
+    await ctx.services.webhook.dispatchEvents(
+      ctx.orgId,
+      event,
+      teams.map(team => ({ data: project, teamId: team.id, teamScopedOnly: true })),
+    );
+  } else {
+    await ctx.services.webhook.dispatchEvent(ctx.orgId, event, project);
+  }
+}
+
+/** Counts of the issues this caller can see, matching `Project.issues` and the burn-up. */
+async function issueCountScope(ctx: GraphQLContext): Promise<Prisma.IssueWhereInput> {
+  return issueVisibilityWhere(await getRequestVisibility(ctx));
 }
 
 export const projectResolvers = {
@@ -59,12 +107,7 @@ export const projectResolvers = {
     ) => {
       requireOrgNotGuest(ctx);
 
-      const existing = await ctx.services.project.findById(projectId);
-      if (!existing || existing.organizationId !== ctx.orgId) {
-        throw new GraphQLError('Project not found', {
-          extensions: { code: 'NOT_FOUND' },
-        });
-      }
+      await requireVisibleProject(ctx, projectId);
 
       const isOrgMember = await ctx.services.organization.isMember(ctx.orgId, userId);
       if (!isOrgMember) {
@@ -92,41 +135,29 @@ export const projectResolvers = {
     ) => {
       requireOrgNotGuest(ctx);
 
-      const existing = await ctx.services.project.findById(projectId);
-      if (!existing || existing.organizationId !== ctx.orgId) {
-        throw new GraphQLError('Project not found', {
-          extensions: { code: 'NOT_FOUND' },
-        });
-      }
+      await requireVisibleProject(ctx, projectId);
 
-      const team = await ctx.services.team.findById(teamId);
-      if (!team || team.organizationId !== ctx.orgId) {
-        throw new GraphQLError('Team not found', {
-          extensions: { code: 'NOT_FOUND' },
-        });
-      }
+      await requireVisibleTeam(ctx, teamId);
 
       await ctx.services.project.addTeam(projectId, teamId);
+      await keepActorOnProject(ctx, projectId);
       const project = await ctx.services.project.findById(projectId);
-      const sync = await ctx.services.sync.createSyncAction(
+      let sync = await ctx.services.sync.createSyncAction(
         ctx.orgId,
         'U',
         'Project',
         projectId,
         project,
       );
+      // Its teams decide whether it counts toward initiative progress.
+      sync = await syncLinkedInitiativeRollups(ctx, ctx.orgId, projectId, sync);
       return { lastSyncId: sync.id.toString(), project, success: true };
     },
 
     projectArchive: async (_parent: unknown, { id }: { id: string }, ctx: GraphQLContext) => {
       requireOrgNotGuest(ctx);
 
-      const existing = await ctx.services.project.findById(id);
-      if (!existing || existing.organizationId !== ctx.orgId) {
-        throw new GraphQLError('Project not found', {
-          extensions: { code: 'NOT_FOUND' },
-        });
-      }
+      await requireVisibleProject(ctx, id);
 
       const project = await ctx.services.project.archive(id);
       let sync = await ctx.services.sync.createSyncAction(ctx.orgId, 'A', 'Project', id, project);
@@ -157,6 +188,14 @@ export const projectResolvers = {
           }
           throw err;
         }
+        const visible = await Promise.all(
+          input.teamIds.map(id => canSeeTeam(ctx, { id, organizationId: ctx.orgId })),
+        );
+        if (visible.includes(false)) {
+          throw new GraphQLError('One or more teams not found', {
+            extensions: { code: 'NOT_FOUND' },
+          });
+        }
       }
 
       let project: Awaited<ReturnType<typeof ctx.services.project.create>>;
@@ -165,6 +204,9 @@ export const projectResolvers = {
       } catch (err) {
         mapProjectError(err);
       }
+      if (input.teamIds?.length) {
+        await keepActorOnProject(ctx, project.id);
+      }
       const sync = await ctx.services.sync.createSyncAction(
         ctx.orgId,
         'I',
@@ -172,21 +214,16 @@ export const projectResolvers = {
         project.id,
         project,
       );
-      void ctx.services.webhook
-        .dispatchEvent(ctx.orgId, 'project.created', project)
-        .catch(err => logger.error({ err }, 'webhook dispatch failed: project.created'));
+      void dispatchProjectEvent(ctx, 'project.created', project).catch(err =>
+        logger.error({ err }, 'webhook dispatch failed: project.created'),
+      );
       return { lastSyncId: sync.id.toString(), project, success: true };
     },
 
     projectDelete: async (_parent: unknown, { id }: { id: string }, ctx: GraphQLContext) => {
       requireOrgNotGuest(ctx);
 
-      const existing = await ctx.services.project.findById(id);
-      if (!existing || existing.organizationId !== ctx.orgId) {
-        throw new GraphQLError('Project not found', {
-          extensions: { code: 'NOT_FOUND' },
-        });
-      }
+      await requireVisibleProject(ctx, id);
 
       // ProjectService.delete is a soft-delete (sets archivedAt + trashed),
       // so the InitiativeProject rows still exist in Postgres. We must NOT
@@ -209,12 +246,7 @@ export const projectResolvers = {
     ) => {
       requireOrgNotGuest(ctx);
 
-      const project = await ctx.services.project.findById(input.projectId);
-      if (!project || project.organizationId !== ctx.orgId) {
-        throw new GraphQLError('Project not found', {
-          extensions: { code: 'NOT_FOUND' },
-        });
-      }
+      await requireVisibleProject(ctx, input.projectId);
 
       const milestone = await ctx.services.project.createMilestone(input);
       const sync = await ctx.services.sync.createSyncAction(
@@ -245,12 +277,7 @@ export const projectResolvers = {
         });
       }
 
-      const milestoneProject = await ctx.services.project.findById(existing.projectId);
-      if (!milestoneProject || milestoneProject.organizationId !== ctx.orgId) {
-        throw new GraphQLError('Milestone not found', {
-          extensions: { code: 'NOT_FOUND' },
-        });
-      }
+      await requireVisibleProject(ctx, existing.projectId, 'Milestone not found');
 
       await ctx.services.project.deleteMilestone(id);
       const sync = await ctx.services.sync.createSyncAction(
@@ -277,12 +304,7 @@ export const projectResolvers = {
         });
       }
 
-      const milestoneProject = await ctx.services.project.findById(existing.projectId);
-      if (!milestoneProject || milestoneProject.organizationId !== ctx.orgId) {
-        throw new GraphQLError('Milestone not found', {
-          extensions: { code: 'NOT_FOUND' },
-        });
-      }
+      await requireVisibleProject(ctx, existing.projectId, 'Milestone not found');
 
       const milestone = await ctx.services.project.updateMilestone(id, input);
       const sync = await ctx.services.sync.createSyncAction(
@@ -306,12 +328,7 @@ export const projectResolvers = {
     ) => {
       requireOrgNotGuest(ctx);
 
-      const existing = await ctx.services.project.findById(projectId);
-      if (!existing || existing.organizationId !== ctx.orgId) {
-        throw new GraphQLError('Project not found', {
-          extensions: { code: 'NOT_FOUND' },
-        });
-      }
+      await requireVisibleProject(ctx, projectId);
 
       await ctx.services.project.removeMember(projectId, userId);
       const project = await ctx.services.project.findById(projectId);
@@ -332,33 +349,27 @@ export const projectResolvers = {
     ) => {
       requireOrgNotGuest(ctx);
 
-      const existing = await ctx.services.project.findById(projectId);
-      if (!existing || existing.organizationId !== ctx.orgId) {
-        throw new GraphQLError('Project not found', {
-          extensions: { code: 'NOT_FOUND' },
-        });
-      }
+      await requireVisibleProject(ctx, projectId);
+
+      await requireVisibleTeam(ctx, teamId);
 
       await ctx.services.project.removeTeam(projectId, teamId);
+      await keepActorOnProject(ctx, projectId);
       const project = await ctx.services.project.findById(projectId);
-      const sync = await ctx.services.sync.createSyncAction(
+      let sync = await ctx.services.sync.createSyncAction(
         ctx.orgId,
         'U',
         'Project',
         projectId,
         project,
       );
+      sync = await syncLinkedInitiativeRollups(ctx, ctx.orgId, projectId, sync);
       return { lastSyncId: sync.id.toString(), project, success: true };
     },
     projectUnarchive: async (_parent: unknown, { id }: { id: string }, ctx: GraphQLContext) => {
       requireOrgNotGuest(ctx);
 
-      const existing = await ctx.services.project.findById(id);
-      if (!existing || existing.organizationId !== ctx.orgId) {
-        throw new GraphQLError('Project not found', {
-          extensions: { code: 'NOT_FOUND' },
-        });
-      }
+      await requireVisibleProject(ctx, id);
 
       const project = await ctx.services.project.unarchive(id);
       let sync = await ctx.services.sync.createSyncAction(ctx.orgId, 'U', 'Project', id, project);
@@ -375,12 +386,7 @@ export const projectResolvers = {
     ) => {
       requireOrgNotGuest(ctx);
 
-      const existing = await ctx.services.project.findById(id);
-      if (!existing || existing.organizationId !== ctx.orgId) {
-        throw new GraphQLError('Project not found', {
-          extensions: { code: 'NOT_FOUND' },
-        });
-      }
+      const existing = await requireVisibleProject(ctx, id);
 
       let project: Awaited<ReturnType<typeof ctx.services.project.update>>;
       try {
@@ -389,9 +395,9 @@ export const projectResolvers = {
         mapProjectError(err);
       }
       let sync = await ctx.services.sync.createSyncAction(ctx.orgId, 'U', 'Project', id, project);
-      void ctx.services.webhook
-        .dispatchEvent(ctx.orgId, 'project.updated', project)
-        .catch(err => logger.error({ err }, 'webhook dispatch failed: project.updated'));
+      void dispatchProjectEvent(ctx, 'project.updated', project).catch(err =>
+        logger.error({ err }, 'webhook dispatch failed: project.updated'),
+      );
 
       // A project's statusType feeds initiative roll-up — recompute every
       // linked initiative when it changes. Each recomputed initiative gets its
@@ -420,12 +426,7 @@ export const projectResolvers = {
     ) => {
       requireOrgNotGuest(ctx);
 
-      const project = await ctx.services.project.findById(input.projectId);
-      if (!project || project.organizationId !== ctx.orgId) {
-        throw new GraphQLError('Project not found', {
-          extensions: { code: 'NOT_FOUND' },
-        });
-      }
+      await requireVisibleProject(ctx, input.projectId);
 
       const { project: updatedProject, update } = await ctx.services.project.createProjectUpdate({
         ...input,
@@ -465,12 +466,7 @@ export const projectResolvers = {
         });
       }
 
-      const updateProject = await ctx.services.project.findById(existing.projectId);
-      if (!updateProject || updateProject.organizationId !== ctx.orgId) {
-        throw new GraphQLError('Project update not found', {
-          extensions: { code: 'NOT_FOUND' },
-        });
-      }
+      await requireVisibleProject(ctx, existing.projectId, 'Project update not found');
 
       if (existing.userId !== ctx.userId && !isOrgAdmin(ctx)) {
         throw new GraphQLError('Only the author or an admin can delete this update', {
@@ -503,12 +499,7 @@ export const projectResolvers = {
         });
       }
 
-      const updateProject = await ctx.services.project.findById(existing.projectId);
-      if (!updateProject || updateProject.organizationId !== ctx.orgId) {
-        throw new GraphQLError('Project update not found', {
-          extensions: { code: 'NOT_FOUND' },
-        });
-      }
+      await requireVisibleProject(ctx, existing.projectId, 'Project update not found');
 
       if (existing.userId !== ctx.userId) {
         throw new GraphQLError('Only the author can edit this update', {
@@ -547,18 +538,10 @@ export const projectResolvers = {
       // on teams where they are a guest. Snoozed rows are hidden for the same
       // reason.
       requireAuth(ctx);
-      const { guestTeamIds, hiddenTeamIds, userId } = await getRequestVisibility(ctx);
-      const ands: Prisma.IssueWhereInput[] = [IssueService.snoozeHideClause()];
-      if (hiddenTeamIds.length > 0) {
-        ands.push({ teamId: { notIn: hiddenTeamIds } });
-      }
-      if (guestTeamIds.length > 0) {
-        ands.push(buildGuestVisibilityWhere({ guestTeamIds, userId }));
-      }
       return ctx.prisma.issue.findMany({
         orderBy: { sortOrder: 'asc' },
         where: {
-          AND: ands,
+          AND: [IssueService.snoozeHideClause(), await issueCountScope(ctx)],
           archivedAt: null,
           projectId: project.id,
           trashed: false,
@@ -600,7 +583,18 @@ export const projectResolvers = {
     // full N-query storm only recurs once per UTC day per active project,
     // not on every list request. Left as-is; correctness over cleanup.
     progressHistory: async (project: Project, _args: unknown, ctx: GraphQLContext) => {
-      const snapshot = await ctx.services.project.recordProgressSnapshotIfStale(project.id);
+      // The stored history counts every issue. Someone who cannot see all of
+      // them gets the same days recounted over the ones they can.
+      const stored = await ctx.services.project.recordProgressSnapshotIfStale(project.id);
+      const scope = await issueCountScope(ctx);
+      const snapshot =
+        Object.keys(scope).length === 0
+          ? stored
+          : await ctx.services.project.recountProgressHistory(
+              project.id,
+              stored.issueCountHistory.map(e => e.t),
+              scope,
+            );
       // Each history array is daily-aligned by `t`; merge them on date so the
       // client receives one row per day with all four metrics.
       const byDate = new Map<
@@ -663,13 +657,7 @@ export const projectResolvers = {
     project: async (_parent: unknown, { id }: { id: string }, ctx: GraphQLContext) => {
       requireAuth(ctx);
 
-      const project = await ctx.services.project.findById(id);
-      if (!project || project.organizationId !== ctx.orgId) {
-        throw new GraphQLError('Project not found', {
-          extensions: { code: 'NOT_FOUND' },
-        });
-      }
-      return project;
+      return requireVisibleProject(ctx, id);
     },
 
     projects: async (
@@ -690,6 +678,7 @@ export const projectResolvers = {
         args.includeArchived ?? false,
         args.filter,
         args.archivedOnly ?? false,
+        (await getRequestVisibility(ctx)).hiddenProjectIds,
       );
 
       // Cursor pagination

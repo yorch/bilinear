@@ -44,6 +44,7 @@ import { UserService } from '../services/user.service';
 import { WebhookService } from '../services/webhook.service';
 import { WorkflowStateService } from '../services/workflow-state.service';
 import { createLoaders, type Loaders } from './loaders';
+import { getRequestVisibility } from './request-visibility';
 
 export interface GraphQLContext extends AuthContext {
   /** Best-effort client IP for abuse tracking (X-Forwarded-For / X-Real-IP). */
@@ -123,13 +124,13 @@ export async function createContext(req: NextRequest): Promise<GraphQLContext> {
   const customViewService = new CustomViewService(prisma);
   const issueActivityService = new IssueActivityService(prisma);
   const issueReminderService = new IssueReminderService(prisma);
-  const notificationService = new NotificationService(prisma);
   const organizationService = new OrganizationService(prisma);
   const organizationInviteService = new OrganizationInviteService(prisma, config);
-  const platformAdminService = new PlatformAdminService(prisma, config);
+  const platformAdminService = new PlatformAdminService(prisma);
   const teamService = new TeamService(prisma);
   const workflowStateService = new WorkflowStateService(prisma);
   const syncService = new SyncService(prisma, redis);
+  const notificationService = new NotificationService(prisma, { sync: syncService });
   const cycleService = new CycleService(prisma, config, { sync: syncService });
   const issueService = new IssueService(prisma);
   const importService = new ImportService(prisma, issueService, config);
@@ -157,11 +158,11 @@ export async function createContext(req: NextRequest): Promise<GraphQLContext> {
     webhook: webhookService,
   });
 
-  return {
+  const ctx: GraphQLContext = {
     ...auth,
     clientIp,
     config,
-    loaders: createLoaders(prisma, auth.orgId),
+    loaders: createLoaders(prisma, auth.orgId, () => getRequestVisibility(ctx)),
     prisma,
     services: {
       ai: aiService,
@@ -203,4 +204,5 @@ export async function createContext(req: NextRequest): Promise<GraphQLContext> {
       workflowState: workflowStateService,
     },
   };
+  return ctx;
 }

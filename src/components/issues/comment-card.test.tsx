@@ -15,6 +15,17 @@ vi.mock('next/navigation', () => ({
 const toast = vi.hoisted(() => ({ error: vi.fn(), success: vi.fn() }));
 vi.mock('@/lib/toast', () => ({ toast }));
 const gqlMutate = vi.hoisted(() => vi.fn());
+vi.mock('@/providers/store-provider', () => ({
+  useStore: () => ({
+    teamStore: { findById: () => ({ defaultIssueStateId: 's2' }) },
+    workflowStateStore: {
+      findByTeamId: () => [
+        { id: 's1', type: 'triage' },
+        { id: 's2', type: 'unstarted' },
+      ],
+    },
+  }),
+}));
 vi.mock('@/lib/graphql', () => ({ gqlMutate }));
 vi.mock('@/components/editor/tiptap-editor.lazy', () => ({
   TipTapEditor: ({
@@ -79,7 +90,9 @@ function Host({ body = 'old' }: { body?: string }) {
 const editor = () => screen.getByRole('textbox') as HTMLTextAreaElement;
 function menu(item: string) {
   const triggers = screen.getAllByRole('button');
-  fireEvent.click(triggers.find(b => b.querySelector('.lucide-ellipsis')) as HTMLElement);
+  fireEvent.click(
+    triggers.find(b => b.title === 'issueDetail.comments.moreActions') as HTMLElement,
+  );
   fireEvent.click(screen.getByText(item));
 }
 
@@ -114,6 +127,8 @@ describe('CommentCard', () => {
     menu('issueDetail.comments.convertToSubIssue');
     await act(async () => {});
     expect(screen.getByTestId('body')).toHaveTextContent('old');
+    // Without a state the server would put it in triage.
+    expect(gqlMutate.mock.calls[0][1].input).toMatchObject({ stateId: 's2' });
     const action = toast.success.mock.calls[0][1] as { onClick: () => void };
     action.onClick();
     expect(push).toHaveBeenCalledWith('/demo/issue/n1');

@@ -32,9 +32,29 @@ export default async function InvitePage({ params }: { params: Promise<{ token: 
   const { token } = await params;
   const { t } = await getServerTranslations();
 
-  const invite = await new OrganizationInviteService(prisma).findLiveByToken(token);
+  const invites = new OrganizationInviteService(prisma);
+  // Resolve the viewer's email so the panel can tell "sign in to accept"
+  // apart from "you're signed in as the wrong person" — two states that look
+  // identical from the client but need very different instructions.
+  const [invite, claim] = await Promise.all([invites.findLiveByToken(token), readSessionClaim()]);
 
   if (!invite) {
+    // Clicking the mailed link again after joining is not a dead end.
+    const joined = claim ? await invites.findAcceptedBy(token, claim.userId) : null;
+    if (joined) {
+      return (
+        <div className="flex flex-col gap-6">
+          <AuthHeader
+            brandMark
+            subtitle={t('invite.alreadyAcceptedBody')}
+            title={t('invite.alreadyAcceptedTitle', { organization: joined.name })}
+          />
+          <Button asChild>
+            <Link href={`/${joined.urlKey}`}>{t('invite.openWorkspace')}</Link>
+          </Button>
+        </div>
+      );
+    }
     return (
       <div className="flex flex-col gap-6">
         <AuthHeader brandMark subtitle={t('invite.expiredBody')} title={t('invite.expiredTitle')} />
@@ -44,11 +64,6 @@ export default async function InvitePage({ params }: { params: Promise<{ token: 
       </div>
     );
   }
-
-  // Resolve the viewer's email so the panel can tell "sign in to accept"
-  // apart from "you're signed in as the wrong person" — two states that look
-  // identical from the client but need very different instructions.
-  const claim = await readSessionClaim();
 
   // Independent of each other once the invitation resolved.
   const [viewer, inviter] = await Promise.all([

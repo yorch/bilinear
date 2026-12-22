@@ -4,6 +4,7 @@ import { prisma } from '@/server/lib/prisma';
 import { redis } from '@/server/lib/redis';
 import { bindRequestContext, withRequestContext } from '@/server/lib/request-context';
 import { UUID_RE } from '@/server/lib/uuid';
+import { AuditLogService } from '@/server/services/audit-log.service';
 import { ScimService } from '@/server/services/scim.service';
 import { ScimProvisioningService } from '@/server/services/scim-provisioning.service';
 import { SyncService } from '@/server/services/sync.service';
@@ -11,7 +12,11 @@ import { ScimRequestError } from './_scim-protocol';
 
 const scimService = new ScimService(prisma);
 
-export const provisioning = new ScimProvisioningService(prisma, new SyncService(prisma, redis));
+export const provisioning = new ScimProvisioningService(
+  prisma,
+  new SyncService(prisma, redis),
+  new AuditLogService(prisma),
+);
 
 export function scimError(status: number, detail: string, scimType?: string): Response {
   return NextResponse.json(
@@ -31,7 +36,7 @@ export function scimError(status: number, detail: string, scimType?: string): Re
  * dynamic params; an `id` that is not a UUID is a 404 before any query, because
  * Postgres rejects it as a cast error.
  */
-export function withScim<P extends { id?: string } = Record<string, never>>(
+export function withScim<P extends { id?: string; rest?: string[] } = Record<string, never>>(
   route: string,
   handler: (req: NextRequest, orgId: string, params: P) => Promise<Response>,
 ) {
@@ -94,6 +99,7 @@ export function userToScim(
 ) {
   return {
     active: isMember && user.active,
+    displayName: user.displayName ?? user.email,
     emails: [{ primary: true, value: user.email }],
     id: user.id,
     meta: {

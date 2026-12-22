@@ -18,8 +18,11 @@ const log = createClientLogger('useOrganizationSwitch');
 export interface ViewerOrganization {
   current: boolean;
   id: string;
+  logoUrl?: string | null;
   name: string;
   role: string;
+  /** An SSO session: it can neither leave this workspace nor create another. */
+  sessionBound?: boolean;
 }
 
 export async function fetchViewerOrganizations(): Promise<ViewerOrganization[]> {
@@ -28,6 +31,9 @@ export async function fetchViewerOrganizations(): Promise<ViewerOrganization[]> 
   // decides whether the switcher renders at all.
   return gqlQuery<ViewerOrganization[]>(VIEWER_ORGANIZATIONS_QUERY, {}, 'viewerOrganizations');
 }
+
+/** Fired after the workspace's own name, URL or logo changed, so the switcher re-reads it. */
+export const ORGANIZATIONS_CHANGED_EVENT = 'bilinear:organizations-changed';
 
 /** Number of queued mutations that would be discarded by a switch. */
 export function pendingWriteCount(): number {

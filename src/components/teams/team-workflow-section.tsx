@@ -4,6 +4,7 @@ import { ArrowDown, ArrowUp, Pencil, Trash2 } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
 import { useMemo, useState } from 'react';
 import { ConfirmDialog } from '@/components/shared/confirm-dialog';
+import { InlineRetry } from '@/components/shared/inline-retry';
 import { SectionAddButton } from '@/components/shared/section-header';
 import { ColorSwatchPicker, resolveCssVar } from '@/components/teams/color-swatch-picker';
 import { Badge } from '@/components/ui/badge';
@@ -12,9 +13,10 @@ import { ColorDot } from '@/components/ui/color-dot';
 import { EmptyState } from '@/components/ui/empty-state';
 import { Input } from '@/components/ui/input';
 import { SimpleSelect } from '@/components/ui/select';
+import { useRetryableFetch } from '@/hooks/use-retryable-fetch';
 import { useTranslations } from '@/hooks/use-translations';
 import type { DBWorkflowState } from '@/lib/db';
-import { gqlMutate } from '@/lib/graphql';
+import { gqlMutate, gqlQuery } from '@/lib/graphql';
 import { toast } from '@/lib/toast';
 import { cn, getErrorMessage, TOUCH_TARGET } from '@/lib/utils';
 import { useStore } from '@/providers/store-provider';
@@ -48,13 +50,25 @@ const STATE_UPDATE_MUTATION = `
 `;
 
 const STATE_ARCHIVE_MUTATION = `
-  mutation WorkflowStateArchive($id: ID!) {
-    workflowStateArchive(id: $id) {
+  mutation WorkflowStateArchive($id: ID!, $moveToStateId: ID) {
+    workflowStateArchive(id: $id, moveToStateId: $moveToStateId) {
       success lastSyncId
       workflowState { ${STATE_FIELDS} }
     }
   }
 `;
+
+const STATE_USAGE_QUERY = `
+  query WorkflowStateUsage($id: ID!) {
+    workflowStateUsage(id: $id) { archivedIssues issues }
+  }
+`;
+
+interface StateUsage {
+  /** Archived issues still point at their state, so they move along. */
+  archivedIssues: number;
+  issues: number;
+}
 
 function defaultStateColor(): string {
   return resolveCssVar('--entity-swatch-9') ?? 'var(--entity-swatch-9)';
@@ -125,10 +139,14 @@ export const TeamWorkflowSection = observer(function TeamWorkflowSection({
     setEditingId(null);
   };
 
-  const handleArchive = async (state: DBWorkflowState) => {
+  const handleArchive = async (
+    state: DBWorkflowState,
+    moveToStateId: string | null,
+    moved: number,
+  ) => {
     setConfirming(null);
     try {
-      const data = await gqlMutate(STATE_ARCHIVE_MUTATION, { id: state.id });
+      const data = await gqlMutate(STATE_ARCHIVE_MUTATION, { id: state.id, moveToStateId });
       const archived = applyState(data, 'workflowStateArchive', 'A');
       if (!archived) {
         workflowStateStore.applySyncAction('A', state.id, {
@@ -136,7 +154,11 @@ export const TeamWorkflowSection = observer(function TeamWorkflowSection({
           archivedAt: new Date().toISOString(),
         });
       }
-      toast.success(t('settings.team.workflowStates.archived', { name: state.name }));
+      toast.success(
+        moved > 0
+          ? t('settings.team.workflowStates.archivedAndMoved', { count: moved, name: state.name })
+          : t('settings.team.workflowStates.archived', { name: state.name }),
+      );
     } catch (err) {
       toast.error(getErrorMessage(err, t('settings.team.workflowStates.archiveFailed')));
     }
@@ -302,23 +324,89 @@ export const TeamWorkflowSection = observer(function TeamWorkflowSection({
           </ul>
         )}
       </div>
-      <ConfirmDialog
-        confirmLabel={t('customFields.archive')}
-        message={t('settings.team.workflowStates.archiveConfirm', {
-          name: confirming?.name ?? '',
-        })}
-        onCancel={() => setConfirming(null)}
-        onConfirm={() => {
-          if (confirming) {
-            void handleArchive(confirming);
-          }
-        }}
-        open={confirming !== null}
-        title={t('settings.team.workflowStates.archiveTitle')}
-      />
+      {confirming && (
+        <ArchiveStateDialog
+          key={confirming.id}
+          onCancel={() => setConfirming(null)}
+          onConfirm={(moveToStateId, moved) => void handleArchive(confirming, moveToStateId, moved)}
+          state={confirming}
+          targets={states.filter(s => s.id !== confirming.id)}
+        />
+      )}
     </section>
   );
 });
+
+/**
+ * Archiving a state that holds issues needs somewhere for them to go. The count
+ * comes from the server: this client may not have every issue, and never has
+ * the archived ones.
+ */
+function ArchiveStateDialog({
+  onCancel,
+  onConfirm,
+  state,
+  targets,
+}: {
+  onCancel: () => void;
+  onConfirm: (moveToStateId: string | null, moved: number) => void;
+  state: DBWorkflowState;
+  targets: DBWorkflowState[];
+}) {
+  const t = useTranslations();
+  const { data, error, loading, refetch } = useRetryableFetch<StateUsage | null>(
+    () => gqlQuery<StateUsage>(STATE_USAGE_QUERY, { id: state.id }, 'workflowStateUsage'),
+    [state.id],
+    null,
+  );
+  // Another state of the same kind keeps completion dates, so start there.
+  const [targetId, setTargetId] = useState(targets.find(s => s.type === state.type)?.id ?? '');
+  const count = data ? data.issues + data.archivedIssues : 0;
+
+  return (
+    <ConfirmDialog
+      confirmDisabled={!data || (count > 0 && !targetId)}
+      confirmLabel={t('customFields.archive')}
+      message={t('settings.team.workflowStates.archiveConfirm', { name: state.name })}
+      onCancel={onCancel}
+      onConfirm={() => onConfirm(count > 0 ? targetId : null, count)}
+      open
+      title={t('settings.team.workflowStates.archiveTitle')}
+    >
+      {loading ? (
+        <p className="mt-3 text-sm text-muted-foreground" role="status">
+          {t('settings.team.workflowStates.archiveCounting')}
+        </p>
+      ) : error || !data ? (
+        <InlineRetry
+          className="pb-0"
+          message={t('settings.team.workflowStates.archiveCountFailed')}
+          onRetry={() => void refetch()}
+        />
+      ) : (
+        count > 0 && (
+          <div className="mt-3 flex flex-col gap-2">
+            <p className="text-sm text-foreground">
+              {t('settings.team.workflowStates.archiveHolds', { count })}
+              {data.archivedIssues > 0 &&
+                ` ${t('settings.team.workflowStates.archiveIncludesArchived', { count: data.archivedIssues })}`}
+            </p>
+            <label className="text-xs text-muted-foreground" htmlFor="archive-state-target">
+              {t('settings.team.workflowStates.archiveMoveTo')}
+            </label>
+            <SimpleSelect
+              id="archive-state-target"
+              onChange={setTargetId}
+              options={targets.map(s => ({ label: s.name, value: s.id }))}
+              placeholder={t('settings.team.workflowStates.archiveMoveToPlaceholder')}
+              value={targetId}
+            />
+          </div>
+        )
+      )}
+    </ConfirmDialog>
+  );
+}
 
 // ---------------------------------------------------------------------------
 // Create / edit form

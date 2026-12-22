@@ -198,7 +198,7 @@ const MyIssuesPage = observer(function MyIssuesPage() {
   // list still gets one (stateless) section so the empty state renders.
   const sections = (teamGroups.length > 0 ? teamGroups : [{ issues, teamId: '' }]).map(group => ({
     ...group,
-    states: workflowStateStore.findByTeamId(group.teamId),
+    states: workflowStateStore.forIssues(group.teamId, group.issues),
   }));
 
   useEffect(() => {

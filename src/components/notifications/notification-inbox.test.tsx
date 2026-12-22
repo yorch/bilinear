@@ -169,9 +169,28 @@ describe('NotificationInbox lanes', () => {
     expect(screen.queryByText('notifications.emptyState.priorityTitle')).toBeNull();
   });
 
+  it('opens on Other when only that lane has something, without storing the choice', () => {
+    seed([notification({ type: 'ISSUE_COMMENTED' })]);
+    render(<NotificationInbox />);
+
+    expect(otherBtn()).toHaveAttribute('aria-selected', 'true');
+    expect(screen.queryByTestId('empty-state')).toBeNull();
+    expect(window.localStorage.getItem(`inbox.lane.${ME}`)).toBeNull();
+  });
+
+  it('picks the lane once: reading its last row does not switch away', () => {
+    const mine = notification({ type: 'ISSUE_ASSIGNED' });
+    seed([mine, notification({ type: 'ISSUE_COMMENTED' })]);
+    render(<NotificationInbox />);
+    expect(priorityBtn()).toHaveAttribute('aria-selected', 'true');
+    act(() => storeHolder.current.notificationStore.markRead(mine.id));
+    expect(priorityBtn()).toHaveAttribute('aria-selected', 'true');
+  });
+
   it('shows the Priority empty state when only subscribed activity exists', () => {
     seed([notification({ type: 'ISSUE_COMMENTED' })]);
     render(<NotificationInbox />);
+    fireEvent.click(priorityBtn());
 
     expect(screen.getByTestId('empty-state')).toHaveTextContent(
       'notifications.emptyState.priorityTitle',
@@ -238,6 +257,37 @@ describe('NotificationInbox lanes', () => {
     });
     expect(count('priority')).toBe('1');
     expect(count('other')).toBe('1');
+  });
+});
+
+describe('NotificationInbox rows', () => {
+  const doc = (n: number) => `00000000-0000-4000-8000-00000000000${n}`;
+
+  it('shows the excerpt and says a mention was in a document', () => {
+    seed([
+      notification({
+        data: { documentId: doc(1), excerpt: 'please review this' },
+        type: 'ISSUE_MENTIONED',
+      }),
+    ]);
+    render(<NotificationInbox />);
+    expect(screen.getByText('please review this')).toBeInTheDocument();
+    expect(screen.getByText('notifications.labels.documentMentioned')).toBeInTheDocument();
+    expect(screen.getByRole('link')).toHaveAttribute('href', `/acme/docs/${doc(1)}`);
+  });
+
+  it('moves between rows with J and K', () => {
+    seed([1, 2].map(n => notification({ data: { documentId: doc(n) }, type: 'ISSUE_MENTIONED' })));
+    render(<NotificationInbox />);
+    const [first, second] = screen.getAllByRole('link');
+    fireEvent.keyDown(document.body, { key: 'j' });
+    expect(first).toHaveFocus();
+    fireEvent.keyDown(first as HTMLElement, { key: 'j' });
+    expect(second).toHaveFocus();
+    fireEvent.keyDown(second as HTMLElement, { key: 'j' });
+    expect(second).toHaveFocus();
+    fireEvent.keyDown(second as HTMLElement, { key: 'k' });
+    expect(first).toHaveFocus();
   });
 });
 

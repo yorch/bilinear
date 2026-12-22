@@ -82,7 +82,8 @@ In `src/components/ui/`:
   `LabelDot` / `StatusDot`. The colour is entity data from the DB, so it stays an
   inline `backgroundColor`, not a token.
 - `SegmentedControl` — the small bordered toggle used by the analytics sections.
-- `SimpleSelect` (from `ui/select`)
+- `SimpleSelect` (from `ui/select`) — its accessible name is "label: value"; match
+  on a regex in tests, not on the label alone.
 - `Skeleton` + `LoadingRegion` / `RowsSkeleton` / `PageSkeleton` /
   `IssueListSkeleton` / `IssueSkeleton` / `DetailPanelSkeleton` /
   `SidebarSkeleton` (from `ui/skeleton`)
@@ -90,7 +91,10 @@ In `src/components/ui/`:
   `CycleSelect` / `ProjectSelect` for usage). `POPOVER_ITEM_CLASS` (exported from
   `ui/select-popover`) is the shared class for a single option row in any popover
   panel — a constant rather than a component, because the primitive's roving-focus
-  query walks the real buttons each call site renders.
+  query walks the real buttons each call site renders. Panels open in the browser's
+  top layer and `usePopoverPlacement` picks the side, the edge and the maximum
+  height, so no scroller or transformed ancestor clips them: pass `align`, never
+  `top-full` / `bottom-full` / `left-0` in `panelClassName`.
 - `ModalDialog` + `ModalHeader` / `ModalFooter` (native `showModal()` — real
   focus trap; Escape arrives as the `cancel` event)
 - `PageHeader` / `Toolbar` — the single page-chrome header and its control strip.
@@ -130,9 +134,9 @@ pulse means "live" (connection status, pending write), not "loading".
   never import `getRootStore()` directly. No Redux/Zustand/React Query/SWR; use
   `useState` for ephemeral local UI state only.
 - Use `store.pool.size` as a `useMemo` dependency, not the Map itself — and only
-  when the result depends on membership alone. A field edit, a re-parent and the
-  temp-row -> server-row swap keep the size constant, so anything that filters or
-  sorts on row fields must be computed inline under `observer()`.
+  when the result depends on membership alone. A field edit, a re-parent and
+  an optimistic row being confirmed keep the size constant, so anything that filters
+  or sorts on row fields must be computed inline under `observer()`.
 - `TransactionQueue` instances share a singleton in-memory FIFO backed by an
   IndexedDB `pendingTransactions` table. `new TransactionQueue()` per component
   mount with `useMemo(() => new TransactionQueue(), [])` is still the convention
@@ -141,6 +145,12 @@ pulse means "live" (connection status, pending write), not "loading".
   the JWT). `SyncProvider` calls `TransactionQueue.setActiveSession(...)` then
   `TransactionQueue.hydrate(session)` once at app boot; rows from other sessions
   are deleted, not replayed.
+- A layout-level effect that fills a store a page renders from on load goes through
+  `afterHydration()` (`src/lib/after-hydration.ts`). The page is a separate Suspense
+  boundary that hydrates later than the layout; writing earlier is React error #418.
+  `<PageHydrated />` inside that boundary releases the callbacks.
+- An optimistic row uses the id it is created with (client UUID, also sent as
+  `input.id`), never a placeholder id. See PATTERNS.md §12.
 
 ## Hooks and interaction contracts
 

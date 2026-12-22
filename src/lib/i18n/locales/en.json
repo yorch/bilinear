@@ -8,17 +8,49 @@
   },
   "admin": {
     "audit": {
+      "actions": {
+        "impersonation": {
+          "action": "Change made while impersonating"
+        },
+        "setting": {
+          "changed": "Setting changed"
+        },
+        "tenant": {
+          "deleted": "Workspace archived",
+          "limits_updated": "Plan limits changed",
+          "restored": "Workspace restored",
+          "suspended": "Workspace suspended"
+        },
+        "user": {
+          "impersonated": "Impersonation started",
+          "impersonation_ended": "Impersonation ended",
+          "platform_admin_granted": "Platform admin granted",
+          "platform_admin_revoked": "Platform admin revoked",
+          "reactivated": "User reactivated",
+          "suspended": "User suspended"
+        }
+      },
+      "change": "{setting}: {from} → {to}",
       "colAction": "Action",
       "colAdmin": "Admin",
       "colTarget": "Target",
       "colWhen": "When",
       "empty": "No platform actions recorded yet.",
       "loadMore": "Load more",
+      "reason": "Reason: {reason}",
       "subtitle": "Every cross-tenant action taken from the platform console, including impersonation.",
-      "title": "Platform audit log"
+      "targets": {
+        "Organization": "Workspace",
+        "Setting": "Setting",
+        "User": "User"
+      },
+      "title": "Platform audit log",
+      "toggleDetails": "Show details",
+      "unset": "default"
     },
     "dashboard": {
       "active": "Active",
+      "archived": "Archived",
       "colIssues": "Issues",
       "colMembers": "Members",
       "colOrganization": "Organization",
@@ -39,11 +71,11 @@
       "users": "Users"
     },
     "impersonation": {
-      "banner": "Impersonating this workspace — signed in from the platform console.",
+      "banner": "Impersonating a member of this workspace. Changes you make are written to the audit log; typing in documents and file uploads are not.",
       "bannerAs": "Impersonating this workspace as {name} — signed in from the platform console.",
       "stop": "Stop impersonating",
       "stopping": "Stopping…",
-      "viewingAs": "Viewing {org} as {user} — signed in by {admin}. Actions are audited."
+      "viewingAs": "Viewing {org} as {user}, signed in by {admin}. Changes you make are written to the audit log; typing in documents and file uploads are not."
     },
     "list": {
       "loadingMore": "Loading…",
@@ -82,11 +114,7 @@
       "impersonateOwnerInactive": "Tenant is not active",
       "includeArchived": "Include archived",
       "limits": {
-        "description": "Per-workspace plan-tier caps. Defaults apply until an admin changes them.",
-        "edit": "Edit limits",
-        "invalid": "Every limit must be a whole number of at least 1.",
-        "save": "Save limits",
-        "savedToast": "Plan limits updated for {name}",
+        "description": "Change a limit to override it for this workspace only. The others keep following the platform setting.",
         "title": "Plan limits"
       },
       "loadingDetail": "Loading tenant…",
@@ -101,6 +129,7 @@
         "maxLabelGroupChildren": "Labels per group"
       },
       "restore": "Restore",
+      "restoredSuspendedToast": "{name} is no longer archived, but it is still suspended.",
       "restoredToast": "Restored {name}",
       "searchPlaceholder": "Search name or URL key",
       "statIssues": "Issues",
@@ -114,9 +143,11 @@
       },
       "subtitle": "Every organization in this deployment. Suspend to lock members out without deleting data.",
       "suspend": "Suspend",
+      "suspendConfirm": "Every member of “{name}” is locked out immediately until you restore it. Nothing is deleted.",
       "suspendedReasonLabel": "Suspended: {reason}",
       "suspendedToast": "Suspended {name}",
-      "suspendPrompt": "Suspend \"{name}\"? Optional reason:",
+      "suspendReason": "Reason (optional, shown to platform admins)",
+      "suspendTitle": "Suspend workspace",
       "title": "Tenants"
     },
     "users": {
@@ -254,7 +285,7 @@
       "statusCanceled": "Canceled",
       "statusCompleted": "Completed",
       "statusInProgress": "In progress",
-      "statusOpen": "Open",
+      "statusOpen": "Not started",
       "teamHealth": "Team Health",
       "teamNotFound": "Team not found.",
       "title": "Analytics",
@@ -298,6 +329,7 @@
     }
   },
   "auth": {
+    "accountSuspended": "This account has been suspended. Contact your administrator or support to get it back.",
     "backToSignIn": "Back to sign in",
     "backToWorkspace": "Back to {workspace}",
     "canvas": {
@@ -331,6 +363,11 @@
     "oauthSignInFailed": "{provider} sign-in failed. Please try again.",
     "organizationName": "Organization name",
     "organizationNamePlaceholder": "Acme Inc.",
+    "pendingInvites": {
+      "body": "Join a workspace you were invited to, or create your own below.",
+      "join": "Join",
+      "title": "You have an invitation"
+    },
     "resendCode": "Resend code",
     "resendCodeIn": "Resend code in {seconds}s",
     "retryWithProvider": "Try {provider} again",
@@ -346,6 +383,7 @@
       "inviteLabel": "Email addresses",
       "invitePlaceholder": "ada@example.com, grace@example.com",
       "inviteSubtitle": "They’ll get an email with a link to join. You can do this later too.",
+      "inviteTeams": "Add them to",
       "inviteTitle": "Invite your teammates",
       "sendInvites": "Send invites",
       "sendingInvites": "Sending…",
@@ -363,14 +401,18 @@
     "signingInWithProvider": "Signing you in with {provider}…",
     "signOutSwitch": "Use another account",
     "sso": {
+      "backToWorkspace": "Back to your workspace",
       "bound": "Your single sign-on session only covers the workspace you signed in to. Sign in with email to reach other workspaces or create one.",
       "button": "Continue with SSO",
       "checking": "Checking…",
       "continue": "Continue",
       "denied": "Your identity provider signed you in, but this account isn’t a member of the workspace. Ask a workspace admin to invite you, then try again.",
+      "failed": "Single sign-on didn’t work: the workspace couldn’t accept your identity provider’s answer. Try again. If it keeps happening, ask a workspace admin for help.",
       "hint": "Your workspace URL, e.g. acme",
+      "reference": "Reference code:",
       "required": "This workspace requires single sign-on. Continue with SSO to open it.",
-      "unavailable": "Single sign-on isn’t available for that workspace. Check the URL, or sign in another way."
+      "unavailable": "Single sign-on isn’t available for that workspace. Check the URL, or sign in another way.",
+      "used": "That sign-in was already used, which happens when the page is reloaded. Continue with SSO to start a new one."
     },
     "urlKeyMinLength": "Must be at least 3 characters",
     "urlKeyTaken": "That URL is already taken. Try another.",
@@ -541,7 +583,7 @@
       "yjsPublicUrl": "Yjs public URL"
     },
     "filterPlaceholder": "Filter settings by name or key",
-    "inheritedFrom": "Inherited from {source}",
+    "integerRequired": "Enter a whole number.",
     "invite": {
       "expiryDays": "Invite expiry (days)",
       "maxPending": "Max pending invites"
@@ -563,6 +605,7 @@
     "noMatches": "No settings match your filter.",
     "numberRange": "Must be between {min} and {max}.",
     "numberRequired": "Enter a number, or use reset to go back to the inherited value.",
+    "range": "{min} to {max}",
     "readOnlyChip": "Read-only · set via environment",
     "resetToast": "Reset to inherited",
     "resetToInherited": "Reset to inherited",
@@ -576,6 +619,16 @@
       "authRateLimitFailClosed": "Fail auth rate limiting closed"
     },
     "setHere": "Set here",
+    "sources": {
+      "code-default": "Using the built-in default",
+      "env": "Set by {name} in the server environment",
+      "org": "Inherited from the workspace setting",
+      "platform": "Inherited from the platform setting",
+      "team": "Inherited from the team setting",
+      "user": "Inherited from the personal setting"
+    },
+    "textRequired": "This cannot be blank.",
+    "textTooLong": "Use {max} characters or fewer.",
     "title": "Platform configuration",
     "unsetEnv": "Set {name} to change this",
     "usingDefault": "Default",
@@ -647,13 +700,13 @@
     "deleteConfirmTitle": "Delete view?",
     "deleted": "View deleted",
     "deleteFailed": "Failed to delete view",
+    "edit": "Edit view",
     "filtersUpdated": "View filters updated",
     "notFound": "This view no longer exists or was deleted.",
-    "rename": "Rename view",
-    "renamed": "View renamed",
     "resetChanges": "Reset",
     "saveAsNew": "Save as new view",
     "unsavedChanges": "Unsaved changes",
+    "updated": "View updated",
     "updateFailed": "Failed to update view",
     "updateFilters": "Update filters to current",
     "viewMenu": "View actions"
@@ -661,12 +714,12 @@
   "cycles": {
     "burndown": {
       "ariaLabel": "Burndown chart",
-      "empty": "Burndown data will appear once the cycle starts.",
+      "empty": "No issues in this cycle, so there is nothing to chart.",
       "title": "Burndown"
     },
     "burnup": {
       "ariaLabel": "Burnup chart",
-      "empty": "Burnup data will appear once the cycle starts.",
+      "empty": "No issues in this cycle, so there is nothing to chart.",
       "title": "Burnup"
     },
     "chart": {
@@ -689,6 +742,7 @@
       "namePlaceholder": "e.g. Sprint 12",
       "openTeamSettings": "Enable them in team settings.",
       "optional": "optional",
+      "overlaps": "These dates overlap {name} ({range}).",
       "startDate": "Start date",
       "submit": "Create cycle",
       "title": "New cycle"
@@ -744,13 +798,15 @@
       "updateDescriptionError": "Failed to update cycle description",
       "updateNameError": "Failed to update cycle name",
       "velocity": {
-        "approxIssues": "~{count} issues",
+        "approxIssues_one": "~{count} issue",
+        "approxIssues_other": "~{count} issues",
         "avgLabel": "Avg velocity:",
         "basedOnLast_one": "based on last {count} cycle",
         "basedOnLast_other": "based on last {count} cycles",
         "capacityLabel": "Capacity estimate:",
         "empty": "No velocity data yet.",
-        "issuesPerCycle": "{count} issues/cycle",
+        "issuesPerCycle_one": "{count} issue/cycle",
+        "issuesPerCycle_other": "{count} issues/cycle",
         "title": "Velocity"
       }
     },
@@ -787,18 +843,19 @@
   },
   "documents": {
     "archive": "Archive",
-    "archiveConfirm": "Archive \"{title}\"? It is hidden from the list, along with any sub-pages nested under it. You can restore it from the Archived view.",
+    "archiveConfirm": "Archive \"{title}\"? It moves to the Archived view, where you can restore it. Any sub-pages stay and move to the top level of the list.",
     "archivedEmptyDescription": "Documents you archive show up here, where you can restore them.",
     "archivedEmptyTitle": "No archived documents",
     "archivedNotice": "This document is archived and read-only.",
     "archiveFailed": "Failed to archive document",
     "backToDocs": "Back to documents",
+    "bodyLabel": "Document text",
     "breadcrumb": "Breadcrumb",
     "createFailed": "Failed to create document",
     "createFirst": "Create your first document",
     "creating": "Creating…",
     "defaultUserName": "User",
-    "deleteConfirm": "Delete \"{title}\"? This cannot be undone.",
+    "deleteConfirm": "Delete \"{title}\"? This cannot be undone. Any sub-pages stay and move to the top level of the list.",
     "deleteFailed": "Failed to delete document",
     "documentArchived": "Document archived",
     "documentDeleted": "Document deleted",
@@ -823,6 +880,8 @@
     "title": "Documents",
     "titleLabel": "Document title",
     "untitled": "Untitled",
+    "viewOnly": "You can view this document, but only people in {team} can edit it.",
+    "viewOnlyNoTeam": "You can view this document, but not edit it.",
     "views": {
       "active": "Active",
       "archived": "Archived",
@@ -830,6 +889,10 @@
     }
   },
   "editor": {
+    "collab": {
+      "alone": "Live editing is out of reach right now. You can keep writing: your text is saved and merged with other people's changes later.",
+      "joining": "Connecting to the live document…"
+    },
     "detailsSummary": "Summary",
     "embed": {
       "editAriaLabel": "Edit embed URL",
@@ -945,6 +1008,11 @@
       "subject": "{actor} commented on {identifier}: {title}",
       "text": "{actor} commented on {identifier}: {title}\n{excerpt}\n{url}"
     },
+    "documentMention": {
+      "body": "{actor} mentioned you in {documentLink}:",
+      "subject": "{actor} mentioned you in {title}",
+      "text": "{actor} mentioned you in {title}\n{excerpt}\n{url}"
+    },
     "footer": "You're receiving this because you have notifications enabled. To stop, turn off email notifications in your account settings.",
     "invite": {
       "body": "You've been invited to join {organization}.",
@@ -954,7 +1022,7 @@
       "expiry_other": "This invitation expires in {count} days. If you weren't expecting it, you can safely ignore this email.",
       "heading": "Join a workspace on {appName}",
       "subject": "You've been invited to join {organization}",
-      "textBody": "You've been invited to join {organization}.\n\nAccept the invitation:\n{url}\n\n{expiry}"
+      "textBody": "{intro}\n\nAccept the invitation:\n{url}\n\n{expiry}"
     },
     "magicLink": {
       "clickHere": "click here to sign in",
@@ -976,6 +1044,7 @@
       "text": "{actor} moved {identifier}: {title} from {oldState} to {newState}.\n\n{url}"
     },
     "viewComment": "View comment",
+    "viewDocument": "View document",
     "viewIssue": "View issue"
   },
   "errors": {
@@ -1095,12 +1164,15 @@
     "accept": "Accept invitation",
     "acceptFailed": "Could not accept this invitation",
     "accepting": "Joining…",
+    "alreadyAcceptedBody": "This invitation has been used, and you’re a member of the workspace.",
+    "alreadyAcceptedTitle": "You already joined {organization}",
     "expiredBody": "This invitation has expired, been revoked, or was already used. Ask an admin of the workspace to send a new one.",
     "expiredTitle": "Invitation no longer valid",
     "goToSignIn": "Go to sign in",
     "invitedAs": "You'll join as {role}.",
     "invitedBy": "{inviter} invited you to join {organization}.",
     "invitedTo": "You've been invited to join {organization}.",
+    "openWorkspace": "Open workspace",
     "signInCta": "Sign in",
     "signInPrompt": "Sign in as {email} to accept this invitation.",
     "signOutSwitch": "Sign out and switch account",
@@ -1179,16 +1251,21 @@
       "deleteConfirmTitle": "Delete comment?",
       "deleted": "Comment deleted",
       "edited": "edited",
+      "editLabel": "Edit comment",
+      "empty": "No comments yet.",
       "failedToConvert": "Failed to convert comment to sub-issue",
       "failedToDelete": "Failed to delete comment",
       "failedToLoad": "Couldn't load comments",
       "failedToPost": "Failed to post comment",
       "failedToUpdate": "Failed to update comment",
       "failedToUpdateReaction": "Failed to update reaction",
+      "moreActions": "More actions",
       "openSubIssue": "Open {identifier}",
       "posting": "Posting…",
+      "postOffline": "You’re offline, so the comment was not posted. Your text is kept here; try again when you’re back online.",
       "quoteReply": "Quote reply",
       "react": "React",
+      "replyLabel": "Reply",
       "replyPlaceholder": "Reply…",
       "resolve": "Resolve",
       "resolved": "Resolved",
@@ -1208,8 +1285,10 @@
       "discardConfirmBody": "You have unsaved changes that will be lost if you close this.",
       "discardConfirmTitle": "Discard this issue?",
       "issueCreatedNamed": "{identifier} created",
+      "joinTeamDescription": "You can only create issues in teams you’re in. Join one of these public teams to start.",
       "noTeamsDescription": "Issues belong to teams. Create a team to start tracking work.",
       "noTeamsTitle": "Create a team first",
+      "notInTeam": "You can't add issues to {blocked}. This one will be created in {team}.",
       "noWritableTeamsDescription": "You can only create issues in teams you are a member of, and guests cannot create them. Ask a team owner or a workspace admin to add you.",
       "noWritableTeamsTitle": "No team to add an issue to",
       "openIssue": "Open",
@@ -1222,9 +1301,11 @@
     "description": "Description",
     "descriptionPlaceholder": "Add a description…",
     "descriptionPlaceholderFull": "Add a description… type / for commands",
+    "editDescription": "Edit description",
     "failedToSubscribe": "Failed to subscribe",
     "failedToUnsubscribe": "Failed to unsubscribe",
     "issueNotFound": "Issue not found.",
+    "noDescription": "No description",
     "properties": {
       "assignee": "Assignee",
       "branch": "Branch",
@@ -1273,6 +1354,7 @@
       "relatedTo": "Related to",
       "removeRelation": "Remove relation",
       "title": "Relations",
+      "typeLabel": "Relation type",
       "unknownIssue": "Unknown issue"
     },
     "subIssues": {
@@ -1310,7 +1392,6 @@
       "emptyState": "No templates yet. Add one to give teammates a head-start when creating issues.",
       "failedToCreate": "Failed to create template",
       "failedToDelete": "Failed to delete template",
-      "failedToLoad": "Failed to load templates",
       "failedToUpdate": "Failed to update template",
       "form": {
         "assignee": "Assignee",
@@ -1328,8 +1409,6 @@
       },
       "labelCount_one": "{count} label",
       "labelCount_other": "{count} labels",
-      "loading": "Loading templates…",
-      "noneForTeam": "No templates for this team.",
       "priorities": {
         "high": "High",
         "low": "Low",
@@ -1353,6 +1432,7 @@
     "and": "AND",
     "archive": "Archive",
     "archivedManyToast": "{count} issues archived",
+    "archivedNotice": "This issue is archived. It is hidden from lists and boards.",
     "archivedToast": "Issue archived",
     "archiveFailed": "Failed to archive issue",
     "assignee": "Assignee",
@@ -1363,7 +1443,9 @@
     "bulkDeleteConfirmBody": "{count} issues will be permanently deleted. This cannot be undone.",
     "bulkDeleteConfirmTitle": "Delete {count} issues?",
     "bulkMore": "More",
+    "bulkRemoveLabel": "Remove label",
     "bulkUpdateFailed": "Failed to update issues",
+    "changeNotSaved": "{identifier}: change not saved. {reason}",
     "clear": "Clear",
     "clearAll": "Clear all",
     "clearFilters": "Clear filters",
@@ -1380,6 +1462,7 @@
     "copyIssueId": "Copy issue ID",
     "copyIssueUrl": "Copy issue URL",
     "createFailed": "Failed to create issue",
+    "createFailedNamed": "“{title}” was not created. {reason}",
     "creator": "Creator",
     "csvHeaderCreated": "Created",
     "csvHeaderId": "ID",
@@ -1394,15 +1477,28 @@
     "deletedToast": "Issue deleted",
     "deleteFailed": "Failed to delete issue",
     "display": "Display",
+    "drag": {
+      "cancelled": "Move cancelled. {issue} stays where it was.",
+      "dropped": "Dropped {issue} in {place}.",
+      "instructions": "Press Space to pick up an issue. Use the arrow keys to move it between columns and positions, Space again to drop it, or Escape to cancel.",
+      "nowhere": "no column",
+      "over": "{issue} is over {place}.",
+      "pickedUp": "Picked up {issue} from {place}.",
+      "position": "{place}, position {position} of {total}",
+      "several_one": "{count} issue",
+      "several_other": "{count} issues"
+    },
     "draggingCount_one": "Dragging {count} issue",
     "draggingCount_other": "Dragging {count} issues",
     "dueDate": "Due date",
+    "editAndRetry": "Edit and retry",
     "editFilter": "Edit filter",
     "estimate": "Estimate",
     "estimatePrompt": "Estimate:",
     "exportCsv": "Export CSV",
     "failedToLoad": "Failed to load data. Please refresh.",
     "false": "False",
+    "fieldNotSaved": "{identifier}: {field} not saved. {reason}",
     "filter": "Filter",
     "filterMatchAll": "Match all",
     "filterMatchAny": "Match any",
@@ -1422,6 +1518,7 @@
     "issuesCount_one": "{count} issue",
     "issuesCount_other": "{count} issues",
     "issuesGroupName": "Issues",
+    "joinTeamToEdit": "Join {team} to edit its issues",
     "label": "Label",
     "labels": "Labels",
     "labelsDroppedOnBulkMove_one": "Moved. Label removed from {issues} because it doesn't exist in the new team: {labels}",
@@ -1470,7 +1567,7 @@
     "orderByCreated": "Newest",
     "orderByDueDate": "Due date",
     "orderByLabel": "Order by",
-    "orderByManual": "Manual order",
+    "orderByManual": "Board order",
     "orderByPriority": "Priority",
     "orderByUpdated": "Last updated",
     "pickerNoIssuesFound": "No issues found",
@@ -1523,6 +1620,7 @@
     "teamSettings": "Team settings",
     "timelineViewShortcut": "Timeline view (Alt+3)",
     "true": "True",
+    "unarchive": "Unarchive",
     "unassigned": "Unassigned",
     "updateFailed": "Failed to update issue",
     "valueEllipsis": "Value…",
@@ -1579,7 +1677,7 @@
       "title": "Keyboard Shortcuts",
       "toggleSelectIssue": "Select / deselect issue",
       "toggleSidebar": "Toggle sidebar",
-      "toggleSubscription": "Subscribe / unsubscribe",
+      "toggleSubscription": "Subscribe / unsubscribe (open issue)",
       "triageAccept": "Accept (move to backlog)",
       "triageDecline": "Decline (cancel)",
       "triageDuplicate": "Mark as duplicate",
@@ -1639,6 +1737,18 @@
     "userMenu": "Account and preferences",
     "workspaceSettings": "Workspace settings"
   },
+  "noAccess": {
+    "archived": "This workspace was closed and can no longer be opened.",
+    "archivedTitle": "{name} was closed",
+    "create": "Create a workspace",
+    "open": "Open {name}",
+    "removed": "An admin removed you from this workspace. Your account still works; ask an admin of {name} if you think this is a mistake.",
+    "removedTitle": "You’re no longer a member of {name}",
+    "suspended": "Nobody can open this workspace right now. Its data is kept. Contact support to have it restored.",
+    "suspendedTitle": "{name} is suspended",
+    "title": "You can’t open this workspace",
+    "unknown": "There is no workspace at “{workspace}”, or you aren’t a member of it. If you followed a link, ask whoever sent it to invite you."
+  },
   "notifications": {
     "actorDidThing": "{name} {action}",
     "allNotifications": "All notifications",
@@ -1656,6 +1766,7 @@
     },
     "labels": {
       "default": "sent a notification",
+      "documentMentioned": "mentioned you in a document",
       "issueAssigned": "assigned you to an issue",
       "issueCommented": "commented on an issue",
       "issueMentioned": "mentioned you in an issue",
@@ -2039,12 +2150,26 @@
         },
         "auth": {
           "login": "Signed in",
-          "login_failed": "Sign-in failed",
           "logout": "Signed out"
+        },
+        "automation": {
+          "created": "Automation rule created",
+          "deleted": "Automation rule deleted",
+          "disabled": "Automation rule disabled",
+          "enabled": "Automation rule enabled",
+          "updated": "Automation rule updated"
         },
         "github": {
           "webhook_secret_revealed": "GitHub webhook secret revealed",
           "webhook_secret_rotated": "GitHub webhook secret rotated"
+        },
+        "impersonation": {
+          "action": "Change made by a platform admin",
+          "ended": "Platform admin stopped impersonating",
+          "started": "Platform admin started impersonating"
+        },
+        "import": {
+          "completed": "Issues imported"
         },
         "issue": {
           "archived": "Issue archived",
@@ -2060,22 +2185,27 @@
           "removed": "Member removed",
           "role_changed": "Member role changed"
         },
-        "project": {
-          "created": "Project created",
-          "deleted": "Project deleted"
+        "organization": {
+          "updated": "Workspace updated"
         },
+        "project": {},
         "saml": {
           "configured": "SAML configured",
           "disabled": "SAML disabled",
           "enabled": "SAML enabled"
         },
         "scim": {
+          "group_created": "Group created by SCIM",
+          "group_deleted": "Group deleted by SCIM",
+          "group_updated": "Group changed by SCIM",
           "token_created": "SCIM token created",
-          "token_revoked": "SCIM token revoked"
+          "token_revoked": "SCIM token revoked",
+          "user_deprovisioned": "User removed by SCIM",
+          "user_provisioned": "User added by SCIM",
+          "user_updated": "User renamed by SCIM"
         },
         "settings": {
-          "config_changed": "Configuration changed",
-          "security_changed": "Security settings changed"
+          "config_changed": "Configuration changed"
         },
         "team": {
           "created": "Team created",
@@ -2085,6 +2215,7 @@
           "archived": "Webhook archived",
           "created": "Webhook created",
           "deleted": "Webhook deleted",
+          "redelivered": "Webhook event redelivered",
           "secret_rotated": "Webhook secret rotated",
           "tested": "Webhook test sent",
           "updated": "Webhook updated"
@@ -2113,13 +2244,17 @@
       "loadMore": "Load more",
       "noEntriesFound": "No audit log entries found.",
       "resourceTypes": {
+        "ApiKey": "API key",
         "AuditLog": "Audit log",
+        "AutomationRule": "Automation rule",
         "GitHubIntegration": "GitHub integration",
         "Issue": "Issue",
+        "Organization": "Workspace",
         "OrganizationInvite": "Invite",
         "OrganizationMember": "Member",
         "Setting": "Setting",
         "Team": "Team",
+        "User": "User",
         "Webhook": "Webhook"
       },
       "system": "system",
@@ -2143,9 +2278,11 @@
       "creatingEllipsis": "Creating…",
       "deleteError": "Failed to delete the rule",
       "deleteRuleConfirm": "Delete rule \"{name}\"?",
-      "description": "Rules fire on workspace events. Each rule has a trigger, optional conditions, and one or more actions. Owner / admin only.",
+      "description": "Each rule has a trigger and an action. Rules run in the order listed, so when two change the same field the later one wins. Owners and admins only.",
       "disableRule": "Disable rule",
+      "editRule": "Edit rule",
       "enableRule": "Enable rule",
+      "extraConditions": "Has extra conditions set through the API.",
       "fieldAssignee": "Assignee to set",
       "fieldComment": "Comment to post",
       "fieldLabel": "Label to add",
@@ -2155,12 +2292,18 @@
       "invalidJsonError": "Action config must be valid JSON",
       "last": "last: {date}",
       "loadError": "Failed to load automation rules",
+      "missingAssignee": "Can't apply: this person is no longer in the workspace.",
+      "missingLabel": "Can't apply: the label is deleted or belongs to a team you can't see.",
+      "missingState": "Can't apply: the status is deleted or belongs to a team you can't see.",
       "noRulesYet": "No rules yet.",
+      "onlyAssigneeTeams": "Only applies in teams this person belongs to.",
+      "onlyTeam": "Only applies to issues in team {team}.",
       "ruleCreated": "Rule created",
       "ruleDeleted": "Rule deleted",
       "ruleName": "Rule name",
       "ruleNamePlaceholder": "Rule name (e.g. Auto-assign urgent bugs)",
       "rulesCount": "Rules ({count})",
+      "ruleUpdated": "Rule updated",
       "runs": "runs: {count}",
       "then": "then",
       "title": "Automations",
@@ -2174,10 +2317,13 @@
       "unassigned": "Unassigned",
       "unsupportedAction": "This action type can't be configured here",
       "updateError": "Failed to update the rule",
-      "when": "when"
+      "when": "when",
+      "workspaceLabel": "Workspace"
     },
     "import": {
       "allTeams": "All teams",
+      "binaryFile": "This is not a text file. Export your data as CSV and try again.",
+      "checkFailed": "Could not check the values in this file.",
       "chooseCsv": "Choose CSV file",
       "chooseTeam": "Choose a team",
       "columnsHint": "Expected columns: Title (required), Description, Priority, Assignee (email), Status (name). You can map your own column names after choosing a file.",
@@ -2186,8 +2332,10 @@
       "csvFile": "CSV file",
       "description": "Import issues from a CSV file, or export your data as JSON.",
       "downloadTemplate": "Download template",
-      "exportDescription": "Download a JSON snapshot of issues for the selected team (or all teams).",
+      "emptyFile": "The file is empty.",
+      "exportDescription": "Download a JSON snapshot of issues, with their labels and comments, for one team or all teams.",
       "exportFailed": "Export failed",
+      "exportForbidden": "Only workspace owners and admins can export data.",
       "exportHeading": "Export",
       "exportJson": "Export JSON",
       "exportTeam": "Team",
@@ -2196,6 +2344,7 @@
       "fieldPriority": "Priority",
       "fieldState": "Status (name)",
       "fieldTitle": "Title",
+      "firstRows": "First rows of the file",
       "github": {
         "check": "Check repository",
         "checkFailed": "Could not reach the repository",
@@ -2236,13 +2385,27 @@
       "importIntoTeam": "Import into team",
       "importingEllipsis": "Importing…",
       "mapTitleColumn": "Map the Title column",
+      "needTeam": "Importing creates issues, so you need to be a member of a team (not a guest).",
       "noFileChosen": "No file chosen",
       "noneOption": "— none —",
+      "noRows": "The file has a header but no rows to import.",
       "noTeams": "No teams",
+      "reasonFailed": "it could not be imported",
+      "reasonMissingTitle": "it has no title",
+      "rowSkipped": "Row {row} skipped: {reason}",
       "rowsDetected_one": "{count} row detected. Map columns to issue fields:",
       "rowsDetected_other": "{count} rows detected. Map columns to issue fields:",
       "selectTeam": "Select a team",
-      "title": "Import / Export"
+      "title": "Import / Export",
+      "unmatchedAssignee_one": "No member with the email \"{value}\" ({count} row): it will be unassigned.",
+      "unmatchedAssignee_other": "No member with the email \"{value}\" ({count} rows): they will be unassigned.",
+      "unmatchedPriority_one": "Unknown priority \"{value}\" in {count} row: it will be set to No priority.",
+      "unmatchedPriority_other": "Unknown priority \"{value}\" in {count} rows: they will be set to No priority.",
+      "unmatchedState_one": "This team has no status \"{value}\" ({count} row): it will get the default status.",
+      "unmatchedState_other": "This team has no status \"{value}\" ({count} rows): they will get the default status.",
+      "unterminatedQuote": "A quoted field is never closed, so rows would be merged. Fix the file and choose it again.",
+      "willSkip_one": "{count} row has no title and will be skipped.",
+      "willSkip_other": "{count} rows have no title and will be skipped."
     },
     "integrations": {
       "afterConnectingHint": "After connecting, configure your GitHub webhook to point to:",
@@ -2324,15 +2487,22 @@
       "enableSamlSso": "Enable SAML SSO",
       "enableSamlSsoDescription": "Allow members to authenticate via SSO",
       "enforceSso": "Enforce SSO",
-      "enforceSsoConfirm": "Once saved, everyone except workspace owners must sign in through your identity provider, and anyone signed in another way loses access right away. Owners can still sign in with email in case the IdP settings are wrong. Use Test SSO first to confirm it works.",
-      "enforceSsoDescription": "Require everyone except owners to sign in via SSO. Applies while SAML SSO is enabled.",
+      "enforceSsoConfirm": "This takes effect when you save. From then on everyone except workspace owners must sign in through your identity provider. Anyone signed in another way loses access on their next action; a tab they already have open may keep receiving updates for up to a minute. API keys keep working. Owners can still sign in with email in case the IdP settings are wrong.",
+      "enforceSsoDescription": "Require everyone except owners to sign in via SSO. Needs SAML SSO to be enabled and a successful test of the saved settings.",
+      "enforceSsoNeedsEnabled": "Enable SAML SSO first.",
+      "enforceSsoNeedsTest": "These settings haven’t completed a sign-in yet. Save with Enforce SSO off, run Test SSO, then turn it on.",
       "enforceSsoTitle": "Enforce single sign-on?",
       "forbidden": "Only workspace owners and admins can view and manage single sign-on and provisioning.",
+      "idpCertExpired": "The saved certificate expired on {date}. Sign-in keeps working while your identity provider signs with it; replace it when it changes.",
+      "idpCertExpires": "The saved certificate expires on {date}.",
+      "idpCertInvalid": "That isn’t a readable X.509 certificate. Paste the signing certificate from your identity provider, including the BEGIN and END lines.",
       "idpCertificate": "IDP Certificate (PEM)",
+      "idpCertMultiple": "Paste one certificate only: the one your identity provider signs with.",
+      "idpCertNotRsa": "This certificate doesn’t use an RSA key, and only RSA signatures are supported.",
       "idpCertRequired": "IDP Certificate is required",
+      "idpCertUnreadable": "There is no usable certificate saved, so sign-in can’t work yet.",
       "idpEntityId": "IDP Entity ID",
       "idpEntityIdRequired": "IDP Entity ID is required",
-      "idpMetadataUrlOptional": "IDP Metadata URL (optional)",
       "idpSsoUrl": "IDP SSO URL",
       "idpSsoUrlInvalid": "Enter a valid https:// URL",
       "idpSsoUrlRequired": "IDP SSO URL is required",
@@ -2346,6 +2516,7 @@
       "nameAttribute": "Name attribute",
       "neverUsed": "Never used",
       "noActiveTokens": "No active tokens.",
+      "notWhileImpersonating": "You can’t change this while impersonating someone. Stop impersonating first.",
       "remove": "Remove",
       "removeSamlConfirm": "Remove SAML configuration? SSO will be disabled immediately.",
       "removingEllipsis": "Removing…",
@@ -2369,8 +2540,22 @@
       "serviceProviderDetails": "Service Provider Details",
       "spEntityIdLabel": "SP Entity ID / Metadata URL",
       "testSso": "Test SSO",
-      "testSsoHint": "Test SSO checks the saved settings with your identity provider in a new tab. You stay signed in as you are now.",
+      "testSsoFailed": {
+        "algorithm": "Test failed. Your identity provider signs with an unsupported algorithm. Set it to RSA with SHA-256.",
+        "audience": "Test failed. The response was made for another application. Set the audience in your identity provider to the SP Entity ID below.",
+        "email": "Test failed. The response has no email address. Check the email attribute name below and what your identity provider sends.",
+        "expired": "Test failed. The response had already expired when it arrived. Check the clock of your identity provider, then try again.",
+        "issuer": "Test failed. The response comes from a different IDP Entity ID than the one saved below.",
+        "malformed": "Test failed. The response is incomplete or can’t be read. The server log has the detail.",
+        "notYetValid": "Test failed. The response isn’t valid yet. Check the clock of your identity provider.",
+        "signature": "Test failed. The signature doesn’t match the saved certificate. Check that you pasted the certificate your identity provider signs with.",
+        "unsigned": "Test failed. The response isn’t signed. Turn on assertion signing in your identity provider.",
+        "used": "That test result was already used, which happens when the page is reloaded. Run Test SSO again."
+      },
+      "testSsoHint": "Test SSO checks the saved settings with your identity provider in a new tab, even before SSO is enabled. You stay signed in as you are now.",
+      "testSsoOwnerOnly": "Until SSO is enabled, only a workspace owner can test it.",
       "testSsoPassed": "Test passed. The identity provider's response is valid and belongs to a member of this workspace.",
+      "testSsoReference": "Server log reference:",
       "testSsoStranger": "The identity provider's response is valid, but the account it belongs to is not a member of this workspace. Someone without a membership needs an invitation, or just-in-time provisioning if they have no account yet.",
       "title": "Security",
       "tokenLabel": "Token label",
@@ -2420,16 +2605,20 @@
         "label": "Default issue state",
         "serverDefault": "First backlog state (default)"
       },
-      "deleteAllIssues": "Delete all issues",
+      "deleteAllIssues": "Archive all issues",
       "deleteAllIssuesHint": "Issues will be archived along with the team",
       "deleteTeam": "Delete team",
-      "deleteTeamConfirmDelete": "Permanently delete \"{name}\" and all {count} of its issues? This cannot be undone.",
-      "deleteTeamConfirmMove": "Delete \"{name}\" and move its {count} issues to the team you chose? The team itself cannot be recovered.",
-      "deleteTeamDeleteIssuesConfirm": "Delete team and {count} issues",
+      "deleteTeamConfirmDelete_one": "Delete \"{name}\" and archive its {count} issue? The team cannot be recovered.",
+      "deleteTeamConfirmDelete_other": "Delete \"{name}\" and archive its {count} issues? The team cannot be recovered.",
+      "deleteTeamConfirmMove_one": "Delete \"{name}\" and move its {count} issue to the team you chose? The team cannot be recovered.",
+      "deleteTeamConfirmMove_other": "Delete \"{name}\" and move its {count} issues to the team you chose? The team cannot be recovered.",
+      "deleteTeamDeleteIssuesConfirm_one": "Delete team, archive {count} issue",
+      "deleteTeamDeleteIssuesConfirm_other": "Delete team, archive {count} issues",
       "deleteTeamError": "Failed to delete team",
       "deleteTeamHint_one": "This will archive the team. Choose what happens to its {count} issue.",
       "deleteTeamHint_other": "This will archive the team. Choose what happens to its {count} issues.",
-      "deleteTeamMoveIssuesConfirm": "Delete team, move {count} issues",
+      "deleteTeamMoveIssuesConfirm_one": "Delete team, move {count} issue",
+      "deleteTeamMoveIssuesConfirm_other": "Delete team, move {count} issues",
       "deletingEllipsis": "Deleting…",
       "description": "Description",
       "descriptionPlaceholder": "What does this team work on?",
@@ -2470,6 +2659,7 @@
         "add": "Add label",
         "archiveAria": "Archive label {name}",
         "archiveConfirm": "Archive the \"{name}\" label? It will be removed from the picker, but issues keep it.",
+        "archiveConfirmWorkspace": "Archive the \"{name}\" label for the whole workspace? No team will be able to pick it, but issues keep it.",
         "archived": "Label \"{name}\" archived",
         "archiveFailed": "Failed to archive label",
         "archiveTitle": "Archive label",
@@ -2482,10 +2672,16 @@
         "name": "Label name",
         "namePlaceholder": "e.g. Bug",
         "saveFailed": "Failed to save label",
+        "scope": "Available to",
+        "scopeTeam": "This team",
+        "scopeWorkspace": "The whole workspace",
         "title": "Labels",
         "updated": "Label updated",
         "workspaceScope": "Workspace"
       },
+      "leaveUnsavedConfirm": "Discard changes",
+      "leaveUnsavedMessage": "The changes you made to this team's settings have not been saved. Leave without saving them?",
+      "leaveUnsavedTitle": "Unsaved changes",
       "loadingMembers": "Loading members…",
       "loadMembersError": "Failed to load members",
       "memberAdded": "{name} added to team",
@@ -2527,9 +2723,19 @@
       "workflowStates": {
         "add": "Add state",
         "archiveAria": "Archive state {name}",
-        "archiveConfirm": "Archive the \"{name}\" state? Issues currently in it keep it until they are moved.",
+        "archiveConfirm": "Archive the \"{name}\" state? It will no longer be offered on this team's issues.",
+        "archiveCountFailed": "Could not count the issues in this state.",
+        "archiveCounting": "Counting its issues…",
         "archived": "State \"{name}\" archived",
+        "archivedAndMoved_one": "State \"{name}\" archived, {count} issue moved",
+        "archivedAndMoved_other": "State \"{name}\" archived, {count} issues moved",
         "archiveFailed": "Failed to archive state",
+        "archiveHolds_one": "{count} issue is in this state and has to move to another one.",
+        "archiveHolds_other": "{count} issues are in this state and have to move to another one.",
+        "archiveIncludesArchived_one": "This includes {count} archived issue.",
+        "archiveIncludesArchived_other": "This includes {count} archived issues.",
+        "archiveMoveTo": "Move issues to",
+        "archiveMoveToPlaceholder": "Choose a state",
         "archiveTitle": "Archive state",
         "cannotArchiveDefault": "The default state for new issues cannot be archived.",
         "color": "State color",
@@ -2641,6 +2847,9 @@
           "WEBHOOK_DISABLED": "The webhook was disabled"
         },
         "loadError": "Failed to load deliveries",
+        "redeliver": "Redeliver",
+        "redeliverError": "Could not redeliver the event",
+        "refresh": "Refresh",
         "status": {
           "failed": "Failed",
           "in_flight": "In flight",
@@ -2697,9 +2906,10 @@
       "adminOnlyHint": "Only workspace owners and admins can change this.",
       "ai": "AI",
       "aiAssistant": "AI assistant",
-      "aiAssistantDescription": "Title suggestions, issue summaries, and duplicate detection. Requires an Anthropic API key configured on the server.",
+      "aiAssistantDescription": "Title suggestions, issue summaries, and duplicate detection.",
       "aiDisabledToast": "AI features disabled",
       "aiEnabledToast": "AI features enabled",
+      "aiNotConfigured": "Not configured: the server has no AI provider API key.",
       "aiUpdateError": "Failed to update AI settings",
       "allowWrite": "Allow write (mutations)",
       "apiTokenCreateError": "Failed to create API token",
@@ -2736,18 +2946,24 @@
       "inactive": "Inactive",
       "integrations": "Integrations",
       "integrationsDescription": "Connect GitHub and other services",
-      "inviteEmailPlaceholder": "teammate@company.com",
+      "inviteEmailPlaceholder": "teammate@company.com, another@company.com",
       "inviteExpires": "Expires {date}",
       "inviteFailed": "Could not send the invitation",
+      "inviteFailedFor": "Couldn’t invite {emails}: {reason}",
       "inviteMember": "Invite member",
       "invitePending": "Pending invitations",
+      "inviteReplaced": "New invitation sent to {email}. The earlier link no longer works.",
+      "inviteResend": "Send again",
       "inviteRevoke": "Revoke",
       "inviteRevoked": "Invitation revoked",
       "inviteRevokeFailed": "Could not revoke the invitation",
       "inviteSend": "Send invitation",
       "inviteSending": "Sending…",
       "inviteSent": "Invitation sent to {email}",
+      "inviteSentMany": "{count} invitations sent",
       "invitesLoadError": "Failed to load pending invitations.",
+      "inviteTeams": "Teams to join",
+      "inviteTeamsHint": "People can only create and edit issues in teams they are in. Members can also join public teams themselves.",
       "languageDescription": "Choose your display language",
       "lastUsedOn": "Last used {date}",
       "leave": "Leave workspace",
@@ -2781,6 +2997,11 @@
       "orgLoadError": "Could not load organization details.",
       "orgUpdated": "Workspace updated",
       "orgUpdateError": "Failed to update workspace",
+      "ownershipConfirm": "Change role",
+      "ownershipGrantConfirm": "Owners can do everything in this workspace, including removing other owners. You can’t undo this if they remove you.",
+      "ownershipGrantTitle": "Make {name} an owner?",
+      "ownershipRevokeConfirm": "{name} will no longer be able to manage owners.",
+      "ownershipRevokeTitle": "Take ownership away from {name}?",
       "planLimits": {
         "maxCustomFieldsPerOrg": "Custom fields per workspace",
         "maxCustomFieldsPerTeam": "Custom fields per team",
@@ -2818,9 +3039,10 @@
       "tokenRevokeError": "Failed to revoke token",
       "urlKey": "URL key",
       "urlKeyChangeConfirm": "Change URL",
-      "urlKeyChangeMessage": "Links that use /{old} — bookmarks, shared issue links, integrations — will stop working. Your workspace will move to /{next}.",
+      "urlKeyChangeMessage": "Your workspace will move to /{next}. Links that use /{old} keep working and redirect there.",
       "urlKeyChangeTitle": "Change workspace URL?",
-      "urlKeyHint": "Lowercase letters, numbers and hyphens. Changing it breaks existing links.",
+      "urlKeyHint": "Lowercase letters, numbers and hyphens. Old links redirect to the new URL.",
+      "urlKeyTooShort": "Use at least 3 characters.",
       "urlKeyUpdateError": "Couldn’t change the workspace URL.",
       "webhooks": "Webhooks",
       "webhooksDescription": "Send outbound HTTP events"
@@ -2828,6 +3050,7 @@
   },
   "sync": {
     "backOnline": "Back online — syncing changes",
+    "cannotOpenOffline": "You're offline. That page can open once you're back online.",
     "changeFailed": "A change could not be saved",
     "connectionLost": "Connection lost — changes will sync when you're back online",
     "offline": "Offline",
@@ -2847,6 +3070,10 @@
     "failedToUpdateRole": "Failed to update role",
     "identifier": "Identifier",
     "identifierHint": "Used in issue IDs (e.g. {key}-123)",
+    "joined": "You joined {team}",
+    "joinFailed": "Could not join the team",
+    "joining": "Joining…",
+    "joinTeam": "Join team",
     "leaveConfirm": "Leave this team?",
     "leaveTeam": "Leave team",
     "makeOwner": "Make owner",
@@ -2860,10 +3087,11 @@
     "ownersOnlyHint": "Row actions are limited to team owners.",
     "privateTeam": "Private team",
     "privateTeamHint": "Only team members can see this team and its issues",
+    "readOnlyGuestNotice": "You’re not in {team}. Ask a team owner or an admin to add you.",
+    "readOnlyNotice": "You’re viewing {team} as a non-member. Join to create and edit issues.",
     "removeConfirm": "Remove {name} from this team?",
     "removeMember": "Remove member",
     "removeOwnerRole": "Remove owner role",
-    "roleAdmin": "Admin",
     "roleGuest": "Guest",
     "roleMember": "Member",
     "searchMembersToAdd": "Search members to add…",

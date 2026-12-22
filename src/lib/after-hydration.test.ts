@@ -1,52 +1,55 @@
-// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { afterHydration } from './after-hydration';
 
-function setReadyState(state: DocumentReadyState) {
-  Object.defineProperty(document, 'readyState', { configurable: true, value: state });
-}
+type Module = typeof import('./after-hydration');
 
 describe('afterHydration', () => {
-  beforeEach(() => {
+  let afterHydration: Module['afterHydration'];
+  let markPageHydrated: Module['markPageHydrated'];
+
+  beforeEach(async () => {
     vi.useFakeTimers();
-    vi.stubGlobal('requestIdleCallback', undefined);
+    vi.resetModules();
+    ({ afterHydration, markPageHydrated } = await import('./after-hydration'));
   });
 
   afterEach(() => {
-    setReadyState('complete');
-    vi.unstubAllGlobals();
     vi.useRealTimers();
   });
 
-  it('waits for the page to load', () => {
-    setReadyState('interactive');
+  it('waits for the page however long it takes to hydrate', () => {
     const callback = vi.fn();
     afterHydration(callback);
-    vi.runAllTimers();
+    vi.advanceTimersByTime(20_000);
     expect(callback).not.toHaveBeenCalled();
 
-    window.dispatchEvent(new Event('load'));
-    vi.runAllTimers();
-    expect(callback).toHaveBeenCalledOnce();
-  });
-
-  it('never runs in the caller, even on a loaded page', () => {
-    setReadyState('complete');
-    const callback = vi.fn();
-    afterHydration(callback);
+    markPageHydrated();
     expect(callback).not.toHaveBeenCalled();
     vi.runAllTimers();
     expect(callback).toHaveBeenCalledOnce();
   });
 
-  it('can be cancelled before and after load', () => {
-    setReadyState('interactive');
+  it('never runs in the caller, even on a hydrated page', () => {
+    markPageHydrated();
+    const callback = vi.fn();
+    afterHydration(callback);
+    expect(callback).not.toHaveBeenCalled();
+    vi.runAllTimers();
+    expect(callback).toHaveBeenCalledOnce();
+  });
+
+  it('still runs when no page ever reports', () => {
+    const callback = vi.fn();
+    afterHydration(callback);
+    vi.advanceTimersByTime(31_000);
+    expect(callback).toHaveBeenCalledOnce();
+  });
+
+  it('can be cancelled before and after hydration', () => {
     const callback = vi.fn();
     afterHydration(callback)();
-    window.dispatchEvent(new Event('load'));
-
-    setReadyState('complete');
-    afterHydration(callback)();
+    const cancelLate = afterHydration(callback);
+    markPageHydrated();
+    cancelLate();
     vi.runAllTimers();
     expect(callback).not.toHaveBeenCalled();
   });

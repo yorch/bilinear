@@ -2,6 +2,13 @@ import { describe, expect, it } from 'vitest';
 import { createMockPrisma } from '../../test/prisma-mock';
 import { createLoaders } from './loaders';
 
+const unrestricted = async () => ({
+  guestTeamIds: [],
+  hiddenProjectIds: [],
+  hiddenTeamIds: [],
+  userId: 'user-1',
+});
+
 describe('createLoaders', () => {
   describe('reactionsByIssueId', () => {
     it('batches N .load() calls into a single findMany and groups by issueId', async () => {
@@ -11,7 +18,7 @@ describe('createLoaders', () => {
         { emoji: '🎉', issueId: 'issue-2', user: { id: 'u2' } },
         { emoji: '👀', issueId: 'issue-1', user: { id: 'u3' } },
       ]);
-      const loaders = createLoaders(prisma as never, 'org-1');
+      const loaders = createLoaders(prisma as never, 'org-1', unrestricted);
 
       const [r1, r2, r3] = await Promise.all([
         loaders.reactionsByIssueId.load('issue-1'),
@@ -33,7 +40,7 @@ describe('createLoaders', () => {
         { id: 'issue-1', organizationId: 'org-1' },
         { id: 'issue-2', organizationId: 'org-1' },
       ]);
-      const loaders = createLoaders(prisma as never, 'org-1');
+      const loaders = createLoaders(prisma as never, 'org-1', unrestricted);
 
       const [a, b, c] = await Promise.all([
         loaders.issueById.load('issue-1'),
@@ -56,7 +63,7 @@ describe('createLoaders', () => {
         { id: 'child-2', parentId: 'parent-2' },
         { id: 'child-3', parentId: 'parent-1' },
       ]);
-      const loaders = createLoaders(prisma as never, 'org-1');
+      const loaders = createLoaders(prisma as never, 'org-1', unrestricted);
 
       const [children1, children2] = await Promise.all([
         loaders.childrenByParentId.load('parent-1'),
@@ -70,7 +77,7 @@ describe('createLoaders', () => {
 
     it('returns empty arrays without querying when orgId is null', async () => {
       const prisma = createMockPrisma();
-      const loaders = createLoaders(prisma as never, null);
+      const loaders = createLoaders(prisma as never, null, unrestricted);
 
       const result = await loaders.childrenByParentId.load('parent-1');
 
@@ -86,7 +93,7 @@ describe('createLoaders', () => {
         { createdAt: new Date('2026-01-02'), health: 'onTrack', initiativeId: 'init-1' },
         { createdAt: new Date('2026-01-01'), health: 'atRisk', initiativeId: 'init-2' },
       ]);
-      const loaders = createLoaders(prisma as never, 'org-1');
+      const loaders = createLoaders(prisma as never, 'org-1', unrestricted);
 
       const [updates1, updates2] = await Promise.all([
         loaders.updatesByInitiativeId.load('init-1'),
@@ -107,7 +114,7 @@ describe('createLoaders', () => {
         { id: 'l-2', name: 'b', parentId: 'p-2' },
         { id: 'l-3', name: 'c', parentId: 'p-1' },
       ]);
-      const loaders = createLoaders(prisma as never, 'org-1');
+      const loaders = createLoaders(prisma as never, 'org-1', unrestricted);
 
       const [c1, c2, c3] = await Promise.all([
         loaders.childrenByLabelParentId.load('p-1'),
@@ -144,7 +151,7 @@ describe('createLoaders', () => {
         // Same team as the guest row above, different user — must not cross-match.
         { role: 'guest', teamId: 'team-1', userId: 'user-2' },
       ]);
-      const loaders = createLoaders(prisma as never, 'org-1');
+      const loaders = createLoaders(prisma as never, 'org-1', unrestricted);
 
       const [guest, noRoleRow, unknownRole, otherOrg, notMember] = await Promise.all([
         loaders.guestByTeamUser.load('team-1::user-1'),
@@ -168,7 +175,7 @@ describe('createLoaders', () => {
 
     it('is never a guest without an org in context', async () => {
       const prisma = createMockPrisma();
-      const loaders = createLoaders(prisma as never, null);
+      const loaders = createLoaders(prisma as never, null, unrestricted);
 
       expect(await loaders.guestByTeamUser.load('team-1::user-1')).toBe(false);
       expect(prisma.teamMembership.findMany).not.toHaveBeenCalled();
@@ -182,7 +189,7 @@ describe('createLoaders', () => {
         { role: 'admin', teamId: 'team-1', userId: 'user-1' },
         { role: 'guest', teamId: 'team-2', userId: 'user-2' },
       ]);
-      const loaders = createLoaders(prisma as never, 'org-1');
+      const loaders = createLoaders(prisma as never, 'org-1', unrestricted);
 
       const [role1, role2, roleMissing] = await Promise.all([
         loaders.roleByTeamUser.load('team-1::user-1'),

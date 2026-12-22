@@ -47,7 +47,7 @@ async function handleGet(req: NextRequest) {
   const toCursor = toSyncIdParam ? parseCursor(toSyncIdParam) : undefined;
 
   const syncService = new SyncService(prisma, redis);
-  const visibility = await getSyncVisibility(prisma, userId, orgId);
+  const visibility = () => getSyncVisibility(prisma, userId, orgId);
 
   try {
     const { actions, hasMore, nextCursor, staleCursor } = await syncService.getDeltaSyncActions(

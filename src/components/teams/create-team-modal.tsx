@@ -142,7 +142,7 @@ export function CreateTeamModal({ open, onClose, onSubmit }: CreateTeamModalProp
             <label className="text-xs font-medium text-muted-foreground" htmlFor="team-key">
               {t('teams.identifier')}
               <span className="ml-1 font-normal text-muted-foreground">
-                {t('teams.identifierHint')}
+                {t('teams.identifierHint', { key: key || 'ENG' })}
               </span>
             </label>
             <input

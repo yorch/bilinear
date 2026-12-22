@@ -50,7 +50,12 @@ const EXPECTED_INDEXES = [
 const EXPECTED_EXTENSIONS = ['pg_trgm'];
 
 /** `String[]` columns the custom migration re-asserts NOT NULL on. */
-const EXPECTED_NOT_NULL_ARRAYS = ['auth_tokens.scopes', 'webhooks.events'];
+const EXPECTED_NOT_NULL_ARRAYS = [
+  'auth_tokens.scopes',
+  'cycles.carried_issue_ids',
+  'organization_invites.team_ids',
+  'webhooks.events',
+];
 
 const problems = [];
 

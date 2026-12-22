@@ -81,7 +81,10 @@ describe('useIssuesBulkUpdate team move', () => {
       c => c[2] as { onError: () => void; onSuccess: (d: unknown) => void },
     );
     first.onError();
-    expect(optimisticUpdate).toHaveBeenLastCalledWith('a', rows.a);
+    const { id: _id, ...undone } = rows.a;
+    expect(optimisticUpdate.mock.lastCall?.[0]).toBe('a');
+    expect(undone).toMatchObject(optimisticUpdate.mock.lastCall?.[1] as object);
+    expect(optimisticUpdate.mock.lastCall?.[1]).toMatchObject({ cycleId: 'old-cycle' });
     second.onSuccess({});
     expect(toastError).toHaveBeenCalledTimes(1);
   });

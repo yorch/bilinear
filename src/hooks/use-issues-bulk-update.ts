@@ -1,7 +1,8 @@
 'use client';
 
 import { useCallback, useMemo } from 'react';
-import { droppedLabelNamesOf, withCloseTimestamps } from '@/hooks/use-issue-update';
+import { droppedLabelNamesOf, priorValues, withCloseTimestamps } from '@/hooks/use-issue-update';
+import { useIssueWriteGuard } from '@/hooks/use-issue-write-guard';
 import { useTranslations } from '@/hooks/use-translations';
 import type { DBIssue } from '@/lib/db';
 import { ISSUE_UPDATE_MUTATION, ISSUES_BULK_UPDATE_MUTATION } from '@/lib/graphql-queries';
@@ -43,6 +44,7 @@ function resolveLabelPatch(
 export function useIssuesBulkUpdate(): (ids: string[], patch: Record<string, unknown>) => void {
   const { issueStore, teamStore, workflowStateStore } = useStore();
   const t = useTranslations();
+  const mayWrite = useIssueWriteGuard();
   const txQueue = useMemo(() => new TransactionQueue(), []);
 
   // What the server will do to a row that changes team, applied optimistically
@@ -71,19 +73,29 @@ export function useIssuesBulkUpdate(): (ids: string[], patch: Record<string, unk
 
   return useCallback(
     (ids: string[], patch: Record<string, unknown>) => {
-      const snapshots = ids.map(id => ({ id, snapshot: issueStore.findById(id) }));
-      const isTeamMove = 'teamId' in patch && typeof patch.teamId === 'string';
-      for (const id of ids) {
-        issueStore.optimisticUpdate(
-          id,
-          (isTeamMove
-            ? { ...patch, ...teamMovePatch(issueStore.findById(id), patch.teamId as string) }
-            : withCloseTimestamps(
-                resolveLabelPatch(issueStore.findById(id), patch),
-                workflowStateStore.findById(String(patch.stateId))?.type,
-              )) as Partial<DBIssue>,
-        );
+      if (!mayWrite(ids)) {
+        return;
       }
+      const snapshots = ids.map(id => ({
+        applied: {} as object,
+        id,
+        snapshot: issueStore.findById(id),
+      }));
+      const isTeamMove = 'teamId' in patch && typeof patch.teamId === 'string';
+      for (const entry of snapshots) {
+        entry.applied = isTeamMove
+          ? { ...patch, ...teamMovePatch(entry.snapshot, patch.teamId as string) }
+          : withCloseTimestamps(
+              resolveLabelPatch(entry.snapshot, patch),
+              workflowStateStore.findById(String(patch.stateId))?.type,
+            );
+        issueStore.optimisticUpdate(entry.id, entry.applied as Partial<DBIssue>);
+      }
+      const rollBack = ({ applied, id, snapshot }: (typeof snapshots)[number]) => {
+        if (snapshot) {
+          issueStore.optimisticUpdate(id, priorValues(snapshot, applied));
+        }
+      };
       // A team move allocates a new number/identifier per issue and remaps its
       // workflow state, which the batch mutation deliberately refuses — so it
       // goes out as one issueUpdate per row (each its own SyncAction).
@@ -119,16 +131,14 @@ export function useIssuesBulkUpdate(): (ids: string[], patch: Record<string, unk
             );
           }
         };
-        for (const id of ids) {
+        for (const entry of snapshots) {
+          const { id } = entry;
           txQueue.enqueue(
             ISSUE_UPDATE_MUTATION,
             { id, input: patch },
             {
               onError: () => {
-                const snapshot = snapshots.find(s => s.id === id)?.snapshot;
-                if (snapshot) {
-                  issueStore.optimisticUpdate(id, snapshot);
-                }
+                rollBack(entry);
                 settle(false);
               },
               onSuccess: data => {
@@ -166,10 +176,8 @@ export function useIssuesBulkUpdate(): (ids: string[], patch: Record<string, unk
                 toasted = true;
                 toast.error(getErrorMessage(err, t('issues.bulkUpdateFailed')));
               }
-              for (const { id, snapshot } of chunk) {
-                if (snapshot) {
-                  issueStore.optimisticUpdate(id, snapshot);
-                }
+              for (const entry of chunk) {
+                rollBack(entry);
               }
             },
             onSuccess: data => {
@@ -184,6 +192,6 @@ export function useIssuesBulkUpdate(): (ids: string[], patch: Record<string, unk
         );
       }
     },
-    [issueStore, teamMovePatch, txQueue, t, workflowStateStore],
+    [issueStore, mayWrite, teamMovePatch, txQueue, t, workflowStateStore],
   );
 }

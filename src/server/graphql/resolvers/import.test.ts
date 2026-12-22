@@ -103,7 +103,9 @@ describe('csvImportIssues errors', () => {
   };
 
   it('reports a bad file as BAD_USER_INPUT', async () => {
-    await expect(runWith(new ImportInputError('Too many rows'))).rejects.toMatchObject({
+    await expect(
+      runWith(new ImportInputError('Too many rows', 'TOO_MANY_ROWS')),
+    ).rejects.toMatchObject({
       extensions: { code: 'BAD_USER_INPUT' },
       message: 'Too many rows',
     });

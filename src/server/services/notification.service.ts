@@ -1,4 +1,5 @@
 import type {
+  Document,
   Issue,
   Notification,
   NotificationType,
@@ -9,16 +10,31 @@ import { getAppName } from '../lib/branding';
 import {
   sendAssignmentNotificationEmail,
   sendCommentNotificationEmail,
+  sendDocumentMentionNotificationEmail,
   sendMentionNotificationEmail,
   sendStatusChangeNotificationEmail,
 } from '../lib/email';
-import { isIssueVisible } from '../lib/entity-visibility';
+import { isEntityVisible, isIssueVisible, visibleEntityIds } from '../lib/entity-visibility';
 import { env } from '../lib/env';
 import { DEFAULT_LIST_LIMIT } from '../lib/limits';
 import { childLogger } from '../lib/logger';
-import { getSyncVisibility, getSyncVisibilityBatch } from '../lib/sync-visibility';
+import { mentionExcerpt } from '../lib/rich-text';
+import {
+  getSyncVisibility,
+  getSyncVisibilityBatch,
+  type SyncVisibility,
+} from '../lib/sync-visibility';
+import type { SyncService } from './sync.service';
 
 const log = childLogger({ module: 'notification' });
+
+export interface NotificationDeps {
+  /**
+   * Announces new and changed rows to their owner's open clients. Without it a
+   * notification is only seen at the inbox's next poll.
+   */
+  sync?: Pick<SyncService, 'createSyncActions'>;
+}
 
 export interface NotificationCreateInput {
   actorId?: string;
@@ -30,6 +46,17 @@ export interface NotificationCreateInput {
 
 /** What a fan-out needs to know about an issue to decide who may hear of it. */
 export type IssueRecipientRow = Pick<Issue, 'assigneeId' | 'creatorId' | 'id' | 'teamId'>;
+
+/** What a document mention needs to know about the document. */
+export type MentionDocument = Pick<Document, 'content' | 'id' | 'projectId' | 'teamId' | 'title'>;
+
+/** Most people one save can notify by mentioning them; the text is client-authored. */
+export const MAX_MENTIONS_PER_SAVE = 50;
+
+const MENTION_EXCERPT_LENGTH = 200;
+
+/** `data.source` of a mention in an issue's description, as opposed to a comment. */
+const DESCRIPTION_SOURCE = 'description';
 
 /**
  * Most emails one person gets out of a single update. Past this (a bulk edit)
@@ -52,11 +79,56 @@ export class NotificationNotFoundError extends Error {
   }
 }
 
+/** The mentioned people worth looking up: bounded, and never the author. */
+function mentionCandidates(params: {
+  actorId: string | null;
+  mentionedUserIds: readonly string[];
+  skipUserIds?: readonly string[];
+}): string[] {
+  const { actorId, mentionedUserIds, skipUserIds = [] } = params;
+  return mentionedUserIds
+    .filter(id => id !== actorId && !skipUserIds.includes(id))
+    .slice(0, MAX_MENTIONS_PER_SAVE);
+}
+
 export class NotificationService {
-  constructor(private prisma: PrismaClient) {}
+  constructor(
+    private prisma: PrismaClient,
+    private readonly deps: NotificationDeps = {},
+  ) {}
+
+  /**
+   * Tell the rows' owners' open clients. Per-user rows: every sync path drops
+   * the ones that are not the recipient's, reading the owner from the payload.
+   * Best effort, since the rows are already committed.
+   */
+  private async announce(
+    orgId: string,
+    action: 'I' | 'U',
+    rows: readonly Notification[],
+  ): Promise<void> {
+    try {
+      await this.deps.sync?.createSyncActions(
+        orgId,
+        rows.map(row => ({ action, data: row, modelId: row.id, modelName: 'Notification' })),
+      );
+    } catch (err) {
+      log.error({ err, orgId }, 'Notification SyncActions failed');
+    }
+  }
+
+  /** Insert many rows and announce them. */
+  private async insert(
+    orgId: string,
+    data: Prisma.NotificationCreateManyInput[],
+  ): Promise<{ count: number }> {
+    const rows = await this.prisma.notification.createManyAndReturn({ data });
+    await this.announce(orgId, 'I', rows);
+    return { count: rows.length };
+  }
 
   async create(orgId: string, input: NotificationCreateInput): Promise<Notification> {
-    return this.prisma.notification.create({
+    const row = await this.prisma.notification.create({
       data: {
         actorId: input.actorId ?? null,
         data: (input.data ?? {}) as object,
@@ -66,6 +138,8 @@ export class NotificationService {
         userId: input.userId,
       },
     });
+    await this.announce(orgId, 'I', [row]);
+    return row;
   }
 
   async findById(id: string): Promise<Notification | null> {
@@ -78,15 +152,18 @@ export class NotificationService {
    * the user was demoted to guest), and its row carries the issue id and an
    * excerpt — so rows pointing at a hidden issue are left out of every read.
    */
-  private async issueVisibilityWhere(
+  private async visibilityWhere(
     userId: string,
     orgId: string,
   ): Promise<Prisma.NotificationWhereInput> {
     const vis = await getSyncVisibility(this.prisma, userId, orgId);
+    const hiddenIds = await this.hiddenDocumentMentionIds(vis, orgId);
+    const documents = hiddenIds.length > 0 ? { id: { notIn: hiddenIds } } : {};
     if (vis.hiddenTeamIds.length === 0 && vis.guestTeamIds.length === 0) {
-      return {};
+      return documents;
     }
     return {
+      ...documents,
       OR: [
         { issueId: null },
         {
@@ -109,6 +186,34 @@ export class NotificationService {
         },
       ],
     };
+  }
+
+  /**
+   * The user's document mentions whose document is gone or no longer visible to
+   * them. The document is named in the free-form `data`, so unlike an issue it
+   * cannot be joined in the `where` of the read itself.
+   */
+  private async hiddenDocumentMentionIds(vis: SyncVisibility, orgId: string): Promise<string[]> {
+    const mentions = await this.prisma.notification.findMany({
+      select: { data: true, id: true },
+      where: {
+        issueId: null,
+        organizationId: orgId,
+        type: 'ISSUE_MENTIONED',
+        userId: vis.userId,
+      },
+    });
+    const byRow = (mentions ?? []).flatMap(({ data, id }) => {
+      const documentId = (data as { documentId?: unknown } | null)?.documentId;
+      return typeof documentId === 'string' ? [{ documentId, id }] : [];
+    });
+    if (byRow.length === 0) {
+      return [];
+    }
+    const visible = await visibleEntityIds(this.prisma, vis, orgId, 'Document', [
+      ...new Set(byRow.map(r => r.documentId)),
+    ]);
+    return byRow.filter(r => !visible.has(r.documentId)).map(r => r.id);
   }
 
   /**
@@ -147,7 +252,7 @@ export class NotificationService {
     opts: { before?: Date; snoozed?: boolean } = {},
   ): Promise<Notification[]> {
     const now = new Date();
-    const visibility = await this.issueVisibilityWhere(userId, orgId);
+    const visibility = await this.visibilityWhere(userId, orgId);
     return this.prisma.notification.findMany({
       orderBy: { createdAt: 'desc' },
       take: limit,
@@ -212,11 +317,33 @@ export class NotificationService {
   }
 
   async markAllRead(userId: string, orgId: string): Promise<{ count: number }> {
-    const result = await this.prisma.notification.updateMany({
-      data: { read: true, readAt: new Date() },
-      where: { organizationId: orgId, read: false, userId },
+    return this.markManyRead(orgId, { organizationId: orgId, read: false, userId });
+  }
+
+  /**
+   * Everything unread about one issue, for the person who just opened it.
+   * Snoozed rows are left alone: they were put off on purpose.
+   */
+  async markIssueRead(userId: string, orgId: string, issueId: string): Promise<{ count: number }> {
+    return this.markManyRead(orgId, {
+      issueId,
+      OR: [{ snoozedUntilAt: null }, { snoozedUntilAt: { lte: new Date() } }],
+      organizationId: orgId,
+      read: false,
+      userId,
     });
-    return { count: result.count };
+  }
+
+  private async markManyRead(
+    orgId: string,
+    where: Prisma.NotificationWhereInput,
+  ): Promise<{ count: number }> {
+    const rows = await this.prisma.notification.updateManyAndReturn({
+      data: { read: true, readAt: new Date() },
+      where,
+    });
+    await this.announce(orgId, 'U', rows);
+    return { count: rows.length };
   }
 
   async snooze(id: string, userId: string, until: Date, orgId?: string): Promise<Notification> {
@@ -242,7 +369,7 @@ export class NotificationService {
 
   async getUnreadCount(userId: string, orgId: string): Promise<number> {
     const now = new Date();
-    const visibility = await this.issueVisibilityWhere(userId, orgId);
+    const visibility = await this.visibilityWhere(userId, orgId);
     return this.prisma.notification.count({
       where: {
         AND: [visibility],
@@ -268,7 +395,7 @@ export class NotificationService {
     orgId: string,
   ): Promise<{ other: number; priority: number }> {
     const now = new Date();
-    const visibility = await this.issueVisibilityWhere(userId, orgId);
+    const visibility = await this.visibilityWhere(userId, orgId);
     const base: Prisma.NotificationWhereInput = {
       OR: [{ snoozedUntilAt: null }, { snoozedUntilAt: { lte: now } }],
       organizationId: orgId,
@@ -339,8 +466,9 @@ export class NotificationService {
     if (recipients.length === 0) {
       return { count: 0 };
     }
-    const result = await this.prisma.notification.createMany({
-      data: recipients.map(({ issue, userId }) => ({
+    const result = await this.insert(
+      orgId,
+      recipients.map(({ issue, userId }) => ({
         actorId,
         data: { issueId: issue.id },
         issueId: issue.id,
@@ -348,7 +476,7 @@ export class NotificationService {
         type: 'ISSUE_ASSIGNED' as const,
         userId,
       })),
-    });
+    );
     void (async () => {
       for (const { issue, userId } of emailable(recipients)) {
         await this.sendAssignmentEmail(userId, actorId, issue.id);
@@ -385,8 +513,9 @@ export class NotificationService {
       return { count: 0 };
     }
 
-    const result = await this.prisma.notification.createMany({
-      data: recipients.map(({ issue, userId }) => ({
+    const result = await this.insert(
+      orgId,
+      recipients.map(({ issue, userId }) => ({
         actorId,
         data: {
           issueId: issue.id,
@@ -398,7 +527,7 @@ export class NotificationService {
         type: 'ISSUE_STATUS_CHANGED' as const,
         userId,
       })),
-    });
+    );
 
     // Fire-and-forget emails, one issue at a time so a bulk edit cannot drain
     // the connection pool.
@@ -434,9 +563,20 @@ export class NotificationService {
     orgId: string,
     pairs: ReadonlyArray<{ issue: IssueRecipientRow; userId: string }>,
   ): Promise<Array<{ issue: IssueRecipientRow; userId: string }>> {
-    const userIds = [...new Set(pairs.map(p => p.userId))];
+    const scopes = await this.memberScopes(orgId, [...new Set(pairs.map(p => p.userId))]);
+    return pairs.filter(({ issue, userId }) => {
+      const scope = scopes.get(userId);
+      return scope ? isIssueVisible(scope, issue) : false;
+    });
+  }
+
+  /** Visibility scope per user, for those of `userIds` who are in the workspace. */
+  private async memberScopes(
+    orgId: string,
+    userIds: string[],
+  ): Promise<Map<string, SyncVisibility>> {
     if (userIds.length === 0) {
-      return [];
+      return new Map();
     }
     const [members, scopes] = await Promise.all([
       this.prisma.organizationMember.findMany({
@@ -449,104 +589,153 @@ export class NotificationService {
       ),
     ]);
     const memberIds = new Set(members.map(m => m.userId));
-    const byUser = new Map(
-      scopes.filter(s => memberIds.has(s.userId)).map(scope => [scope.userId, scope]),
-    );
-    return pairs.filter(({ issue, userId }) => {
-      const scope = byUser.get(userId);
-      return scope ? isIssueVisible(scope, issue) : false;
-    });
-  }
-
-  async createForMention(
-    orgId: string,
-    issueId: string,
-    mentionedUserId: string,
-    actorId: string,
-    excerpt?: string,
-  ): Promise<Notification | null> {
-    if (mentionedUserId === actorId) {
-      return null;
-    }
-    if ((await this.filterVisibleRecipients(orgId, issueId, [mentionedUserId])).length === 0) {
-      return null;
-    }
-    const notification = await this.create(orgId, {
-      actorId,
-      data: { excerpt, issueId },
-      issueId,
-      type: 'ISSUE_MENTIONED',
-      userId: mentionedUserId,
-    });
-
-    void this.sendMentionEmail(mentionedUserId, actorId, issueId, excerpt).catch(err =>
-      log.error({ err }, 'Failed to send mention notification email'),
-    );
-
-    return notification;
+    return new Map(scopes.filter(s => memberIds.has(s.userId)).map(scope => [scope.userId, scope]));
   }
 
   /**
-   * Fan out @mention notifications parsed out of a comment's TipTap doc.
-   * `bodyData` is client-authored editor state, so a mention node's
-   * `attrs.id` could name ANY user id, including one with no relationship
-   * to this issue's team (or a different org entirely) — access-control
-   * gate: only notify mentioned ids that are actual members of `teamId` in
-   * `orgId`, the same membership rule `requireTeamMember` enforces,
-   * batched for every mentioned id in one query. Anyone already an issue
-   * subscriber is skipped since `notifyCommentSubscribers` already
-   * notified them — this only covers people newly pulled in by the
-   * mention. `createForMention` itself no-ops a self-mention.
-   *
-   * Fire-and-forget by convention: callers (see `resolvers/comment.ts`)
-   * invoke this without awaiting and attach their own `.catch` for
-   * logging. The per-recipient `createForMention` calls run concurrently
-   * (Promise.all) — each is independent, so there's no ordering
-   * requirement between them.
+   * ISSUE_MENTIONED rows for people @mentioned in a comment. The text is
+   * client-authored, so an id in it could name anyone: only workspace members
+   * who may see the issue are told. Returns who was, so the caller can leave
+   * them out of the comment's ordinary fan-out.
    */
   async notifyMentions(params: {
-    orgId: string;
-    teamId: string;
-    issueId: string;
-    mentionedUserIds: string[];
     actorId: string;
+    commentId?: string;
     excerpt?: string;
-    /**
-     * Users already notified for this same comment by another path (the reply
-     * target `notifyCommentSubscribers` returns) — skipped so a reply that
-     * also @mentions its parent's author yields one notification, not two.
-     */
-    skipUserIds?: readonly string[];
-    /**
-     * Subscribers hear about a NEW comment through `notifyCommentSubscribers`,
-     * so they are skipped by default. An edit sends them nothing else: pass
-     * true so a mention added by it still reaches them.
-     */
-    includeSubscribers?: boolean;
-  }): Promise<void> {
-    const { orgId, teamId, issueId, mentionedUserIds, actorId, excerpt, skipUserIds } = params;
-    if (mentionedUserIds.length === 0) {
-      return;
+    issueId: string;
+    mentionedUserIds: readonly string[];
+    orgId: string;
+  }): Promise<string[]> {
+    const { actorId, commentId, excerpt, issueId, orgId } = params;
+    const recipientIds = await this.filterVisibleRecipients(
+      orgId,
+      issueId,
+      mentionCandidates(params),
+    );
+    if (recipientIds.length === 0) {
+      return [];
     }
-    const teamMembers = await this.prisma.teamMembership.findMany({
-      select: { userId: true },
-      where: {
-        team: { organizationId: orgId },
-        teamId,
-        userId: { in: mentionedUserIds },
-      },
+    await this.insert(
+      orgId,
+      recipientIds.map(userId => ({
+        actorId,
+        data: { commentId, excerpt, issueId },
+        issueId,
+        organizationId: orgId,
+        type: 'ISSUE_MENTIONED' as const,
+        userId,
+      })),
+    );
+    this.sendMentionEmails(recipientIds, actorId, issueId, () => excerpt);
+    return recipientIds;
+  }
+
+  /**
+   * ISSUE_MENTIONED rows for people newly @mentioned in an issue's description.
+   * Each person hears about a given description once, however often it is saved
+   * and even if the mention is removed and put back.
+   */
+  async notifyDescriptionMentions(params: {
+    actorId: string | null;
+    description: string;
+    issue: IssueRecipientRow;
+    mentionedUserIds: readonly string[];
+    orgId: string;
+    skipUserIds?: readonly string[];
+  }): Promise<void> {
+    const { actorId, description, issue, orgId } = params;
+    const visible = await this.visibleRecipients(
+      orgId,
+      mentionCandidates(params).map(userId => ({ issue, userId })),
+    );
+    const told = await this.insertMentionsOnce(
+      orgId,
+      issue.id,
+      { data: { equals: DESCRIPTION_SOURCE, path: ['source'] }, issueId: issue.id },
+      visible.map(({ userId }) => ({
+        actorId,
+        data: {
+          excerpt: mentionExcerpt(description, userId, MENTION_EXCERPT_LENGTH),
+          issueId: issue.id,
+          source: DESCRIPTION_SOURCE,
+        },
+        issueId: issue.id,
+        organizationId: orgId,
+        type: 'ISSUE_MENTIONED' as const,
+        userId,
+      })),
+    );
+    this.sendMentionEmails(told, actorId, issue.id, userId =>
+      mentionExcerpt(description, userId, MENTION_EXCERPT_LENGTH),
+    );
+  }
+
+  /**
+   * The document counterpart of {@link notifyDescriptionMentions}: once per
+   * person and document. The document travels as `data.documentId`.
+   */
+  async notifyDocumentMentions(params: {
+    actorId: string;
+    document: MentionDocument;
+    mentionedUserIds: readonly string[];
+    orgId: string;
+  }): Promise<void> {
+    const { actorId, document, orgId } = params;
+    const content = document.content ?? '';
+    const candidates = mentionCandidates(params);
+    const scopes = await this.memberScopes(orgId, candidates);
+    const recipientIds = candidates.filter(userId => {
+      const scope = scopes.get(userId);
+      return scope ? isEntityVisible(scope, 'Document', document) : false;
     });
-    const authorizedMentionedIds = new Set(teamMembers.map(m => m.userId));
-    const subscribers = new Set(
-      params.includeSubscribers ? [] : await this.getSubscribers(issueId),
+    const told = await this.insertMentionsOnce(
+      orgId,
+      document.id,
+      { data: { equals: document.id, path: ['documentId'] }, issueId: null },
+      recipientIds.map(userId => ({
+        actorId,
+        data: {
+          documentId: document.id,
+          excerpt: mentionExcerpt(content, userId, MENTION_EXCERPT_LENGTH),
+        },
+        organizationId: orgId,
+        type: 'ISSUE_MENTIONED' as const,
+        userId,
+      })),
     );
-    const skip = new Set(skipUserIds ?? []);
-    const recipientIds = mentionedUserIds.filter(
-      userId => authorizedMentionedIds.has(userId) && !subscribers.has(userId) && !skip.has(userId),
+    void this.sendDocumentMentionEmails(told, actorId, document).catch(err =>
+      log.error({ err }, 'Failed to send document mention emails'),
     );
-    await Promise.all(
-      recipientIds.map(userId => this.createForMention(orgId, issueId, userId, actorId, excerpt)),
-    );
+  }
+
+  /**
+   * Insert mention rows for those who have none matching `earlier` yet, and
+   * return who that was. Serialised per item: several people editing the same
+   * text each save it, and all their saves carry the new mention.
+   */
+  private async insertMentionsOnce(
+    orgId: string,
+    itemId: string,
+    earlier: Prisma.NotificationWhereInput,
+    rows: Array<Prisma.NotificationCreateManyInput & { userId: string }>,
+  ): Promise<string[]> {
+    if (rows.length === 0) {
+      return [];
+    }
+    const inserted = await this.prisma.$transaction(async tx => {
+      await tx.$queryRaw`SELECT 1 AS locked FROM (SELECT pg_advisory_xact_lock(hashtextextended(${`mention:${itemId}`}, 0))) AS l`;
+      const known = await tx.notification.findMany({
+        select: { userId: true },
+        where: { ...earlier, type: 'ISSUE_MENTIONED', userId: { in: rows.map(r => r.userId) } },
+      });
+      const told = new Set(known.map(n => n.userId));
+      const data = rows.filter(r => !told.has(r.userId));
+      return data.length > 0 ? tx.notification.createManyAndReturn({ data }) : [];
+    });
+    if (inserted.length > 0) {
+      await this.announce(orgId, 'I', inserted);
+    }
+    return inserted.map(n => n.userId);
   }
 
   async subscribe(userId: string, issueId: string): Promise<void> {
@@ -679,7 +868,9 @@ export class NotificationService {
     actorId: string,
     commentId: string,
     excerpt?: string,
-  ): Promise<{ count: number; replyToUserId?: string }> {
+    /** People this comment already notified another way (it @mentions them). */
+    skipUserIds: readonly string[] = [],
+  ): Promise<{ count: number }> {
     const subscribers = await this.getSubscribers(issueId);
     const replyToUserId = await this.resolveReplyTarget(commentId, actorId);
     const candidates = new Set(subscribers.filter(id => id !== actorId));
@@ -688,13 +879,17 @@ export class NotificationService {
     if (replyToUserId) {
       candidates.add(replyToUserId);
     }
+    for (const userId of skipUserIds) {
+      candidates.delete(userId);
+    }
     const recipientIds = await this.filterVisibleRecipients(orgId, issueId, [...candidates]);
     if (recipientIds.length === 0) {
       return { count: 0 };
     }
 
-    const result = await this.prisma.notification.createMany({
-      data: recipientIds.map(userId => ({
+    const result = await this.insert(
+      orgId,
+      recipientIds.map(userId => ({
         actorId,
         // `replyToUserId` is the ONE reply marker: the inbox puts the row in
         // the Priority lane for the viewer it names, and in Other for every
@@ -702,16 +897,16 @@ export class NotificationService {
         data: { commentId, excerpt, issueId, ...(replyToUserId ? { replyToUserId } : {}) },
         issueId,
         organizationId: orgId,
-        type: 'ISSUE_COMMENTED',
+        type: 'ISSUE_COMMENTED' as const,
         userId,
       })),
-    });
+    );
 
     void this.sendCommentEmails(recipientIds, actorId, issueId, excerpt).catch(err =>
       log.error({ err }, 'Failed to send comment notification emails'),
     );
 
-    return replyToUserId ? { ...result, replyToUserId } : result;
+    return result;
   }
 
   // ---------------------------------------------------------------------------
@@ -790,25 +985,71 @@ export class NotificationService {
     });
   }
 
-  private async sendMentionEmail(
-    mentionedUserId: string,
-    actorId: string,
+  /** Fire-and-forget. */
+  private sendMentionEmails(
+    recipientIds: readonly string[],
+    actorId: string | null,
     issueId: string,
-    excerpt?: string,
+    excerptFor: (userId: string) => string | undefined,
+  ): void {
+    const send = async (userId: string) => {
+      const ctx = await this.resolveEmailContext(userId, actorId, issueId);
+      if (ctx) {
+        await sendMentionNotificationEmail({
+          actorName: ctx.actorName,
+          excerpt: excerptFor(userId),
+          issueIdentifier: ctx.issueIdentifier,
+          issueTitle: ctx.issueTitle,
+          issueUrl: ctx.issueUrl,
+          locale: ctx.recipientLocale,
+          to: ctx.recipientEmail,
+        });
+      }
+    };
+    void (async () => {
+      for (const userId of recipientIds) {
+        await send(userId).catch(err =>
+          log.error({ err }, 'Failed to send mention notification email'),
+        );
+      }
+    })();
+  }
+
+  private async sendDocumentMentionEmails(
+    recipientIds: readonly string[],
+    actorId: string,
+    document: MentionDocument,
   ): Promise<void> {
-    const ctx = await this.resolveEmailContext(mentionedUserId, actorId, issueId);
-    if (!ctx) {
+    if (recipientIds.length === 0) {
       return;
     }
-    await sendMentionNotificationEmail({
-      actorName: ctx.actorName,
-      excerpt,
-      issueIdentifier: ctx.issueIdentifier,
-      issueTitle: ctx.issueTitle,
-      issueUrl: ctx.issueUrl,
-      locale: ctx.recipientLocale,
-      to: ctx.recipientEmail,
-    });
+    const [actor, row, recipients] = await Promise.all([
+      this.resolveActor(actorId),
+      this.prisma.document.findUnique({
+        select: { organization: { select: { urlKey: true } } },
+        where: { id: document.id },
+      }),
+      this.prisma.user.findMany({
+        select: { email: true, id: true, locale: true },
+        where: { emailNotificationsEnabled: true, id: { in: [...recipientIds] } },
+      }),
+    ]);
+    if (!actor || !row) {
+      return;
+    }
+    const documentUrl = `${env.APP_URL}/${row.organization.urlKey}/docs/${document.id}`;
+    await Promise.allSettled(
+      recipients.map(r =>
+        sendDocumentMentionNotificationEmail({
+          actorName: actor.displayName,
+          documentTitle: document.title,
+          documentUrl,
+          excerpt: mentionExcerpt(document.content ?? '', r.id, MENTION_EXCERPT_LENGTH),
+          locale: r.locale,
+          to: r.email,
+        }),
+      ),
+    );
   }
 
   private async sendCommentEmails(

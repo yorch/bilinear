@@ -1,4 +1,4 @@
-import { act, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { runInAction } from 'mobx';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { RootStore } from '@/stores/root-store';
@@ -23,8 +23,8 @@ const CONFIG = {
   emailAttribute: 'email',
   enabled: true,
   id: 's',
+  idpCertExpiresAt: '2046-01-01T00:00:00Z',
   idpEntityId: 'https://idp.test/entity',
-  idpMetadataUrl: null,
   idpSsoUrl: 'https://idp.test/sso',
   jitProvisioning: true,
   nameAttribute: 'name',
@@ -85,9 +85,44 @@ describe('security settings', () => {
   it.each([
     ['member', 'settings.security.testSsoPassed'],
     ['stranger', 'settings.security.testSsoStranger'],
-  ])('reports a test that found a %s', async (result, message) => {
+    ['issuer', 'settings.security.testSsoFailed.issuer'],
+  ])('reports a test that ended in %s', async (result, message) => {
     nav.search = `ssoTest=${result}`;
     await renderAs('owner');
     expect(screen.getByText(message)).toBeInTheDocument();
+  });
+
+  it('lets only an owner test before SSO is enabled', async () => {
+    gqlQuery.mockImplementation(async (_q, _v, field) =>
+      field === 'samlConfiguration' ? { ...CONFIG, enabled: false } : [],
+    );
+    await renderAs('admin');
+    expect(screen.queryByRole('link', { name: 'settings.security.testSso' })).toBeNull();
+    expect(screen.getByText('settings.security.testSsoOwnerOnly')).toBeInTheDocument();
+  });
+
+  it.each([
+    ['certificate_invalid', 'settings.security.idpCertInvalid'],
+    ['enforce_untested', 'settings.security.enforceSsoNeedsTest'],
+    ['sso_url', 'settings.security.idpSsoUrlInvalid'],
+  ])('puts a save refused for %s on the form', async (reason, message) => {
+    await renderAs('owner');
+    gqlQuery.mockRejectedValue(Object.assign(new Error('no'), { extensions: { reason } }));
+    await act(async () => {
+      fireEvent.click(button('settings.security.saveConfiguration') as HTMLElement);
+    });
+    expect(screen.getByRole('alert')).toHaveTextContent(message);
+  });
+
+  it('stops enforcing when SSO is switched off', async () => {
+    gqlQuery.mockImplementation(async (_q, _v, field) =>
+      field === 'samlConfiguration' ? { ...CONFIG, ssoEnforced: true } : [],
+    );
+    await renderAs('owner');
+    const enforce = screen.getByRole('switch', { name: /enforceSso/ });
+    expect(enforce).toBeChecked();
+    fireEvent.click(screen.getByRole('switch', { name: /enableSamlSso/ }));
+    expect(enforce).not.toBeChecked();
+    expect(enforce).toBeDisabled();
   });
 });

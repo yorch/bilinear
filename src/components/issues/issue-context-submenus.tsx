@@ -5,15 +5,17 @@ import { observer } from 'mobx-react-lite';
 import { useRef, useState } from 'react';
 import { SCALE_OPTIONS } from '@/components/properties/estimate-picker';
 import { POPOVER_ITEM_CLASS } from '@/components/ui/select-popover';
+import { useFormatters } from '@/hooks/use-formatters';
 import { useIssueCreate } from '@/hooks/use-issue-create';
 import { useTranslations } from '@/hooks/use-translations';
-import { getCycleDisplayName } from '@/lib/cycle-utils';
+import { cyclesForPicker, formatCycleRange, getCycleDisplayName } from '@/lib/cycle-utils';
 import type { DBIssue } from '@/lib/db';
 import { collectDescendantIds } from '@/lib/issue-hierarchy';
 import { cn } from '@/lib/utils';
 import { canWriteToTeam } from '@/lib/viewer-team-roles';
 import { useStore } from '@/providers/store-provider';
 import { getDueDatePresets } from '../properties/due-date-presets';
+import { mostRecentIssues } from './issue-picker';
 
 /** What every context-menu panel needs: the patch writer and a way to dismiss. */
 interface PanelProps {
@@ -63,8 +65,9 @@ export const ProjectPanel = observer(function ProjectPanel({
 
 export const CyclePanel = observer(function CyclePanel({ issue, onClose, onUpdate }: PanelProps) {
   const t = useTranslations();
+  const { formatDate } = useFormatters();
   const { cycleStore } = useStore();
-  const cycles = cycleStore.findByTeamId(issue.teamId);
+  const cycles = cyclesForPicker(cycleStore.findByTeamId(issue.teamId));
   return (
     <>
       <button
@@ -88,7 +91,10 @@ export const CyclePanel = observer(function CyclePanel({ issue, onClose, onUpdat
           type="button"
         >
           <RefreshCw className="h-3 w-3 shrink-0 text-muted-foreground" />
-          <span className="truncate">{getCycleDisplayName(c, t)}</span>
+          <span className="min-w-0 flex-1 truncate text-left">{getCycleDisplayName(c, t)}</span>
+          <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
+            {formatCycleRange(c, formatDate)}
+          </span>
         </button>
       ))}
     </>
@@ -273,18 +279,19 @@ export const IssueSearchPanel = observer(function IssueSearchPanel({
   const t = useTranslations();
   const { issueStore } = useStore();
   const [query, setQuery] = useState('');
-  const results = issueStore
-    .search(query, 50)
-    .filter(i => !excludeIds?.has(i.id))
-    .slice(0, 20);
+  const results = query.trim()
+    ? issueStore
+        .search(query, 50)
+        .filter(i => !excludeIds?.has(i.id))
+        .slice(0, 20)
+    : mostRecentIssues(issueStore.all, excludeIds);
   return (
     <>
       <div className="px-2 pb-1">
         <input
           aria-label={t('issues.pickerSearchPlaceholder')}
-          // biome-ignore lint/a11y/noAutofocus: the panel opens for the sole purpose of searching
-          autoFocus
           className="w-full rounded border border-input bg-background px-2 py-1 text-sm text-foreground placeholder:text-muted-foreground"
+          data-autofocus
           onChange={e => setQuery(e.target.value)}
           onKeyDown={e => {
             // The menu's roving-focus handler owns the arrows; typing is ours.
@@ -363,9 +370,8 @@ export const SubIssuePanel = observer(function SubIssuePanel({
     >
       <input
         aria-label={t('issueDetail.subIssues.titlePlaceholder')}
-        // biome-ignore lint/a11y/noAutofocus: the panel opens for the sole purpose of naming the sub-issue
-        autoFocus
         className="w-full rounded border border-input bg-background px-2 py-1 text-sm text-foreground placeholder:text-muted-foreground"
+        data-autofocus
         onChange={e => setTitle(e.target.value)}
         onKeyDown={e => {
           e.stopPropagation();

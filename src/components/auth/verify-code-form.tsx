@@ -10,9 +10,15 @@ import { installSessionCookies } from '@/lib/auth-session';
 import { GqlError, gql, gqlQuery, isGqlErrorCode } from '@/lib/graphql';
 import { EMAIL_LOGIN_MUTATION, EMAIL_VERIFY_MUTATION } from '@/lib/graphql-queries';
 import { safeRelativePath } from '@/lib/safe-path';
+import { ACCOUNT_SUSPENDED } from '@/lib/session-renewal';
 
 /** Seconds before "Resend code" unlocks — the first code was just sent. */
 const RESEND_COOLDOWN_SECONDS = 30;
+
+/** The six digits of a typed or pasted code; mail clients copy it with spaces. */
+function digitsOf(value: string): string {
+  return value.replace(/\D/g, '').slice(0, 6);
+}
 
 /** Codes already auto-submitted in this page session (survives a remount). */
 const autoSubmittedCodes = new Set<string>();
@@ -22,10 +28,9 @@ export function VerifyCodeForm() {
   const t = useTranslations();
   const searchParams = useSearchParams();
   const email = searchParams.get('email') ?? '';
-  const prefillCode = searchParams.get('code') ?? '';
+  const prefillCode = digitsOf(searchParams.get('code') ?? '');
   // Present when the sign-in was started from a link that needs a session
-  // (an invitation). Absent for a magic link opened in a fresh tab, which
-  // falls back to the root redirect.
+  // (an invitation, a deep link); the mailed link carries it too.
   const nextParam = safeRelativePath(searchParams.get('next'));
   const next = nextParam ?? '/';
 
@@ -99,6 +104,8 @@ export function VerifyCodeForm() {
       // showing, so it keeps the generic fallback.
       if (isGqlErrorCode(err, 'INVALID_CODE')) {
         setError(t('auth.invalidCode'));
+      } else if (err instanceof GqlError && err.extensions?.reason === ACCOUNT_SUSPENDED) {
+        setError(t('auth.accountSuspended'));
       } else {
         setError(err instanceof GqlError ? err.message : t('common.somethingWentWrong'));
       }
@@ -112,7 +119,7 @@ export function VerifyCodeForm() {
     setError(null);
     setNotice(null);
     try {
-      const data = await gql(EMAIL_LOGIN_MUTATION, { input: { email } });
+      const data = await gql(EMAIL_LOGIN_MUTATION, { input: { email, next: nextParam } });
       if (data.errors?.length) {
         setError((data.errors[0] as { message: string }).message);
         return;
@@ -136,7 +143,7 @@ export function VerifyCodeForm() {
   }
 
   function handleCodeChange(value: string) {
-    const cleaned = value.replace(/\D/g, '').slice(0, 6);
+    const cleaned = digitsOf(value);
     setCode(cleaned);
     if (cleaned.length === 6) {
       handleVerify(cleaned);
@@ -157,7 +164,6 @@ export function VerifyCodeForm() {
         id="code"
         inputMode="numeric"
         label={t('auth.verificationCode')}
-        maxLength={6}
         name="code"
         onChange={e => handleCodeChange(e.target.value)}
         pattern="\d{6}"

@@ -28,7 +28,10 @@ vi.mock('@/hooks/use-translations', () => ({
 }));
 
 vi.mock('@/hooks/use-formatters', () => ({
-  useFormatters: () => ({ intlLocale: 'en-US' }),
+  useFormatters: () => ({
+    formatDate: (v: Date) => v.toISOString().slice(0, 10),
+    intlLocale: 'en-US',
+  }),
 }));
 
 const base = {
@@ -77,9 +80,11 @@ describe('BulkActionBar', () => {
       } as DBTeam);
       projectStore.applySyncAction('I', 'p1', { id: 'p1', name: 'Apollo' } as DBProject);
       cycleStore.applySyncAction('I', 'c1', {
+        endsAt: '2026-03-15T00:00:00Z',
         id: 'c1',
         name: 'Sprint 7',
         number: 7,
+        startsAt: '2026-03-01T00:00:00Z',
         teamId: 't-eng',
       } as DBCycle);
     });
@@ -219,5 +224,15 @@ describe('BulkActionBar', () => {
     } finally {
       spy.mockRestore();
     }
+  });
+
+  it('removes a label as well as adding one', () => {
+    const onUpdate = vi.fn();
+    const label = { color: 'c', id: 'l1', name: 'Bug' } as never;
+    render(<BulkActionBar {...base} labels={[label]} onUpdate={onUpdate} />);
+    fireEvent.click(screen.getByRole('button', { name: 'issues.bulkMore' }));
+    fireEvent.click(screen.getByRole('button', { name: 'issues.bulkRemoveLabel' }));
+    fireEvent.click(screen.getByRole('button', { name: /Bug/ }));
+    expect(onUpdate).toHaveBeenLastCalledWith({ removeLabelIds: ['l1'] });
   });
 });

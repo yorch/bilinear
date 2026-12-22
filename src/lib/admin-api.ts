@@ -4,13 +4,11 @@
  * throws on GraphQL errors so callers can `try/catch` and toast.
  */
 import { gqlQuery } from './graphql';
-import type { OrganizationPlanLimits } from './plan-limits';
-
-export type { OrganizationPlanLimits };
 
 export interface PlatformMetrics {
   activeOrgs: number;
   activeUsers: number;
+  archivedOrgs: number;
   newOrgs7d: number;
   newOrgs30d: number;
   newUsers7d: number;
@@ -50,7 +48,6 @@ export interface PlatformTenantOwner {
 }
 
 export interface PlatformTenantDetail extends PlatformTenant {
-  limits: OrganizationPlanLimits;
   owners: PlatformTenantOwner[];
   projectCount: number;
   teamCount: number;
@@ -82,17 +79,13 @@ export interface PlatformAuditEntry {
   ipAddress: string | null;
   metadata: Record<string, unknown> | null;
   targetId: string | null;
+  targetName: string | null;
   targetType: string | null;
 }
 
 const TENANT_FIELDS = `
   id name urlKey dataRegion suspendedAt suspendedReason archivedAt createdAt
   memberCount issueCount
-`;
-
-const LIMITS_FIELDS = `
-  maxCustomFieldsPerTeam maxCustomFieldsPerOrg maxLabelGroupChildren
-  maxInitiativeDepth maxExportRows
 `;
 
 const USER_FIELDS = `
@@ -104,7 +97,7 @@ export function fetchMetrics(): Promise<PlatformMetrics> {
   return gqlQuery(
     `query PlatformMetrics {
       platformMetrics {
-        totalOrgs activeOrgs suspendedOrgs
+        totalOrgs activeOrgs suspendedOrgs archivedOrgs
         totalUsers activeUsers suspendedUsers platformAdmins
         totalIssues newUsers7d newUsers30d newOrgs7d newOrgs30d
         topOrgs { id name urlKey issueCount memberCount }
@@ -151,29 +144,10 @@ export function fetchTenant(id: string): Promise<PlatformTenantDetail | null> {
         ${TENANT_FIELDS}
         teamCount projectCount
         owners { id email displayName }
-        limits { ${LIMITS_FIELDS} }
       }
     }`,
     { id },
     'platformTenant',
-  );
-}
-
-export function updateTenantLimits(
-  id: string,
-  limits: OrganizationPlanLimits,
-): Promise<PlatformTenantDetail> {
-  return gqlQuery(
-    `mutation UpdateTenantLimits($id: ID!, $limits: OrganizationPlanLimitsInput!) {
-      platformTenantUpdateLimits(id: $id, limits: $limits) {
-        ${TENANT_FIELDS}
-        teamCount projectCount
-        owners { id email displayName }
-        limits { ${LIMITS_FIELDS} }
-      }
-    }`,
-    { id, limits },
-    'platformTenantUpdateLimits',
   );
 }
 
@@ -256,7 +230,7 @@ export function fetchAuditLog(
     `query PlatformAudit($cursor: String) {
       platformAuditLog(cursor: $cursor) {
         entries {
-          id action targetType targetId metadata ipAddress createdAt
+          id action targetType targetId targetName metadata ipAddress createdAt
           actor { id displayName email }
         }
         hasMore nextCursor

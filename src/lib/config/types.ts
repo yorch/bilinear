@@ -89,7 +89,7 @@ export interface SettingEnvBinding {
 }
 
 export interface SettingDefinition {
-  /** Bounds for `int`/`number` knobs. Enforced on every write. */
+  /** Range of an `int`/`number` knob, or the length of a `string` one. Enforced on every write. */
   bounds?: { max: number; min: number };
   /**
    * Code default — the bottom of the chain. A map supplies a different default

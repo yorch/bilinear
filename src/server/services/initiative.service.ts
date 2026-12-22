@@ -3,6 +3,7 @@ import type {
   Initiative,
   InitiativeProject,
   InitiativeUpdate,
+  Prisma,
   PrismaClient,
 } from '../../generated/prisma';
 import { type ConfigReader, DEFAULTS_ONLY_CONFIG } from '../config/reader';
@@ -106,6 +107,15 @@ const STATUS_TRANSITION_CLEARS: Record<InitiativeStatus, StatusTimestampTransiti
 };
 
 /**
+ * What the stored `Initiative.progress` may count. The initiative row goes to
+ * every member, so its number is computed from what every member can see.
+ */
+const PROJECT_EVERYONE_SEES: Prisma.ProjectWhereInput = {
+  OR: [{ teams: { none: {} } }, { teams: { some: { team: { private: false } } } }],
+};
+const ISSUES_EVERYONE_SEES: Prisma.IssueWhereInput = { team: { private: false } };
+
+/**
  * Initiatives are top-level strategic objects that group projects toward a
  * multi-quarter goal. Progress rolls up from associated projects, weighted
  * equally (mean of `Project.progress`). Cached on `Initiative.progress` and
@@ -126,6 +136,8 @@ export class InitiativeService {
     orgId: string,
     creatorId: string,
     input: InitiativeCreateInput,
+    /** Projects the caller may not know about; linking one fails like a missing id. */
+    hiddenProjectIds: readonly string[] = [],
   ): Promise<Initiative> {
     if (input.status && !VALID_STATUSES.has(input.status)) {
       throw new InitiativeInvalidStatusError();
@@ -142,7 +154,10 @@ export class InitiativeService {
     const maxDepth = input.parentId ? await this.resolveMaxDepth(orgId) : 0;
     // `Project.progress` is a dead column — nothing writes it — so the real
     // values are fetched live, batched over every linked project id.
-    const progressByProject = await this.project.getProgressBatch(input.projectIds ?? []);
+    const progressByProject = await this.project.getProgressBatch(
+      input.projectIds ?? [],
+      ISSUES_EVERYONE_SEES,
+    );
 
     return this.prisma.$transaction(async tx => {
       // Verify parent exists in this org (and is live) and that the resulting
@@ -176,10 +191,18 @@ export class InitiativeService {
       if (input.projectIds?.length) {
         // Verify all projects belong to the same org before linking.
         const projects = await tx.project.findMany({
-          select: { archivedAt: true, id: true, trashed: true },
+          select: {
+            archivedAt: true,
+            id: true,
+            teams: { select: { team: { select: { private: true } } } },
+            trashed: true,
+          },
           where: { id: { in: input.projectIds }, organizationId: orgId },
         });
-        if (projects.length !== input.projectIds.length) {
+        if (
+          projects.length !== input.projectIds.length ||
+          projects.some(p => hiddenProjectIds.includes(p.id))
+        ) {
           throw new InitiativeProjectNotFoundError();
         }
         await tx.initiativeProject.createMany({
@@ -190,7 +213,12 @@ export class InitiativeService {
           })),
           skipDuplicates: true,
         });
-        const eligible = projects.filter(p => !p.archivedAt && !p.trashed);
+        const eligible = projects.filter(
+          p =>
+            !p.archivedAt &&
+            !p.trashed &&
+            (p.teams.length === 0 || p.teams.some(t => !t.team.private)),
+        );
         // Compute the initial rollup inline so the returned initiative
         // doesn't carry progress=0 even when every linked project is at
         // 100% (and the create-time SyncAction would broadcast that wrong
@@ -517,7 +545,8 @@ export class InitiativeService {
   /**
    * Recompute and persist `Initiative.progress` as the mean progress of
    * non-archived linked projects AND non-archived child initiatives,
-   * weighted equally. Then walk up the parent chain, recomputing each
+   * weighted equally. Projects behind private teams, and issues in them, are
+   * left out: the row is broadcast to the whole workspace. Then walk up the parent chain, recomputing each
    * ancestor the same way, stopping naturally when a level reports
    * "no change" (rounded progress is identical).
    *
@@ -592,7 +621,7 @@ export class InitiativeService {
           },
           projectId: true,
         },
-        where: { initiativeId },
+        where: { initiativeId, project: PROJECT_EVERYONE_SEES },
       }),
       childrenPromise,
       this.prisma.initiative.findUnique({
@@ -612,7 +641,10 @@ export class InitiativeService {
     // `ProjectService.getProgressBatch`) rather than 2 issue.count queries
     // PER linked project (an N+1 that used to run on every project/issue
     // mutation via the recompute cascade).
-    const progressByProject = await this.project.getProgressBatch(eligible.map(l => l.projectId));
+    const progressByProject = await this.project.getProgressBatch(
+      eligible.map(l => l.projectId),
+      ISSUES_EVERYONE_SEES,
+    );
     const projectProgresses = eligible.map(
       l => progressByProject.get(l.projectId) ?? { progress: 0, scope: 0 },
     );

@@ -184,3 +184,71 @@ it('says "no match" with a way to clear when filters empty the board', () => {
   expect(onClearFilters).toHaveBeenCalled();
   expect(screen.queryByText('issues.noIssues')).toBeNull();
 });
+
+describe('BoardView with an archived state', () => {
+  const archived = {
+    archivedAt: '2026-01-01',
+    color: 'c',
+    id: 'old',
+    name: 'Old',
+    position: 3,
+    type: 'started',
+  };
+  const all = [...(states as unknown as object[]), archived] as never;
+
+  it('draws it while it holds an issue, which can leave but not be joined', () => {
+    render(board({ issues: [issue('A'), issue('B', { stateId: 'old' })], states: all }));
+    expect(openButton('B')).toBeVisible();
+    drop('A', 'B');
+    expect(onUpdate).not.toHaveBeenCalled();
+    drop('B', 'A');
+    expect(onUpdate).toHaveBeenCalledWith('B', expect.objectContaining({ stateId: 'todo' }));
+  });
+
+  it('does not draw it once it is empty', () => {
+    render(board({ states: all }));
+    expect(screen.queryByText('Old')).toBeNull();
+  });
+});
+
+describe('BoardView announcements', () => {
+  const say = (kind: 'onDragOver' | 'onDragStart', activeId: string, overId?: string) =>
+    (dnd.props as DndProps).accessibility?.announcements?.[kind]?.({
+      active: { id: activeId },
+      over: overId ? { id: overId } : null,
+    } as never);
+
+  it('names the issue, the column and the position, never an internal id', () => {
+    render(board());
+    expect(say('onDragStart', 'A')).toContain('ENG-A');
+    const over = say('onDragOver', 'A', 'D');
+    expect(over).toContain('ENG-A');
+    expect(over).toContain('Done');
+    expect(over).toContain('issues.drag.position');
+  });
+});
+
+describe('BoardView with a long column', () => {
+  it('mounts only the cards near the viewport', () => {
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        disconnect() {}
+        observe() {}
+        unobserve() {}
+      },
+    );
+    const many = Array.from({ length: 300 }, (_, i) =>
+      issue('A', { id: `n${i}`, identifier: `ENG-${i}`, title: `Card ${i}` }),
+    );
+    // A page scrolls the board; the virtual column needs that ancestor.
+    const { container } = render(
+      <div style={{ overflowY: 'auto' }}>{board({ issues: many })}</div>,
+    );
+    expect(container.textContent).toContain('300');
+    expect(screen.queryAllByRole('button', { name: /issues.openIssueNamed/ }).length).toBeLessThan(
+      100,
+    );
+    vi.unstubAllGlobals();
+  });
+});

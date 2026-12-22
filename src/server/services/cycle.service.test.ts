@@ -11,7 +11,10 @@ import {
 
 const TEST_CYCLE = {
   archivedAt: null,
+  carriedIssueIds: [] as string[],
+  carryoverCount: 0,
   completedAt: null,
+  completionSnapshot: null,
   createdAt: new Date('2026-03-01T00:00:00Z'),
   description: null,
   endsAt: new Date('2026-03-15T00:00:00Z'),
@@ -275,6 +278,59 @@ describe('CycleService', () => {
       startsAt: new Date('2026-03-16T00:00:00Z'),
     };
 
+    beforeEach(() => {
+      prisma.cycle.findUnique.mockResolvedValue(TEST_CYCLE);
+    });
+
+    it('records the statistics before the unfinished issues leave', async () => {
+      prisma.cycle.findFirst.mockResolvedValueOnce(TEST_CYCLE).mockResolvedValueOnce({
+        ...NEXT_CYCLE,
+        carriedIssueIds: ['i2'],
+      });
+      prisma.issue.findMany.mockResolvedValue([
+        { completedAt: TEST_CYCLE.startsAt, estimate: 3, id: 'i1', state: { type: 'completed' } },
+        { completedAt: null, estimate: 5, id: 'i2', state: { type: 'started' } },
+        { completedAt: null, estimate: null, id: 'i3', state: { type: 'started' } },
+      ]);
+
+      await service.rollover(TEST_ORG.id, TEST_CYCLE.id);
+
+      const [record, destination] = prisma.cycle.update.mock.calls.map(([args]) => args.data);
+      expect(record.completionSnapshot).toMatchObject({
+        completed: 1,
+        completedPoints: 3,
+        resolved: 1,
+        scope: 3,
+      });
+      expect(record.completionSnapshot.burndown).toHaveLength(14);
+      expect(prisma.cycle.update.mock.invocationCallOrder[0]).toBeLessThan(
+        prisma.issue.updateMany.mock.invocationCallOrder[0],
+      );
+      // i2 was carried in once already, so only i3 is new.
+      expect(destination).toEqual({
+        carriedIssueIds: { push: ['i3'] },
+        carryoverCount: { increment: 1 },
+      });
+    });
+
+    it('keeps the first record and completion date when rolled over again', async () => {
+      const completedAt = new Date('2026-03-15T00:00:00Z');
+      prisma.cycle.findFirst.mockResolvedValueOnce(TEST_CYCLE).mockResolvedValueOnce(null);
+      prisma.cycle.findUnique.mockResolvedValue({
+        ...TEST_CYCLE,
+        completedAt,
+        completionSnapshot: { scope: 9 },
+      });
+      prisma.issue.findMany.mockResolvedValue([]);
+
+      await service.rollover(TEST_ORG.id, TEST_CYCLE.id);
+
+      expect(prisma.cycle.update).toHaveBeenCalledWith({
+        data: { completedAt },
+        where: { id: TEST_CYCLE.id },
+      });
+    });
+
     it('throws CycleNotFoundError when cycle not in org', async () => {
       prisma.cycle.findFirst.mockResolvedValue(null);
 
@@ -519,6 +575,18 @@ describe('CycleService', () => {
     beforeEach(() => {
       issueGroupBy = vi.fn().mockResolvedValue([]);
       (prisma.issue as unknown as { groupBy: typeof issueGroupBy }).groupBy = issueGroupBy;
+      prisma.cycle.findMany.mockResolvedValue([]);
+    });
+
+    it('answers for a completed cycle from its record, not from what is left in it', async () => {
+      prisma.cycle.findMany.mockResolvedValue([
+        { completionSnapshot: { resolved: 3, scope: 4 }, id: 'c1' },
+      ]);
+      issueGroupBy.mockResolvedValue([{ _count: 3, cycleId: 'c1' }]);
+
+      const result = await service.getProgressBatch(['c1']);
+
+      expect(result.get('c1')).toEqual({ progress: 0.75, scope: 4 });
     });
 
     it('returns an empty map without querying when given no ids', async () => {
@@ -657,14 +725,30 @@ describe('CycleService', () => {
       expect(result).toEqual([]);
     });
 
+    it('answers from the record once the cycle is completed', async () => {
+      const burndown = [{ completed: 1, date: '2026-03-01', remaining: 2, scope: 3 }];
+      prisma.cycle.findUnique.mockResolvedValue({
+        ...TEST_CYCLE,
+        completionSnapshot: { burndown, scope: 3 },
+      });
+
+      expect(await service.getBurndown(TEST_CYCLE.id)).toEqual(burndown);
+      expect(prisma.issue.findMany).not.toHaveBeenCalled();
+    });
+
     it('produces day-by-day burndown points', async () => {
       const start = new Date('2026-03-01T00:00:00Z');
-      const end = new Date('2026-03-03T00:00:00Z'); // 3-day cycle for brevity
+      const end = new Date('2026-03-03T00:00:00Z'); // 2-day cycle for brevity
       const cycle = { ...TEST_CYCLE, endsAt: end, startsAt: start };
       prisma.cycle.findUnique.mockResolvedValue(cycle);
       prisma.issue.findMany.mockResolvedValue([
-        { addedToCycleAt: null, completedAt: new Date('2026-03-01T12:00:00Z'), id: 'i1' },
-        { addedToCycleAt: null, completedAt: null, id: 'i2' },
+        {
+          addedToCycleAt: null,
+          completedAt: new Date('2026-03-01T12:00:00Z'),
+          id: 'i1',
+          state: { type: 'completed' },
+        },
+        { addedToCycleAt: null, completedAt: null, id: 'i2', state: { type: 'started' } },
       ]);
 
       const result = await service.getBurndown(TEST_CYCLE.id);
@@ -687,8 +771,18 @@ describe('CycleService', () => {
       startsAt: new Date('2026-03-01T00:00:00Z'),
     });
     prisma.issue.findMany.mockResolvedValue([
-      { addedToCycleAt: null, canceledAt: null, completedAt: new Date('2026-03-01T12:00:00Z') },
-      { addedToCycleAt: null, canceledAt: new Date('2026-03-02T12:00:00Z'), completedAt: null },
+      {
+        addedToCycleAt: null,
+        canceledAt: null,
+        completedAt: new Date('2026-03-01T12:00:00Z'),
+        state: { type: 'completed' },
+      },
+      {
+        addedToCycleAt: null,
+        canceledAt: new Date('2026-03-02T12:00:00Z'),
+        completedAt: null,
+        state: { type: 'canceled' },
+      },
     ]);
 
     const points = await service.getBurndown(TEST_CYCLE.id);
@@ -705,22 +799,42 @@ describe('CycleService', () => {
       prisma.cycle.findUnique.mockResolvedValue(cycle);
       prisma.issue.findMany.mockResolvedValue([
         // Assigned while the cycle was still upcoming (before startsAt).
-        { addedToCycleAt: new Date('2026-02-25T10:00:00Z'), completedAt: null, id: 'i1' },
-        { addedToCycleAt: new Date('2026-02-26T10:00:00Z'), completedAt: null, id: 'i2' },
-        { addedToCycleAt: null, completedAt: null, id: 'i3' },
+        {
+          addedToCycleAt: new Date('2026-02-25T10:00:00Z'),
+          completedAt: null,
+          id: 'i1',
+          state: { type: 'started' },
+        },
+        {
+          addedToCycleAt: new Date('2026-02-26T10:00:00Z'),
+          completedAt: null,
+          id: 'i2',
+          state: { type: 'started' },
+        },
+        { addedToCycleAt: null, completedAt: null, id: 'i3', state: { type: 'started' } },
       ]);
 
       const result = await service.getBurndown(TEST_CYCLE.id);
 
-      expect(result.map(p => p.scope)).toEqual([3, 3, 3, 3]);
+      expect(result.map(p => p.scope)).toEqual([3, 3, 3]);
       expect(result[0].remaining).toBe(3);
     });
 
     it('steps scope up only on the day a mid-cycle addition arrived', async () => {
       prisma.cycle.findUnique.mockResolvedValue(cycle);
       prisma.issue.findMany.mockResolvedValue([
-        { addedToCycleAt: new Date('2026-02-25T10:00:00Z'), completedAt: null, id: 'i1' },
-        { addedToCycleAt: new Date('2026-03-02T09:00:00Z'), completedAt: null, id: 'i2' },
+        {
+          addedToCycleAt: new Date('2026-02-25T10:00:00Z'),
+          completedAt: null,
+          id: 'i1',
+          state: { type: 'started' },
+        },
+        {
+          addedToCycleAt: new Date('2026-03-02T09:00:00Z'),
+          completedAt: null,
+          id: 'i2',
+          state: { type: 'started' },
+        },
       ]);
 
       const result = await service.getBurndown(TEST_CYCLE.id);
@@ -729,14 +843,18 @@ describe('CycleService', () => {
         ['2026-03-01', 1],
         ['2026-03-02', 2],
         ['2026-03-03', 2],
-        ['2026-03-04', 2],
       ]);
     });
 
     it('treats a stamp exactly at startsAt as planned (creep is strictly after)', async () => {
       prisma.cycle.findUnique.mockResolvedValue(cycle);
       prisma.issue.findMany.mockResolvedValue([
-        { addedToCycleAt: new Date(start), completedAt: null, id: 'i1' },
+        {
+          addedToCycleAt: new Date(start),
+          completedAt: null,
+          id: 'i1',
+          state: { type: 'started' },
+        },
       ]);
 
       const result = await service.getBurndown(TEST_CYCLE.id);

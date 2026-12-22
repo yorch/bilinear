@@ -7,7 +7,9 @@ import {
   safePathUnder,
   withWorkspaceKey,
 } from '@/lib/deep-link';
+import { noAccessPath } from '@/lib/no-access';
 import { ssoLoginPath } from '@/lib/sso-login';
+import { PageHydrated } from '@/providers/page-hydrated';
 import { prisma } from '@/server/lib/prisma';
 import { readSessionClaim } from '@/server/lib/session-claim';
 import { OrganizationService } from '@/server/services/organization.service';
@@ -38,8 +40,9 @@ import { UserService } from '@/server/services/user.service';
  *   session for a different org** — back to sign-in, with the reason and the
  *   path to return to.
  * - **Mismatch, and they don't belong to it (or it's archived/suspended)** —
- *   redirect to `/`, which resolves whichever workspace they *can* open.
- *   No 404: whether a given url key exists is not this page's news to give.
+ *   `/no-access`, which says what happened to someone who is or was a member and
+ *   gives everyone else one answer: whether a given url key exists is not this
+ *   page's news to give.
  */
 export default async function WorkspaceGuardLayout({
   children,
@@ -88,7 +91,12 @@ export default async function WorkspaceGuardLayout({
   }
 
   if (urlOrg && urlOrg.id === claim.orgId) {
-    return <>{children}</>;
+    return (
+      <>
+        {children}
+        <PageHydrated />
+      </>
+    );
   }
 
   // A key nobody holds may be one a workspace renamed away from. Follow it —
@@ -117,10 +125,13 @@ export default async function WorkspaceGuardLayout({
     : null;
 
   if (!target) {
-    redirect('/');
+    redirect(noAccessPath(workspace));
   }
 
   return (
-    <WorkspaceMismatch name={target.organization.name} organizationId={target.organization.id} />
+    <>
+      <WorkspaceMismatch name={target.organization.name} organizationId={target.organization.id} />
+      <PageHydrated />
+    </>
   );
 }

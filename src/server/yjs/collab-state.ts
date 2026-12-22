@@ -117,8 +117,10 @@ export function fingerprintDoc(doc: Y.Doc): string {
   return out.digest();
 }
 
-const TAG = /<(\/?)([a-z][a-z0-9-]*)((?:[^"'>]|"[^"]*"|'[^']*')*)>/gi;
-const ATTRIBUTE = /([^\s"'<>/=]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/g;
+// No bare `<` inside a tag: without that, text full of them takes quadratic time.
+const TAG = /<(\/?)([a-z][a-z0-9-]*)((?:[^"'<>]|"[^"]*"|'[^']*')*)>/gi;
+// The lookbehind starts a name only where one begins, for the same reason.
+const ATTRIBUTE = /(?<![^\s"'<>/=])([^\s"'<>/=]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/g;
 const ENTITIES: Record<string, string> = {
   amp: '&',
   apos: "'",

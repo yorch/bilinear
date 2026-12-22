@@ -109,10 +109,8 @@ test.describe('Offline Support', () => {
     await expect(dialog).not.toBeVisible();
     await expect(page.getByText(issueTitle)).toBeVisible({ timeout: 10_000 });
 
-    // Wait for the optimistic temp identifier (suffix '…') to reconcile to
-    // the real ENG-N. If we click the checkbox on the temp-id row, the
-    // page's selectedId gets set to that temp id and is then orphaned when
-    // the issue-store atomically swaps the placeholder for the real issue.
+    // Wait until the server has numbered it, so only the status change below is
+    // made offline.
     const freshRow = page
       .locator('[data-testid="issue-row"]')
       .filter({ hasText: issueTitle })
@@ -186,10 +184,8 @@ test.describe('Offline Support', () => {
     await expect(dialog).not.toBeVisible();
     await expect(page.getByText(issueTitle)).toBeVisible({ timeout: 10_000 });
 
-    // Wait for the optimistic temp identifier (suffix '…') to reconcile to
-    // the real ENG-N before clicking the checkbox. Clicking on the temp-id row
-    // sets selectedId to the temp id which is then orphaned when the store
-    // atomically swaps the placeholder for the real issue.
+    // Wait until the server has numbered it, so only the archive below is made
+    // offline.
     const freshRow = page
       .locator('[data-testid="issue-row"]')
       .filter({ hasText: issueTitle })

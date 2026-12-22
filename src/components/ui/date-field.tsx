@@ -91,14 +91,20 @@ export function DatePanel({
   const { intlLocale } = useFormatters();
   const [typed, setTyped] = useState('');
   const [typedError, setTypedError] = useState<string | null>(null);
+  const touch = window.matchMedia?.('(pointer: coarse)').matches ?? false;
   return (
     <>
-      <div className="border-b border-border p-2">
+      {/* On a touch screen focusing the field would raise the keyboard over the calendar. */}
+      <div
+        className="border-b border-border p-2 outline-none"
+        data-autofocus={autoFocusInput && touch ? '' : undefined}
+        tabIndex={-1}
+      >
         <Input
           aria-invalid={typedError ? true : undefined}
           aria-label={t('calendar.dateInput')}
           className="px-2 py-1 text-xs"
-          data-autofocus={autoFocusInput ? '' : undefined}
+          data-autofocus={autoFocusInput && !touch ? '' : undefined}
           inputMode="numeric"
           onChange={e => {
             setTyped(e.target.value);

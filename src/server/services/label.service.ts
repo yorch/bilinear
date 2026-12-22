@@ -1,6 +1,7 @@
 import { numericSettingDefault } from '@/lib/config';
 import type { IssueLabel, PrismaClient } from '../../generated/prisma';
 import { type ConfigReader, DEFAULTS_ONLY_CONFIG } from '../config/reader';
+import { findNameConflict, normalizeName } from '../lib/entity-name';
 
 export interface LabelCreateInput {
   color: string;
@@ -54,6 +55,17 @@ export class LabelNotFoundError extends Error {
   }
 }
 
+export class LabelNameTakenError extends Error {
+  constructor(existing: Pick<IssueLabel, 'name' | 'teamId'>) {
+    super(
+      existing.teamId
+        ? `This team already has a label named "${existing.name}". Choose another name.`
+        : `The workspace already has a label named "${existing.name}". Use it, or choose another name.`,
+    );
+    this.name = 'LabelNameTakenError';
+  }
+}
+
 export class LabelService {
   constructor(
     private prisma: PrismaClient,
@@ -91,6 +103,8 @@ export class LabelService {
         }
       }
 
+      await this.assertNameFree(tx, orgId, input.teamId, input.name);
+
       return tx.issueLabel.create({
         data: {
           color: input.color,
@@ -105,6 +119,34 @@ export class LabelService {
         },
       });
     });
+  }
+
+  /**
+   * A label picker lists the team's labels and the workspace's side by side, by
+   * name alone, so a team label may clash with neither. A workspace label is
+   * only checked against other workspace labels: naming a team's label in the
+   * refusal would tell people about a team they may not be able to see.
+   */
+  private async assertNameFree(
+    tx: Pick<PrismaClient, 'issueLabel'>,
+    orgId: string,
+    teamId: string | null | undefined,
+    name: string,
+    exceptId?: string,
+  ): Promise<void> {
+    const inScope = await tx.issueLabel.findMany({
+      select: { name: true, teamId: true },
+      where: {
+        archivedAt: null,
+        organizationId: orgId,
+        ...(exceptId ? { id: { not: exceptId } } : {}),
+        ...(teamId ? { OR: [{ teamId }, { teamId: null }] } : { teamId: null }),
+      },
+    });
+    const taken = findNameConflict(inScope, name);
+    if (taken) {
+      throw new LabelNameTakenError(taken);
+    }
   }
 
   async findById(id: string): Promise<IssueLabel | null> {
@@ -169,6 +211,20 @@ export class LabelService {
     const cap = await this.groupCapacityFor(orgId, input.parentId);
 
     return this.prisma.$transaction(async tx => {
+      if (input.name !== undefined) {
+        const current = await tx.issueLabel.findUnique({
+          select: { name: true, teamId: true },
+          where: { id },
+        });
+        if (!current) {
+          throw new LabelNotFoundError();
+        }
+        // Only a real rename: two labels that already share a name must stay
+        // editable (a new colour resends the name).
+        if (normalizeName(current.name) !== normalizeName(input.name)) {
+          await this.assertNameFree(tx, orgId, current.teamId, input.name, id);
+        }
+      }
       // Re-run depth + capacity guards whenever parentId is being set to a group.
       if (input.parentId != null) {
         // One level only: a label can't sit inside itself, nor can a group that

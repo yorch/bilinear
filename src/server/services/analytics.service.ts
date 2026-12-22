@@ -18,6 +18,7 @@ import {
   forecastCompletion,
   utcDay,
 } from '../../lib/project-burnup';
+import { CYCLE_STATS_SELECT, completionSnapshot, readCycleStats } from '../lib/cycle-stats';
 import { toDateOnly } from '../lib/date-only';
 import { filterSetToWhere, UnsupportedFilterError } from '../lib/insights-filters';
 import { COUNTED_IN_HISTORY, COUNTED_IN_HISTORY_SQL } from '../lib/issue-history';
@@ -32,6 +33,8 @@ import { logger } from '../lib/logger';
  */
 export interface IssueVisibilityScope {
   guestTeamIds: string[];
+  /** Projects whose name, health and existence the caller may not learn. */
+  hiddenProjectIds: string[];
   hiddenTeamIds: string[];
   userId: string;
 }
@@ -348,6 +351,16 @@ export class AnalyticsService {
 
     const cyclePoints = await Promise.all(
       completedCycles.map(async cycle => {
+        const record = completionSnapshot(cycle);
+        if (record) {
+          return {
+            completedIssues: record.completed,
+            completedPoints: record.completedPoints,
+            cycleId: cycle.id,
+            cycleNumber: cycle.number,
+            cycleStartsAt: cycle.startsAt.toISOString(),
+          };
+        }
         const issues = await this.prisma.issue.findMany({
           select: { estimate: true },
           where: {
@@ -395,17 +408,9 @@ export class AnalyticsService {
   }
 
   /**
-   * Scope creep + carryover metrics for a single cycle.
-   *
-   * - scopeCreepCount: issues genuinely added mid-sprint (addedToCycleAt after
-   *   cycle.startsAt — issues planned into an upcoming cycle are also stamped, but
-   *   before it starts, so they are not creep — excluding carried-over issues). Carryover issues are also added after start via
-   *   rollover and are subtracted out.
-   * - carryoverCount: exact count from Cycle.carryoverCount stamped during
-   *   rollover. Accurate for cycles run through the new code; 0 for legacy.
-   * - plannedCount: issues that were in scope at cycle start (not added after cycle start)
-   * - totalCount: total issues assigned to the cycle
-   * - completedCount: issues completed during the cycle
+   * Where a cycle's issues came from, and how many are done. Every issue counts
+   * as exactly one of planned (in the cycle by the end of its first day), scope
+   * creep (added later) or carried over (moved in by a rollover, and still there).
    */
   async cycleScopeAndCarryover(cycleId: string): Promise<{
     carryoverCount: number;
@@ -417,40 +422,21 @@ export class AnalyticsService {
     totalCount: number;
   }> {
     const cycle = await this.prisma.cycle.findUnique({
-      select: { carryoverCount: true, startsAt: true },
+      select: CYCLE_STATS_SELECT,
       where: { id: cycleId },
     });
-
-    const [total, scopeCreep, completed] = await Promise.all([
-      this.prisma.issue.count({
-        where: { ...COUNTED_IN_HISTORY, cycleId },
-      }),
-      this.prisma.issue.count({
-        where: {
-          ...COUNTED_IN_HISTORY,
-          // Without a cycle row there is no start to compare against: nothing is creep.
-          addedToCycleAt: cycle ? { gt: cycle.startsAt } : { not: null },
-          cycleId,
-        },
-      }),
-      this.prisma.issue.count({
-        where: { ...COUNTED_IN_HISTORY, completedAt: { not: null }, cycleId },
-      }),
-    ]);
-
-    const carryoverCount = cycle?.carryoverCount ?? 0;
-    // Subtract carried-over issues: they also have addedToCycleAt set but are
-    // not genuine scope creep.
-    const trueScopeCreepCount = Math.max(0, scopeCreep - carryoverCount);
-    const planned = total - scopeCreep;
-
+    const stats = cycle && (await readCycleStats(this.prisma, cycle));
+    const total = stats?.scope ?? 0;
+    const pct = (count: number) => (total > 0 ? (count / total) * 100 : 0);
+    const carryoverCount = stats?.carriedOver ?? 0;
+    const scopeCreepCount = stats?.scopeCreep ?? 0;
     return {
       carryoverCount,
-      carryoverPct: total > 0 ? (carryoverCount / total) * 100 : 0,
-      completedCount: completed,
-      plannedCount: planned,
-      scopeCreepCount: trueScopeCreepCount,
-      scopeCreepPct: total > 0 ? (trueScopeCreepCount / total) * 100 : 0,
+      carryoverPct: pct(carryoverCount),
+      completedCount: stats?.completed ?? 0,
+      plannedCount: stats?.planned ?? 0,
+      scopeCreepCount,
+      scopeCreepPct: pct(scopeCreepCount),
       totalCount: total,
     };
   }
@@ -582,6 +568,9 @@ export class AnalyticsService {
     scope: IssueVisibilityScope,
     now: Date = new Date(),
   ): Promise<ProjectBurnupResult | null> {
+    if (scope.hiddenProjectIds.includes(projectId)) {
+      return null;
+    }
     const project = await this.prisma.project.findFirst({
       select: { id: true, targetDate: true },
       where: { archivedAt: null, id: projectId, organizationId: orgId },
@@ -664,6 +653,7 @@ export class AnalyticsService {
               },
             },
           },
+          where: { projectId: { notIn: scope.hiddenProjectIds } },
         },
         targetDate: true,
       },
@@ -769,6 +759,7 @@ export class AnalyticsService {
       slice,
       viewId ?? '',
       [...scope.hiddenTeamIds].sort().join(','),
+      [...scope.hiddenProjectIds].sort().join(','),
       [...scope.guestTeamIds].sort().join(','),
     ].join('|');
     const now = Date.now();
@@ -894,9 +885,11 @@ export class AnalyticsService {
         l => ({ id: l.labelId, name: names.labels.get(l.labelId) ?? l.labelId }),
       ),
       priority: r.priority,
-      project: r.projectId
-        ? { id: r.projectId, name: names.projects.get(r.projectId) ?? r.projectId }
-        : null,
+      // A hidden project counts as none, which is how the issue itself reads.
+      project:
+        r.projectId && !scope.hiddenProjectIds.includes(r.projectId)
+          ? { id: r.projectId, name: names.projects.get(r.projectId) ?? r.projectId }
+          : null,
       startedAt: r.startedAt,
       state: { name: names.states.get(r.stateId) ?? '' },
       team: { id: r.teamId, name: names.teams.get(r.teamId) ?? r.teamId },

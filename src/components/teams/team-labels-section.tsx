@@ -11,6 +11,8 @@ import { Button } from '@/components/ui/button';
 import { ColorDot } from '@/components/ui/color-dot';
 import { EmptyState } from '@/components/ui/empty-state';
 import { Input } from '@/components/ui/input';
+import { SimpleSelect } from '@/components/ui/select';
+import { useOrgRole } from '@/hooks/use-org-role';
 import { useTranslations } from '@/hooks/use-translations';
 import type { DBIssueLabel } from '@/lib/db';
 import { gqlMutate } from '@/lib/graphql';
@@ -73,14 +75,18 @@ export const TeamLabelsSection = observer(function TeamLabelsSection({
 }) {
   const t = useTranslations();
   const { labelStore } = useStore();
+  // Workspace labels belong to every team, so only an org admin may touch them.
+  const { canManageOrg } = useOrgRole();
   const labels = useMemo(() => labelsForTeam(labelStore.all, teamId), [labelStore.all, teamId]);
 
   const [isAdding, setIsAdding] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [confirming, setConfirming] = useState<DBIssueLabel | null>(null);
 
-  const handleCreate = async (input: { color: string; name: string }) => {
-    const data = await gqlMutate(LABEL_CREATE_MUTATION, { input: { ...input, teamId } });
+  const handleCreate = async ({ scope, ...input }: LabelFormInput) => {
+    const data = await gqlMutate(LABEL_CREATE_MUTATION, {
+      input: { ...input, teamId: scope === 'workspace' ? null : teamId },
+    });
     const created = (data.issueLabelCreate as { issueLabel?: DBIssueLabel }).issueLabel;
     if (created) {
       labelStore.applySyncAction('I', created.id, created);
@@ -89,8 +95,8 @@ export const TeamLabelsSection = observer(function TeamLabelsSection({
     setIsAdding(false);
   };
 
-  const handleUpdate = async (id: string, input: { color: string; name: string }) => {
-    const data = await gqlMutate(LABEL_UPDATE_MUTATION, { id, input });
+  const handleUpdate = async (id: string, { color, name }: LabelFormInput) => {
+    const data = await gqlMutate(LABEL_UPDATE_MUTATION, { id, input: { color, name } });
     const updated = (data.issueLabelUpdate as { issueLabel?: DBIssueLabel }).issueLabel;
     if (updated) {
       labelStore.applySyncAction('U', updated.id, updated);
@@ -135,6 +141,7 @@ export const TeamLabelsSection = observer(function TeamLabelsSection({
         {isAdding && (
           <div className="border-b border-border p-4">
             <LabelForm
+              canChooseScope={canManageOrg}
               initial={{ color: defaultLabelColor(), name: '' }}
               onCancel={() => setIsAdding(false)}
               onSubmit={handleCreate}
@@ -180,31 +187,35 @@ export const TeamLabelsSection = observer(function TeamLabelsSection({
                         {t('settings.team.labels.group')}
                       </Badge>
                     )}
-                    <button
-                      aria-label={t('settings.team.labels.editAria', { name: label.name })}
-                      className={cn(
-                        'rounded p-1 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground-secondary',
-                        TOUCH_TARGET,
-                      )}
-                      onClick={() => {
-                        setIsAdding(false);
-                        setEditingId(label.id);
-                      }}
-                      type="button"
-                    >
-                      <Pencil className="h-4 w-4" />
-                    </button>
-                    <button
-                      aria-label={t('settings.team.labels.archiveAria', { name: label.name })}
-                      className={cn(
-                        'rounded p-1 text-muted-foreground transition-colors hover:bg-danger-subtle hover:text-danger-subtle-foreground',
-                        TOUCH_TARGET,
-                      )}
-                      onClick={() => setConfirming(label)}
-                      type="button"
-                    >
-                      <Trash2 className="h-4 w-4" />
-                    </button>
+                    {(label.teamId != null || canManageOrg) && (
+                      <>
+                        <button
+                          aria-label={t('settings.team.labels.editAria', { name: label.name })}
+                          className={cn(
+                            'rounded p-1 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground-secondary',
+                            TOUCH_TARGET,
+                          )}
+                          onClick={() => {
+                            setIsAdding(false);
+                            setEditingId(label.id);
+                          }}
+                          type="button"
+                        >
+                          <Pencil className="h-4 w-4" />
+                        </button>
+                        <button
+                          aria-label={t('settings.team.labels.archiveAria', { name: label.name })}
+                          className={cn(
+                            'rounded p-1 text-muted-foreground transition-colors hover:bg-danger-subtle hover:text-danger-subtle-foreground',
+                            TOUCH_TARGET,
+                          )}
+                          onClick={() => setConfirming(label)}
+                          type="button"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      </>
+                    )}
                   </div>
                 )}
               </li>
@@ -214,7 +225,11 @@ export const TeamLabelsSection = observer(function TeamLabelsSection({
       </div>
       <ConfirmDialog
         confirmLabel={t('customFields.archive')}
-        message={t('settings.team.labels.archiveConfirm', { name: confirming?.name ?? '' })}
+        message={
+          confirming?.teamId == null
+            ? t('settings.team.labels.archiveConfirmWorkspace', { name: confirming?.name ?? '' })
+            : t('settings.team.labels.archiveConfirm', { name: confirming.name })
+        }
         onCancel={() => setConfirming(null)}
         onConfirm={() => {
           if (confirming) {
@@ -232,20 +247,32 @@ export const TeamLabelsSection = observer(function TeamLabelsSection({
 // Create / edit form
 // ---------------------------------------------------------------------------
 
+type LabelScope = 'team' | 'workspace';
+
+interface LabelFormInput {
+  color: string;
+  name: string;
+  scope: LabelScope;
+}
+
 function LabelForm({
+  canChooseScope = false,
   initial,
   onCancel,
   onSubmit,
   submitLabel,
 }: {
+  /** Offers the label to the whole workspace; an existing label keeps its scope. */
+  canChooseScope?: boolean;
   initial: { color: string; name: string };
   onCancel: () => void;
-  onSubmit: (input: { color: string; name: string }) => Promise<void>;
+  onSubmit: (input: LabelFormInput) => Promise<void>;
   submitLabel: string;
 }) {
   const t = useTranslations();
   const [name, setName] = useState(initial.name);
   const [color, setColor] = useState(initial.color);
+  const [scope, setScope] = useState<LabelScope>('team');
   const [submitting, setSubmitting] = useState(false);
   const canSubmit = name.trim().length > 0 && color.length > 0;
 
@@ -255,7 +282,7 @@ function LabelForm({
     }
     setSubmitting(true);
     try {
-      await onSubmit({ color, name: name.trim() });
+      await onSubmit({ color, name: name.trim(), scope });
     } catch (err) {
       toast.error(getErrorMessage(err, t('settings.team.labels.saveFailed')));
     } finally {
@@ -290,6 +317,17 @@ function LabelForm({
         onChange={setColor}
         value={color}
       />
+      {canChooseScope && (
+        <SimpleSelect
+          ariaLabel={t('settings.team.labels.scope')}
+          onChange={value => setScope(value as LabelScope)}
+          options={[
+            { label: t('settings.team.labels.scopeTeam'), value: 'team' },
+            { label: t('settings.team.labels.scopeWorkspace'), value: 'workspace' },
+          ]}
+          value={scope}
+        />
+      )}
       <div className="flex items-center justify-end gap-2">
         <Button onClick={onCancel} size="sm" type="button" variant="ghost">
           {t('common.cancel')}

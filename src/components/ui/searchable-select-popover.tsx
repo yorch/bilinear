@@ -3,12 +3,12 @@
 import type { ReactNode } from 'react';
 import { useEffect, useId, useRef, useState } from 'react';
 import { usePopover } from '@/hooks/use-popover';
-import { usePopoverFlip } from '@/hooks/use-popover-flip';
+import { ANCHORED_PANEL_CLASS, usePopoverPlacement } from '@/hooks/use-popover-placement';
 import { useRestoreFocus } from '@/hooks/use-restore-focus';
 import { cn } from '@/lib/utils';
 
 interface SearchableSelectPopoverProps<T> {
-  /** Which edge of the trigger the panel hugs. Defaults to the left edge. */
+  /** Which edge of the trigger the panel hugs when both fit. Defaults to the left edge. */
   align?: 'left' | 'right';
   /** Class for the wrapper (the positioning context), e.g. layout tweaks from a parent row. */
   className?: string;
@@ -105,7 +105,8 @@ export function SearchableSelectPopover<T>({
   const triggerRef = useRef<HTMLButtonElement>(null);
   const listboxId = useId();
   useRestoreFocus(isOpen, triggerRef);
-  const openUpward = usePopoverFlip(isOpen, triggerRef);
+  const panelRef = useRef<HTMLDivElement>(null);
+  usePopoverPlacement(isOpen, triggerRef, panelRef, align);
 
   const filtered = onSearch
     ? search.trim()
@@ -199,9 +200,8 @@ export function SearchableSelectPopover<T>({
         // biome-ignore lint/a11y/noStaticElementInteractions: the handlers only stop events reaching a clickable parent row (and its hotkeys); the controls inside are the interactive elements
         <div
           className={cn(
-            'absolute z-50 w-56 rounded-lg border border-border bg-popover p-1 shadow-e2',
-            align === 'right' ? 'right-0' : 'left-0',
-            openUpward ? 'bottom-full mb-1' : 'top-full mt-1',
+            ANCHORED_PANEL_CLASS,
+            'w-56 rounded-lg border border-border bg-popover p-1 shadow-e2',
             panelClassName,
           )}
           data-testid={panelDataTestId}
@@ -213,6 +213,7 @@ export function SearchableSelectPopover<T>({
               e.stopPropagation();
             }
           }}
+          ref={panelRef}
         >
           <input
             aria-activedescendant={activeOptionId}

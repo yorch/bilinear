@@ -20,7 +20,13 @@ import { useOrigin } from '@/hooks/use-origin';
 import { useRetryableFetch } from '@/hooks/use-retryable-fetch';
 import { useTranslations } from '@/hooks/use-translations';
 import { gqlMutate, gqlQuery, isGqlErrorCode } from '@/lib/graphql';
-import { parseSsoTestResult, ssoTestStartPath } from '@/lib/sso-login';
+import {
+  parseSsoReference,
+  parseSsoTestResult,
+  type SamlConfigProblem,
+  type SsoTestResult,
+  ssoTestStartPath,
+} from '@/lib/sso-login';
 import { toast } from '@/lib/toast';
 import { cn, TOUCH_TARGET } from '@/lib/utils';
 
@@ -34,8 +40,8 @@ const SAML_QUERY = `
       id
       emailAttribute
       enabled
+      idpCertExpiresAt
       idpEntityId
-      idpMetadataUrl
       idpSsoUrl
       jitProvisioning
       nameAttribute
@@ -53,8 +59,8 @@ const SAML_SAVE_MUTATION = `
         id
         emailAttribute
         enabled
+        idpCertExpiresAt
         idpEntityId
-        idpMetadataUrl
         idpSsoUrl
         jitProvisioning
         nameAttribute
@@ -105,8 +111,8 @@ interface SamlConfig {
   emailAttribute: string;
   enabled: boolean;
   id: string;
+  idpCertExpiresAt: string | null;
   idpEntityId: string;
-  idpMetadataUrl: string | null;
   idpSsoUrl: string;
   jitProvisioning: boolean;
   nameAttribute: string;
@@ -119,7 +125,6 @@ interface FormState {
   enabled: boolean;
   idpCert: string;
   idpEntityId: string;
-  idpMetadataUrl: string;
   idpSsoUrl: string;
   jitProvisioning: boolean;
   nameAttribute: string;
@@ -138,12 +143,43 @@ const DEFAULT_FORM: FormState = {
   enabled: false,
   idpCert: '',
   idpEntityId: '',
-  idpMetadataUrl: '',
   idpSsoUrl: '',
   jitProvisioning: true,
   nameAttribute: 'name',
   ssoEnforced: false,
 };
+
+const TEST_RESULT_KEYS: Record<SsoTestResult, string> = {
+  algorithm: 'settings.security.testSsoFailed.algorithm',
+  audience: 'settings.security.testSsoFailed.audience',
+  email: 'settings.security.testSsoFailed.email',
+  expired: 'settings.security.testSsoFailed.expired',
+  issuer: 'settings.security.testSsoFailed.issuer',
+  malformed: 'settings.security.testSsoFailed.malformed',
+  member: 'settings.security.testSsoPassed',
+  not_yet_valid: 'settings.security.testSsoFailed.notYetValid',
+  signature: 'settings.security.testSsoFailed.signature',
+  stranger: 'settings.security.testSsoStranger',
+  unsigned: 'settings.security.testSsoFailed.unsigned',
+  used: 'settings.security.testSsoFailed.used',
+};
+
+type FieldName = 'idpCert' | 'idpSsoUrl' | 'ssoEnforced';
+
+/** Where the server's reason for not saving belongs on the form, and its wording. */
+const SAVE_PROBLEMS: Record<SamlConfigProblem, { field: FieldName; key: string }> = {
+  certificate_invalid: { field: 'idpCert', key: 'settings.security.idpCertInvalid' },
+  certificate_key: { field: 'idpCert', key: 'settings.security.idpCertNotRsa' },
+  certificate_missing: { field: 'idpCert', key: 'settings.security.idpCertRequired' },
+  certificate_multiple: { field: 'idpCert', key: 'settings.security.idpCertMultiple' },
+  enforce_disabled: { field: 'ssoEnforced', key: 'settings.security.enforceSsoNeedsEnabled' },
+  enforce_untested: { field: 'ssoEnforced', key: 'settings.security.enforceSsoNeedsTest' },
+  sso_url: { field: 'idpSsoUrl', key: 'settings.security.idpSsoUrlInvalid' },
+};
+
+function errorReason(err: unknown): unknown {
+  return (err as { extensions?: { reason?: unknown } } | null)?.extensions?.reason;
+}
 
 // ---------------------------------------------------------------------------
 // Page
@@ -163,6 +199,7 @@ const SecuritySettingsPage = observer(function SecuritySettingsPage() {
     idpCert?: string;
     idpEntityId?: string;
     idpSsoUrl?: string;
+    ssoEnforced?: string;
   }>({});
   const ssoUrlRef = useRef<HTMLInputElement>(null);
   const entityIdRef = useRef<HTMLInputElement>(null);
@@ -177,7 +214,9 @@ const SecuritySettingsPage = observer(function SecuritySettingsPage() {
   // an owner may change it. Read-only until the role is known.
   const { role } = useOrgRole();
   const canEditSaml = role === 'owner';
-  const ssoTestResult = parseSsoTestResult(useSearchParams().get('ssoTest'));
+  const searchParams = useSearchParams();
+  const ssoTestResult = parseSsoTestResult(searchParams.get('ssoTest'));
+  const ssoTestReference = parseSsoReference(searchParams.get('ref'));
 
   const { workspace: orgKey } = useParams<{ workspace: string }>();
   const appUrl = useOrigin();
@@ -213,7 +252,6 @@ const SecuritySettingsPage = observer(function SecuritySettingsPage() {
             enabled: cfg.enabled,
             idpCert: '',
             idpEntityId: cfg.idpEntityId,
-            idpMetadataUrl: cfg.idpMetadataUrl ?? '',
             idpSsoUrl: cfg.idpSsoUrl,
             jitProvisioning: cfg.jitProvisioning,
             nameAttribute: cfg.nameAttribute,
@@ -249,6 +287,17 @@ const SecuritySettingsPage = observer(function SecuritySettingsPage() {
   // refused read (muted, nothing to retry) from a genuine failure.
   const config = samlFailed ? null : samlData;
   const scimTokens = scimFailed ? [] : scimData;
+  // Before SSO is enabled the server lets only an owner try it.
+  const canTest = canEditSaml || config?.enabled === true;
+
+  /** The fallback names what failed; being refused for impersonating says why instead. */
+  function toastFailure(err: unknown, fallback: string) {
+    toast.error(
+      errorReason(err) === 'IMPERSONATING'
+        ? t('settings.security.notWhileImpersonating')
+        : fallback,
+    );
+  }
 
   async function handleScimCreate() {
     if (!scimNewLabel.trim()) {
@@ -270,8 +319,8 @@ const SecuritySettingsPage = observer(function SecuritySettingsPage() {
       setScimNewPlaintext(created.plaintext ?? null);
       setScimNewLabel('');
       toast.success(t('settings.security.scimTokenCreated'));
-    } catch {
-      toast.error(t('settings.security.scimTokenCreateError'));
+    } catch (err) {
+      toastFailure(err, t('settings.security.scimTokenCreateError'));
     } finally {
       setScimCreating(false);
     }
@@ -282,16 +331,14 @@ const SecuritySettingsPage = observer(function SecuritySettingsPage() {
       await gqlMutate(SCIM_TOKEN_REVOKE_MUTATION, { id: tokenId });
       setScimTokens(prev => prev.filter(tok => tok.id !== tokenId));
       toast.success(t('settings.security.tokenRevoked'));
-    } catch {
-      toast.error(t('settings.security.tokenRevokeError'));
+    } catch (err) {
+      toastFailure(err, t('settings.security.tokenRevokeError'));
     }
   }
 
   function setField<K extends keyof FormState>(key: K, value: FormState[K]) {
     setForm(prev => ({ ...prev, [key]: value }));
-    if (key === 'idpSsoUrl' || key === 'idpEntityId' || key === 'idpCert') {
-      setErrors(prev => ({ ...prev, [key]: undefined }));
-    }
+    setErrors(prev => ({ ...prev, [key]: undefined }));
   }
 
   async function handleSave(e: React.FormEvent) {
@@ -324,7 +371,6 @@ const SecuritySettingsPage = observer(function SecuritySettingsPage() {
             enabled: form.enabled,
             idpCert: form.idpCert.trim() || undefined,
             idpEntityId: form.idpEntityId.trim(),
-            idpMetadataUrl: form.idpMetadataUrl.trim() || undefined,
             idpSsoUrl: form.idpSsoUrl.trim(),
             jitProvisioning: form.jitProvisioning,
             nameAttribute: form.nameAttribute || 'name',
@@ -350,8 +396,16 @@ const SecuritySettingsPage = observer(function SecuritySettingsPage() {
           }
         });
       }
-    } catch {
-      toast.error(t('settings.security.samlConfigSaveError'));
+    } catch (err) {
+      const problem = SAVE_PROBLEMS[errorReason(err) as SamlConfigProblem];
+      if (!problem) {
+        toastFailure(err, t('settings.security.samlConfigSaveError'));
+        return;
+      }
+      setErrors({ [problem.field]: t(problem.key) });
+      if (problem.field !== 'ssoEnforced') {
+        (problem.field === 'idpCert' ? certRef : ssoUrlRef).current?.focus();
+      }
     } finally {
       setSaving(false);
     }
@@ -364,8 +418,8 @@ const SecuritySettingsPage = observer(function SecuritySettingsPage() {
       setConfig(null);
       setForm(DEFAULT_FORM);
       toast.success(t('settings.security.samlConfigRemoved'));
-    } catch {
-      toast.error(t('settings.security.samlConfigRemoveError'));
+    } catch (err) {
+      toastFailure(err, t('settings.security.samlConfigRemoveError'));
     } finally {
       setDeleting(false);
     }
@@ -385,11 +439,16 @@ const SecuritySettingsPage = observer(function SecuritySettingsPage() {
       <div className="mx-auto w-full max-w-2xl space-y-8 px-4 py-6 md:p-8">
         {ssoTestResult && (
           <Notice tone={ssoTestResult === 'member' ? 'success' : 'warning'}>
-            {t(
-              ssoTestResult === 'member'
-                ? 'settings.security.testSsoPassed'
-                : 'settings.security.testSsoStranger',
-            )}
+            <p>
+              {t(TEST_RESULT_KEYS[ssoTestResult])}
+              {ssoTestReference && (
+                <>
+                  {' '}
+                  {t('settings.security.testSsoReference')}{' '}
+                  <span className="select-all font-mono">{ssoTestReference}</span>
+                </>
+              )}
+            </p>
           </Notice>
         )}
 
@@ -641,19 +700,7 @@ const SecuritySettingsPage = observer(function SecuritySettingsPage() {
                       <FieldError id="idpCert-error" message={errors.idpCert} />
                     </div>
                   )}
-
-                  <div>
-                    <label className="mb-1 block text-sm font-medium" htmlFor="idpMetadataUrl">
-                      {t('settings.security.idpMetadataUrlOptional')}
-                    </label>
-                    <Input
-                      id="idpMetadataUrl"
-                      onChange={e => setField('idpMetadataUrl', e.target.value)}
-                      placeholder="https://your-idp.example.com/metadata"
-                      type="url"
-                      value={form.idpMetadataUrl}
-                    />
-                  </div>
+                  {config && <CertificateExpiry expiresAt={config.idpCertExpiresAt} />}
 
                   <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                     <div>
@@ -685,7 +732,12 @@ const SecuritySettingsPage = observer(function SecuritySettingsPage() {
                       description={t('settings.security.enableSamlSsoDescription')}
                       disabled={!canEditSaml}
                       label={t('settings.security.enableSamlSso')}
-                      onCheckedChange={v => setField('enabled', v)}
+                      onCheckedChange={v => {
+                        setField('enabled', v);
+                        if (!v) {
+                          setField('ssoEnforced', false);
+                        }
+                      }}
                     />
                     <SettingToggleRow
                       checked={form.jitProvisioning}
@@ -697,7 +749,7 @@ const SecuritySettingsPage = observer(function SecuritySettingsPage() {
                     <SettingToggleRow
                       checked={form.ssoEnforced}
                       description={t('settings.security.enforceSsoDescription')}
-                      disabled={!canEditSaml}
+                      disabled={!canEditSaml || !form.enabled}
                       label={t('settings.security.enforceSso')}
                       onCheckedChange={v => {
                         // Turning enforcement ON can lock every member out if the
@@ -710,6 +762,7 @@ const SecuritySettingsPage = observer(function SecuritySettingsPage() {
                         }
                       }}
                     />
+                    <FieldError id="ssoEnforced-error" message={errors.ssoEnforced} />
                   </div>
                 </fieldset>
 
@@ -722,12 +775,14 @@ const SecuritySettingsPage = observer(function SecuritySettingsPage() {
 
                   {config && (
                     <>
-                      <Button asChild variant="outline">
-                        <a href={ssoTestStartPath(orgKey)} rel="noreferrer" target="_blank">
-                          <ExternalLink className="h-3.5 w-3.5" />
-                          {t('settings.security.testSso')}
-                        </a>
-                      </Button>
+                      {canTest && (
+                        <Button asChild variant="outline">
+                          <a href={ssoTestStartPath(orgKey)} rel="noreferrer" target="_blank">
+                            <ExternalLink className="h-3.5 w-3.5" />
+                            {t('settings.security.testSso')}
+                          </a>
+                        </Button>
+                      )}
 
                       {canEditSaml && (
                         <Button
@@ -747,7 +802,11 @@ const SecuritySettingsPage = observer(function SecuritySettingsPage() {
                 </div>
                 {config && (
                   <p className="text-xs text-muted-foreground">
-                    {t('settings.security.testSsoHint')}
+                    {t(
+                      canTest
+                        ? 'settings.security.testSsoHint'
+                        : 'settings.security.testSsoOwnerOnly',
+                    )}
                   </p>
                 )}
               </form>
@@ -838,6 +897,34 @@ function Notice({
       <Info aria-hidden className="mt-0.5 h-4 w-4 shrink-0" />
       {children}
     </div>
+  );
+}
+
+const EXPIRY_WARNING_MS = 30 * 24 * 60 * 60 * 1000;
+
+function CertificateExpiry({ expiresAt }: { expiresAt: string | null }) {
+  const t = useTranslations();
+  const { formatDate } = useFormatters();
+  if (!expiresAt) {
+    return (
+      <p className="text-xs text-warning-subtle-foreground">
+        {t('settings.security.idpCertUnreadable')}
+      </p>
+    );
+  }
+  const left = Date.parse(expiresAt) - Date.now();
+  const date = formatDate(expiresAt);
+  return (
+    <p
+      className={cn(
+        'text-xs',
+        left < EXPIRY_WARNING_MS ? 'text-warning-subtle-foreground' : 'text-muted-foreground',
+      )}
+    >
+      {left < 0
+        ? t('settings.security.idpCertExpired', { date })
+        : t('settings.security.idpCertExpires', { date })}
+    </p>
   );
 }
 

@@ -1,10 +1,12 @@
 'use client';
 
 import { ArrowLeft } from 'lucide-react';
+import { computed } from 'mobx';
 import { observer } from 'mobx-react-lite';
 import Link from 'next/link';
 import { useParams, useRouter, useSearchParams } from 'next/navigation';
-import { useCallback, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
+import { ArchivedIssueBanner } from '@/components/issues/archived-issue-banner';
 import { IssueActionsMenu } from '@/components/issues/issue-actions-menu';
 import { IssueDetailContent } from '@/components/issues/issue-detail-content';
 import { SubscribeButton, useIssueSubscription } from '@/components/issues/issue-detail-panel';
@@ -21,12 +23,15 @@ import { useTranslations } from '@/hooks/use-translations';
 import { gqlMutate, isGqlErrorCode } from '@/lib/graphql';
 import { toIssueDetail, toIssueLabels, toIssueSyncRow, toIssueUsers } from '@/lib/issue-mappers';
 import { getErrorMessage } from '@/lib/utils';
+import { isOffTeam } from '@/lib/viewer-team-roles';
 import { useStore } from '@/providers/store-provider';
 import type { IssueDetail, IssueLabel, IssueUser, WorkflowState } from '@/types/issues';
 
 /** What a cold-miss fetch returns: the issue row plus the team data the store may not have yet. */
 interface FetchedIssue {
   issue: Record<string, unknown>;
+  /** The URL segment this answers. */
+  key: string;
   labels: IssueLabel[];
   team: {
     id: string;
@@ -57,7 +62,7 @@ const ISSUE_QUERY = `
 
 const IssueDetailPage = observer(function IssueDetailPage() {
   const t = useTranslations();
-  const { workspace, id } = useParams<{ workspace: string; id: string }>();
+  const { workspace, id: key } = useParams<{ workspace: string; id: string }>();
   const router = useRouter();
   const searchParams = useSearchParams();
   const { issueStore, teamStore, workflowStateStore, labelStore, userStore } = useStore();
@@ -74,15 +79,25 @@ const IssueDetailPage = observer(function IssueDetailPage() {
   // the overlay panel read — so a remote edit (WS SyncAction), a start date or a
   // parent link shows up here exactly as it does there. It used to hold a
   // one-shot GraphQL snapshot in `useState`, which never saw either.
-  const storeIssue = issueStore.findById(id);
+  //
+  // The URL carries the issue's id, or its identifier in links from emails and
+  // ones people type (`/issue/ENG-5`). The lookup by identifier reads every
+  // row, so it is computed apart: the page re-renders only if the answer changes.
+  const idInStore = useMemo(
+    () => computed(() => (issueStore.findById(key) ?? issueStore.findByIdentifier(key))?.id),
+    [issueStore, key],
+  ).get();
 
   // The server is only asked on a cold miss (a deep link before bootstrap has
   // filled the store). The fetched row is written into the store, after which
   // the page reads it from there like any other issue.
   const [fetched, setFetched] = useState<FetchedIssue | null>(null);
+  // The server also knows identifiers the store has not been told about.
+  const id = idInStore ?? (fetched?.key === key ? String(fetched.issue.id) : null);
+  const storeIssue = id ? issueStore.findById(id) : null;
 
   const loadIssue = useCallback(async (): Promise<FetchedIssue | null> => {
-    if (issueStore.findById(id)) {
+    if (issueStore.findById(key) ?? issueStore.findByIdentifier(key)) {
       return null;
     }
     // `gqlMutate` rather than raw `gql`: a missing issue comes back as a
@@ -90,7 +105,7 @@ const IssueDetailPage = observer(function IssueDetailPage() {
     // alone cannot tell "this issue does not exist" from "the request failed".
     // Both used to land on "Issue not found", which told someone whose network
     // had dropped that their issue was gone.
-    const data = await gqlMutate(ISSUE_QUERY, { id });
+    const data = await gqlMutate(ISSUE_QUERY, { id: key });
     if (!data.issue) {
       return null;
     }
@@ -98,10 +113,11 @@ const IssueDetailPage = observer(function IssueDetailPage() {
     const { team, ...row } = issue;
     return {
       issue: row,
+      key,
       labels: (data.labels as { nodes: IssueLabel[] } | undefined)?.nodes ?? [],
       team,
     };
-  }, [id, issueStore]);
+  }, [key, issueStore]);
 
   const {
     cause,
@@ -115,8 +131,8 @@ const IssueDetailPage = observer(function IssueDetailPage() {
       }
       setFetched(loaded);
       const syncRow = toIssueSyncRow(loaded.issue);
-      if (syncRow && !issueStore.findById(id)) {
-        issueStore.applySyncAction('U', id, syncRow);
+      if (syncRow && !issueStore.findById(syncRow.id)) {
+        issueStore.applySyncAction('U', syncRow.id, syncRow);
       }
     },
   });
@@ -149,7 +165,9 @@ const IssueDetailPage = observer(function IssueDetailPage() {
   // reconcile all land in the pool this page now reads.
   const handleUpdate = useIssueUpdate();
 
-  const { subscribed, toggle: toggleSubscription } = useIssueSubscription(issue?.id);
+  const { subscribed, toggle: toggleSubscription } = useIssueSubscription(
+    issue && !isOffTeam(issue.teamId) ? issue.id : undefined,
+  );
   useHotkeys('shift+s', toggleSubscription, {}, [subscribed, issue?.id]);
 
   const handleClose = () => {
@@ -252,6 +270,7 @@ const IssueDetailPage = observer(function IssueDetailPage() {
           />
         </div>
       </header>
+      <ArchivedIssueBanner issueId={issue.id} />
       <div className="min-w-0 flex-1 overflow-y-auto">
         <IssueDetailContent
           issue={issue}

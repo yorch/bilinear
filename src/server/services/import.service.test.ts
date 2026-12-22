@@ -62,6 +62,7 @@ describe('ImportService.importIssues', () => {
     expect(result.created).toBe(1);
     // Second row has an empty title → skipped.
     expect(result.skipped).toBe(1);
+    expect(result.errors).toEqual([{ code: 'MISSING_TITLE', message: null, row: 3 }]);
     expect(issueService.create).toHaveBeenCalledWith(
       TEST_ORG.id,
       TEST_USER.id,
@@ -88,7 +89,7 @@ describe('ImportService.importIssues', () => {
 
     expect(result.created).toBe(1);
     expect(result.skipped).toBe(1);
-    expect(result.errors).toEqual(['Row 2: could not be imported']);
+    expect(result.errors).toEqual([{ code: 'FAILED', message: null, row: 2 }]);
   });
 
   it("passes the issue service's own validation message through", async () => {
@@ -96,7 +97,62 @@ describe('ImportService.importIssues', () => {
     const result = await svc.importIssues(TEST_ORG.id, TEST_USER.id, TEST_TEAM.id, 'Title\nA', {
       title: 'Title',
     });
-    expect(result.errors).toEqual(['Row 2: title is too long']);
+    expect(result.errors).toEqual([{ code: 'REJECTED', message: 'title is too long', row: 2 }]);
+  });
+
+  it('numbers rows as a spreadsheet does, counting blank and multi-line rows', async () => {
+    const result = await svc.importIssues(
+      TEST_ORG.id,
+      TEST_USER.id,
+      TEST_TEAM.id,
+      'Title,Note\n"a\nb",x\n\n,lost',
+      { title: 'Title' },
+    );
+    expect(result.errors).toEqual([{ code: 'MISSING_TITLE', message: null, row: 4 }]);
+  });
+
+  it('lists every value an import would replace with a default', async () => {
+    prisma.organizationMember.findMany.mockResolvedValue([
+      { user: { email: 'dev@example.com', id: 'user-1' } },
+    ]);
+    prisma.workflowState.findMany.mockResolvedValue([{ id: 'state-todo', name: 'Todo' }]);
+    const csv = [
+      'Title;Priority;Who;Status',
+      'a;Superurgent;nobody@example.com;Nope',
+      'b;superurgent;dev@example.com;todo',
+      'c;3abc;;',
+      ';Urgent;;',
+    ].join('\n');
+
+    const check = await svc.check(TEST_ORG.id, TEST_TEAM.id, csv, {
+      assignee: 'Who',
+      priority: 'Priority',
+      state: 'Status',
+      title: 'Title',
+    });
+
+    expect(check).toEqual({
+      missingTitle: 1,
+      unmatched: [
+        { field: 'priority', rows: 2, value: 'Superurgent' },
+        { field: 'assignee', rows: 1, value: 'nobody@example.com' },
+        { field: 'state', rows: 1, value: 'Nope' },
+        { field: 'priority', rows: 1, value: '3abc' },
+      ],
+    });
+    expect(issueService.create).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['', 'EMPTY'],
+    ['Title\n', 'NO_ROWS'],
+    ['Title\n"never closed\nb', 'UNTERMINATED_QUOTE'],
+    ['Title\n\u0000PNG', 'BINARY'],
+  ])('refuses %j as %s', async (csv, reason) => {
+    await expect(
+      svc.importIssues(TEST_ORG.id, TEST_USER.id, TEST_TEAM.id, csv, { title: 'Title' }),
+    ).rejects.toMatchObject({ reason });
+    expect(issueService.create).not.toHaveBeenCalled();
   });
 
   it('throws when the title column is missing', async () => {
@@ -125,11 +181,44 @@ describe('ImportService.exportData', () => {
     // exportData resolves the org's plan-tier cap through the config chain
     // (`limits.maxExportRows`); with no stub it gets the registry default.
     prisma.organization.findUnique.mockResolvedValue(TEST_ORG);
+    prisma.comment.findMany.mockResolvedValue([]);
+  });
+
+  it('exports names, labels and comments beside the ids', async () => {
+    prisma.issue.findMany.mockResolvedValue([
+      {
+        id: 'i1',
+        labelAssignments: [{ label: { name: 'bug' } }],
+        project: { name: 'Launch' },
+        state: { name: 'Todo' },
+        team: { key: 'ENG', name: 'Engineering' },
+        title: 'A',
+      },
+    ]);
+    prisma.comment.findMany.mockResolvedValue([
+      { author: { name: 'Ada' }, body: 'hi', createdAt: new Date(0), issueId: 'i1' },
+    ]);
+
+    const result = (await svc.exportData(TEST_ORG.id)) as {
+      commentsTruncated: boolean;
+      issues: Record<string, unknown>[];
+    };
+
+    expect(result.commentsTruncated).toBe(false);
+    expect(result.issues[0]).toMatchObject({
+      comments: [{ author: { name: 'Ada' }, body: 'hi' }],
+      labels: ['bug'],
+      projectName: 'Launch',
+      stateName: 'Todo',
+      teamKey: 'ENG',
+      title: 'A',
+    });
   });
 
   it('caps the query at MAX_EXPORT_ROWS and reports truncated when hit', async () => {
     const rows = Array.from({ length: MAX_EXPORT_ROWS }, (_, i) => ({
       identifier: `ENG-${i}`,
+      labelAssignments: [],
       title: `Issue ${i}`,
     }));
     prisma.issue.findMany.mockResolvedValue(rows);
@@ -154,6 +243,7 @@ describe('ImportService.exportData', () => {
     );
     const rows = Array.from({ length: 3 }, (_, i) => ({
       identifier: `ENG-${i}`,
+      labelAssignments: [],
       title: `Issue ${i}`,
     }));
     prisma.issue.findMany.mockResolvedValue(rows);
@@ -168,7 +258,9 @@ describe('ImportService.exportData', () => {
   });
 
   it('reports truncated=false when under the cap', async () => {
-    prisma.issue.findMany.mockResolvedValue([{ identifier: 'ENG-1', title: 'Only issue' }]);
+    prisma.issue.findMany.mockResolvedValue([
+      { identifier: 'ENG-1', labelAssignments: [], title: 'Only issue' },
+    ]);
 
     const result = (await svc.exportData(TEST_ORG.id)) as { truncated: boolean };
 

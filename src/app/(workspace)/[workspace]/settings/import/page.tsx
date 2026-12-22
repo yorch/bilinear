@@ -5,13 +5,16 @@ import { useRef, useState } from 'react';
 import { GithubImportSection } from '@/components/settings/github-import-section';
 import { Button } from '@/components/ui/button';
 import { PageHeader } from '@/components/ui/page-header';
+import { ScrollX } from '@/components/ui/scroll-x';
 import { SimpleSelect } from '@/components/ui/select';
 import { RowsSkeleton } from '@/components/ui/skeleton';
 import { useDocumentTitle } from '@/hooks/use-document-title';
+import { useRetryableFetch } from '@/hooks/use-retryable-fetch';
 import { useTranslations } from '@/hooks/use-translations';
-import { gqlMutate, gqlQuery } from '@/lib/graphql';
+import { GqlError, gqlMutate, gqlQuery } from '@/lib/graphql';
 import { toast } from '@/lib/toast';
 import { getErrorMessage } from '@/lib/utils';
+import { canWriteToTeam } from '@/lib/viewer-team-roles';
 import { useStore } from '@/providers/store-provider';
 
 const PREVIEW_QUERY = `
@@ -20,9 +23,15 @@ const PREVIEW_QUERY = `
   }
 `;
 
+const CHECK_QUERY = `
+  query CsvImportCheck($input: CsvImportInput!) {
+    csvImportCheck(input: $input) { missingTitle unmatched { field value rows } }
+  }
+`;
+
 const IMPORT_MUTATION = `
   mutation CsvImportIssues($input: CsvImportInput!) {
-    csvImportIssues(input: $input) { success created skipped errors }
+    csvImportIssues(input: $input) { success created skipped errors { row code message } }
   }
 `;
 
@@ -53,15 +62,39 @@ const MAPPABLE_FIELD_MATCH_LABELS: Record<FieldKey, string> = {
 
 interface ImportResult {
   created: number;
-  errors: string[];
+  errors: Array<{ code: string; message: string | null; row: number }>;
   skipped: number;
 }
+
+interface ImportCheck {
+  missingTitle: number;
+  unmatched: Array<{ field: 'assignee' | 'priority' | 'state'; rows: number; value: string }>;
+}
+
+const UNMATCHED_KEYS = {
+  assignee: 'settings.import.unmatchedAssignee',
+  priority: 'settings.import.unmatchedPriority',
+  state: 'settings.import.unmatchedState',
+} as const;
+
+/** Wording for each `reason` the server refuses a file with. */
+const REFUSAL_KEYS: Record<string, string> = {
+  BINARY: 'settings.import.binaryFile',
+  EMPTY: 'settings.import.emptyFile',
+  NO_ROWS: 'settings.import.noRows',
+  UNTERMINATED_QUOTE: 'settings.import.unterminatedQuote',
+};
 
 const ImportSettingsPage = observer(function ImportSettingsPage() {
   const t = useTranslations();
   useDocumentTitle(t('settings.import.title'));
-  const { teamStore } = useStore();
-  const teams = teamStore.all;
+  const { organizationMemberStore, teamStore, userStore } = useStore();
+  const viewerRole = userStore.currentUser
+    ? organizationMemberStore.rolesByUserId[userStore.currentUser.id]
+    : undefined;
+  const isAdmin = viewerRole === 'owner' || viewerRole === 'admin';
+  // Importing takes team membership (not as a guest), for admins too.
+  const teams = teamStore.all.filter(team => canWriteToTeam(team.id));
 
   const [csv, setCsv] = useState('');
   // Import has NO default team: silently filing a CSV into whichever team
@@ -72,6 +105,7 @@ const ImportSettingsPage = observer(function ImportSettingsPage() {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [headers, setHeaders] = useState<string[]>([]);
   const [rowCount, setRowCount] = useState(0);
+  const [sampleRows, setSampleRows] = useState<string[][]>([]);
   const [mapping, setMapping] = useState<Partial<Record<FieldKey, string>>>({});
   const [importing, setImporting] = useState(false);
   // The preview parses the whole CSV server-side; on a large file that is
@@ -108,34 +142,73 @@ const ImportSettingsPage = observer(function ImportSettingsPage() {
     URL.revokeObjectURL(url);
   }
 
+  const refusal = (err: unknown, fallback: string): string => {
+    const reason = err instanceof GqlError ? err.extensions?.reason : undefined;
+    const key = typeof reason === 'string' ? REFUSAL_KEYS[reason] : undefined;
+    return key ? t(key) : getErrorMessage(err, fallback);
+  };
+
+  /** Forget the chosen file, so a second click cannot import it again. */
+  function clearFile() {
+    setCsv('');
+    setFileName('');
+    setHeaders([]);
+    setRowCount(0);
+    setSampleRows([]);
+    setMapping({});
+    if (fileInputRef.current) {
+      fileInputRef.current.value = '';
+    }
+  }
+
+  const check = useRetryableFetch<ImportCheck | null>(
+    async () =>
+      csv && activeTeamId && mapping.title
+        ? await gqlQuery<ImportCheck | null>(
+            CHECK_QUERY,
+            { input: { csv, mapping, teamId: activeTeamId } },
+            'csvImportCheck',
+          )
+        : null,
+    [csv, activeTeamId, JSON.stringify(mapping)],
+    null,
+  );
+
   async function handleFile(file: File) {
+    clearFile();
+    setResult(null);
     setFileName(file.name);
     const text = await file.text();
-    setCsv(text);
     await runPreview(text);
   }
 
   async function runPreview(text: string) {
     if (!text.trim()) {
+      toast.error(t('settings.import.emptyFile'));
       return;
     }
     setPreviewing(true);
     try {
-      const data = await gqlQuery<{ headers: string[]; rowCount: number } | null>(
-        PREVIEW_QUERY,
-        { csv: text },
-        'csvImportPreview',
-      );
+      const data = await gqlQuery<{
+        headers: string[];
+        rowCount: number;
+        sampleRows: string[][];
+      } | null>(PREVIEW_QUERY, { csv: text }, 'csvImportPreview');
       if (!data) {
         toast.error(t('settings.import.couldNotParseCsv'));
         return;
       }
+      if (data.rowCount === 0) {
+        toast.error(t('settings.import.noRows'));
+        return;
+      }
+      setCsv(text);
       setHeaders(data.headers);
       setRowCount(data.rowCount);
+      setSampleRows(data.sampleRows);
       setMapping(autoMap(data.headers));
-      setResult(null);
     } catch (err) {
-      toast.error(getErrorMessage(err, t('settings.import.couldNotParseCsv')));
+      toast.error(refusal(err, t('settings.import.couldNotParseCsv')));
     } finally {
       setPreviewing(false);
     }
@@ -162,9 +235,10 @@ const ImportSettingsPage = observer(function ImportSettingsPage() {
         return;
       }
       setResult(data);
+      clearFile();
       toast.success(t('settings.import.importedCount', { count: data.created }));
     } catch (err) {
-      toast.error(getErrorMessage(err, t('settings.import.importFailed')));
+      toast.error(refusal(err, t('settings.import.importFailed')));
     } finally {
       setImporting(false);
     }
@@ -202,6 +276,12 @@ const ImportSettingsPage = observer(function ImportSettingsPage() {
         title={t('settings.import.title')}
       />
       <div className="mx-auto w-full max-w-2xl space-y-8 px-4 py-6 md:p-8">
+        {viewerRole !== undefined && teams.length === 0 && (
+          <p className="rounded-lg border border-border bg-card p-4 text-sm text-muted-foreground">
+            {t('settings.import.needTeam')}
+          </p>
+        )}
+
         {/* Import */}
         <section className="space-y-4 rounded-lg border border-border bg-card p-4 md:p-6">
           <h2 className="font-medium">{t('settings.import.importHeading')}</h2>
@@ -289,8 +369,62 @@ const ImportSettingsPage = observer(function ImportSettingsPage() {
                   </div>
                 ))}
               </div>
+              <div>
+                <p className="mb-1 text-xs font-medium text-muted-foreground">
+                  {t('settings.import.firstRows')}
+                </p>
+                <ScrollX className="rounded border border-border">
+                  <table className="w-full text-xs">
+                    <thead>
+                      <tr className="border-b border-border bg-muted text-left">
+                        {headers.map((h, i) => (
+                          // biome-ignore lint/suspicious/noArrayIndexKey: columns can repeat a name and never reorder
+                          <th className="whitespace-nowrap px-2 py-1 font-medium" key={i}>
+                            {h}
+                          </th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-border">
+                      {sampleRows.map((cells, r) => (
+                        // biome-ignore lint/suspicious/noArrayIndexKey: a static preview
+                        <tr key={r}>
+                          {headers.map((_h, i) => (
+                            // biome-ignore lint/suspicious/noArrayIndexKey: a static preview
+                            <td className="max-w-48 truncate px-2 py-1" key={i}>
+                              {cells[i]}
+                            </td>
+                          ))}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </ScrollX>
+              </div>
+              {check.error && (
+                <p className="text-xs text-danger-subtle-foreground">
+                  {refusal(check.cause, t('settings.import.checkFailed'))}
+                </p>
+              )}
+              {!check.loading &&
+                check.data &&
+                (check.data.missingTitle > 0 || check.data.unmatched.length > 0) && (
+                  <ul
+                    className="max-h-40 list-disc overflow-auto rounded-md bg-warning-subtle py-2 pr-3 pl-7 text-xs text-warning-subtle-foreground"
+                    role="status"
+                  >
+                    {check.data.missingTitle > 0 && (
+                      <li>{t('settings.import.willSkip', { count: check.data.missingTitle })}</li>
+                    )}
+                    {check.data.unmatched.map(u => (
+                      <li key={`${u.field}:${u.value}`}>
+                        {t(UNMATCHED_KEYS[u.field], { count: u.rows, value: u.value })}
+                      </li>
+                    ))}
+                  </ul>
+                )}
               <Button
-                disabled={importing || !mapping.title || !activeTeamId}
+                disabled={importing || check.loading || !mapping.title || !activeTeamId}
                 onClick={() => void runImport()}
                 size="sm"
                 type="button"
@@ -313,7 +447,15 @@ const ImportSettingsPage = observer(function ImportSettingsPage() {
               {result.errors.length > 0 && (
                 <ul className="mt-2 max-h-40 list-disc overflow-auto pl-5 text-xs text-danger-subtle-foreground">
                   {result.errors.map(e => (
-                    <li key={e}>{e}</li>
+                    <li key={e.row}>
+                      {t('settings.import.rowSkipped', {
+                        reason:
+                          e.code === 'MISSING_TITLE'
+                            ? t('settings.import.reasonMissingTitle')
+                            : (e.message ?? t('settings.import.reasonFailed')),
+                        row: e.row,
+                      })}
+                    </li>
                   ))}
                 </ul>
               )}
@@ -326,24 +468,34 @@ const ImportSettingsPage = observer(function ImportSettingsPage() {
         {/* Export */}
         <section className="space-y-3 rounded-lg border border-border bg-card p-4 md:p-6">
           <h2 className="font-medium">{t('settings.import.exportHeading')}</h2>
-          <p className="text-sm text-muted-foreground">{t('settings.import.exportDescription')}</p>
-          <div>
-            <span className="mb-1 block text-sm font-medium">
-              {t('settings.import.exportTeam')}
-            </span>
-            <SimpleSelect
-              ariaLabel={t('settings.import.exportTeam')}
-              onChange={setExportTeamId}
-              options={[
-                { label: t('settings.import.allTeams'), value: '' },
-                ...teams.map(team => ({ label: team.name, value: team.id })),
-              ]}
-              value={exportTeamId}
-            />
-          </div>
-          <Button onClick={() => void runExport()} size="sm" type="button" variant="outline">
-            {t('settings.import.exportJson')}
-          </Button>
+          {viewerRole === undefined ? (
+            <RowsSkeleton count={2} />
+          ) : isAdmin ? (
+            <>
+              <p className="text-sm text-muted-foreground">
+                {t('settings.import.exportDescription')}
+              </p>
+              <div>
+                <span className="mb-1 block text-sm font-medium">
+                  {t('settings.import.exportTeam')}
+                </span>
+                <SimpleSelect
+                  ariaLabel={t('settings.import.exportTeam')}
+                  onChange={setExportTeamId}
+                  options={[
+                    { label: t('settings.import.allTeams'), value: '' },
+                    ...teamStore.all.map(team => ({ label: team.name, value: team.id })),
+                  ]}
+                  value={exportTeamId}
+                />
+              </div>
+              <Button onClick={() => void runExport()} size="sm" type="button" variant="outline">
+                {t('settings.import.exportJson')}
+              </Button>
+            </>
+          ) : (
+            <p className="text-sm text-muted-foreground">{t('settings.import.exportForbidden')}</p>
+          )}
         </section>
       </div>
     </div>

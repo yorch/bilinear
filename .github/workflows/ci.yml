@@ -142,15 +142,18 @@ jobs:
           GITHUB_IMPORT_PG_URL: ${{ env.DATABASE_URL }}
           ISSUE_REMINDER_TEST_DB: ${{ env.DATABASE_URL }}
           ISSUE_UPDATE_TEST_DB: ${{ env.DATABASE_URL }}
+          PROJECT_TEST_DB: ${{ env.DATABASE_URL }}
           STALE_ISSUE_TEST_DB: ${{ env.DATABASE_URL }}
           TEAM_TEST_DB: ${{ env.DATABASE_URL }}
         run: >-
           yarn vitest run --no-file-parallelism
           src/server/services/duplicate-suggestion.db.test.ts
           src/server/services/github-import.pool.test.ts
+          src/server/services/project-visibility.db.test.ts
           src/server/services/issue-reminder.db.test.ts
           src/server/services/issue-update.db.test.ts
           src/server/services/stale-issue.db.test.ts
+          src/server/services/team-config.db.test.ts
           src/server/services/team.db.test.ts
 
       - name: Seed test database

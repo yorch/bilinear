@@ -60,7 +60,8 @@ export default async function PublicRoadmapPage({ params, searchParams }: Props)
       passwordError={error === 'rate' ? 'rate' : error ? 'wrong' : false}
       projects={projects}
       requiresPassword={requiresPassword}
-      roadmap={{ ...roadmap, passwordHash: null }}
+      // Named fields only: everything passed here is serialized into the page.
+      roadmap={{ description: roadmap.description, slug: roadmap.slug, title: roadmap.title }}
     />
   );
 }

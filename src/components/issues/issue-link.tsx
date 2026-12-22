@@ -2,6 +2,7 @@
 
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
+import { isUnsavedIdentifier } from '@/lib/identifiers';
 import { buildIssueHref } from '@/lib/issue-nav';
 import { cn } from '@/lib/utils';
 
@@ -25,7 +26,7 @@ export function IssueLink({ identifier, issueId, title, titleClassName }: IssueL
     </>
   );
   // An optimistic row the server has not confirmed yet has no page to open.
-  if (issueId.startsWith('temp-')) {
+  if (isUnsavedIdentifier(identifier)) {
     return <span className="flex min-w-0 flex-1 items-center gap-2">{content}</span>;
   }
   return (

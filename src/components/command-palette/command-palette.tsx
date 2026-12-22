@@ -2,7 +2,7 @@
 
 import { Check } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
-import { useParams, usePathname, useRouter } from 'next/navigation';
+import { useParams, usePathname, type useRouter } from 'next/navigation';
 import {
   memo,
   useCallback,
@@ -14,11 +14,13 @@ import {
   useState,
 } from 'react';
 import { getReminderPresets } from '@/components/issues/reminder-presets';
+import { sectionsForRole } from '@/components/layouts/settings-nav';
 import { priorityLabelKey } from '@/components/properties/priority-icon';
 import { ColorDot } from '@/components/ui/color-dot';
 import { useFormatters } from '@/hooks/use-formatters';
 import { useIssueReminders } from '@/hooks/use-issue-reminders';
 import { useIssueUpdate } from '@/hooks/use-issue-update';
+import { useOfflineSafeRouter } from '@/hooks/use-offline-navigation';
 import { useOrgRole } from '@/hooks/use-org-role';
 import type { RecentItem } from '@/hooks/use-recent-items';
 import { type Theme, useTheme } from '@/hooks/use-theme';
@@ -191,7 +193,7 @@ const ResultsList = observer(function ResultsList({
   const t = useTranslations();
   const { setTheme } = useTheme();
   const { setAccent } = useAccent();
-  const { canManageOrg, canWriteContent } = useOrgRole();
+  const { canManageOrg, canWriteContent, role } = useOrgRole();
 
   const trimmed = (query || '').trim().toUpperCase();
   const exactIdentifier = IDENTIFIER_RE.test(trimmed)
@@ -232,6 +234,11 @@ const ResultsList = observer(function ResultsList({
         router.push(`/${workspaceKey}${path}`);
       },
     });
+    // The same list the settings nav shows: a page that only says "admins only"
+    // is not worth offering.
+    const settingsPages = new Set(sectionsForRole(role).map(s => `/settings${s.href}`));
+    const goToSettings = (id: string, keywords: string[], labelKey: string, path: string) =>
+      settingsPages.has(path) ? [goTo(id, keywords, labelKey, path)] : [];
     const switchAccent = (definition: AccentDefinition): ActionItem => ({
       id: `accent-${definition.id}`,
       keywords: ['accent', 'colour', 'color', 'appearance', 'brand', definition.id],
@@ -347,49 +354,49 @@ const ResultsList = observer(function ResultsList({
         'commandPalette.actions.goToSettings',
         '/settings',
       ),
-      goTo(
+      ...goToSettings(
         'go-settings-members',
         ['members', 'people', 'invite', 'settings'],
         'commandPalette.actions.goToMembers',
         '/settings',
       ),
-      goTo(
+      ...goToSettings(
         'go-settings-integrations',
         ['integrations', 'github', 'slack', 'settings'],
         'commandPalette.actions.goToIntegrations',
         '/settings/integrations',
       ),
-      goTo(
+      ...goToSettings(
         'go-settings-security',
         ['security', 'sso', 'saml', 'settings'],
         'commandPalette.actions.goToSecurity',
         '/settings/security',
       ),
-      goTo(
+      ...goToSettings(
         'go-settings-webhooks',
         ['webhooks', 'settings'],
         'commandPalette.actions.goToWebhooks',
         '/settings/webhooks',
       ),
-      goTo(
+      ...goToSettings(
         'go-settings-import',
         ['import', 'export', 'csv', 'settings'],
         'commandPalette.actions.goToImportExport',
         '/settings/import',
       ),
-      goTo(
+      ...goToSettings(
         'go-settings-roadmap',
         ['roadmap', 'settings'],
         'commandPalette.actions.goToRoadmap',
         '/settings/roadmap',
       ),
-      goTo(
+      ...goToSettings(
         'go-settings-automations',
         ['automations', 'rules', 'settings'],
         'commandPalette.actions.goToAutomations',
         '/settings/automations',
       ),
-      goTo(
+      ...goToSettings(
         'go-settings-audit-log',
         ['audit', 'log', 'history', 'settings'],
         'commandPalette.actions.goToAuditLog',
@@ -421,6 +428,7 @@ const ResultsList = observer(function ResultsList({
     teamStore.all,
     canManageOrg,
     canWriteContent,
+    role,
   ]);
   const actionItems: ActionItem[] = query
     ? baseActions.filter(a => {
@@ -842,7 +850,7 @@ const CommandPaletteFooter = memo(function CommandPaletteFooter({
 function CommandPaletteContent({ recentItems }: { recentItems: RecentItem[] }) {
   const { issueStore, uiStore } = useStore();
   const t = useTranslations();
-  const router = useRouter();
+  const router = useOfflineSafeRouter();
   const pathname = usePathname();
   const params = useParams<{ workspace?: string }>();
   const workspaceKey = params.workspace ?? '';

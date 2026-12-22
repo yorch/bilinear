@@ -15,6 +15,8 @@ import type {
   WorkflowState,
 } from '../../generated/prisma';
 import { config } from '../config';
+import type { SyncVisibility } from '../lib/sync-visibility';
+import { issueVisibilityWhere } from '../services/analytics.service';
 import { CycleService } from '../services/cycle.service';
 import { IssueService } from '../services/issue.service';
 import { ProjectService } from '../services/project.service';
@@ -124,7 +126,12 @@ function splitTeamUserKey(key: string): { teamId: string; userId: string } {
 
 const VALID_TEAM_ROLES = new Set(['admin', 'member', 'guest']);
 
-export function createLoaders(prisma: PrismaClient, orgId: string | null): Loaders {
+export function createLoaders(
+  prisma: PrismaClient,
+  orgId: string | null,
+  /** The caller's scope, read only when a loader needs it. */
+  visibility: () => Promise<SyncVisibility>,
+): Loaders {
   return {
     childrenByInitiativeId: new DataLoader(async (parentIds: readonly string[]) => {
       // Mirrors Initiative.children's previous per-row query exactly,
@@ -290,6 +297,9 @@ export function createLoaders(prisma: PrismaClient, orgId: string | null): Loade
      * columns — the stored ones were removed precisely because nothing wrote
      * them and every reader silently rendered 0%.
      *
+     * Counts only issues the caller can see, like `Project.issues` and the
+     * burn-up, so the number agrees with the list under it.
+     *
      * Batched through `ProjectService.getProgressBatch`, which answers the
      * whole set in two `groupBy` queries. The previous per-request memo still
      * issued two `issue.count` queries per project, so a 20-project list cost
@@ -297,7 +307,10 @@ export function createLoaders(prisma: PrismaClient, orgId: string | null): Loade
      * requested id, so the key-order projection below can never misalign.
      */
     projectProgress: new DataLoader(async (ids: readonly string[]) => {
-      const byId = await new ProjectService(prisma).getProgressBatch(ids as string[]);
+      const byId = await new ProjectService(prisma).getProgressBatch(
+        ids as string[],
+        issueVisibilityWhere(await visibility()),
+      );
       return ids.map(id => byId.get(id) ?? { progress: 0, scope: 0 });
     }),
 

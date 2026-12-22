@@ -12,6 +12,8 @@ describe('workflowStateResolvers', () => {
     ctx = createMockContext();
     // Default: user is a team member (for auth checks)
     ctx.prisma.teamMembership.findUnique.mockResolvedValue(TEST_TEAM_MEMBERSHIP);
+    ctx.prisma.workflowState.findMany.mockResolvedValue([]);
+    ctx.prisma.issue.count.mockResolvedValue(0);
   });
 
   describe('Mutation.workflowStateCreate', () => {
@@ -212,8 +214,27 @@ describe('workflowStateResolvers', () => {
     expect(ctx.prisma.workflowState.update).not.toHaveBeenCalled();
   });
 
-  it('refuses every write to a team guest', async () => {
-    ctx.prisma.teamMemberRole.findUnique.mockResolvedValue({ role: 'guest' });
+  it('refuses to archive a state that holds issues without a target, as input', async () => {
+    ctx.prisma.workflowState.findUnique.mockResolvedValue(DEFAULT_WORKFLOW_STATES[0]);
+    ctx.prisma.issue.count.mockResolvedValue(1);
+
+    await expect(
+      workflowStateResolvers.Mutation.workflowStateArchive(
+        null,
+        { id: DEFAULT_WORKFLOW_STATES[0].id },
+        ctx as never,
+      ),
+    ).rejects.toMatchObject({ extensions: { code: 'BAD_USER_INPUT' } });
+    expect(ctx.prisma.workflowState.update).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['a team guest', 'member', 'guest'],
+    // Roles are kept per level: a workspace guest is a full member of the team.
+    ['a workspace guest who is a member of the team', 'guest', 'member'],
+  ])('refuses every write to %s', async (_label, orgRole, teamRole) => {
+    ctx.orgRole = orgRole as typeof ctx.orgRole;
+    ctx.prisma.teamMemberRole.findUnique.mockResolvedValue({ role: teamRole });
     ctx.prisma.workflowState.findUnique.mockResolvedValue(DEFAULT_WORKFLOW_STATES[0]);
     const { workflowStateArchive, workflowStateCreate, workflowStateUpdate } =
       workflowStateResolvers.Mutation;

@@ -12,6 +12,7 @@ const ISSUE = { assigneeId: null, creatorId: 'someone-else', id: ISSUE_ID, teamI
 
 /** Make the caller a non-member of a private team (and optionally a guest elsewhere). */
 function hidePrivateTeam(prisma: MockPrismaClient, teamId: string) {
+  prisma.project.findMany.mockResolvedValue([]);
   prisma.team.findMany.mockResolvedValue([
     { id: teamId, memberships: [], organizationId: TEST_ORG.id },
   ]);
@@ -101,6 +102,10 @@ describe('FileService.canAttachToIssue (upload write gate)', () => {
   it('allows a member on a visible issue', async () => {
     prisma.issue.findFirst.mockResolvedValue(ISSUE);
     expect(await svc.canAttachToIssue(ISSUE_ID, TEST_ORG.id, USER_ID)).toBe(true);
+    // Seeing a public team's issue is not enough to add files to it.
+    expect(prisma.issue.findFirst.mock.calls[0][0].where.team).toEqual({
+      memberships: { some: { userId: USER_ID } },
+    });
   });
 
   it('refuses an issue in another org or a missing issue', async () => {
@@ -177,8 +182,11 @@ describe('FileService.findByKeyInOrg', () => {
       projectId: '00000000-0000-0000-0000-0000000ddddd',
     });
     prisma.project.findFirst.mockResolvedValue({ id: 'p' });
+    prisma.project.findMany.mockResolvedValue([]);
+    prisma.team.findMany.mockResolvedValue([]);
+    prisma.teamMemberRole.findMany.mockResolvedValue([]);
 
-    const result = await svc.findByKeyInOrg(FILE_KEY, TEST_ORG.id);
+    const result = await svc.findByKeyInOrg(FILE_KEY, TEST_ORG.id, USER_ID);
 
     expect(result).not.toBeNull();
     expect(prisma.issue.findFirst).not.toHaveBeenCalled();
@@ -194,5 +202,54 @@ describe('FileService.findByKeyInOrg', () => {
     const result = await svc.findByKeyInOrg(FILE_KEY, TEST_ORG.id);
 
     expect(result).toBeNull();
+  });
+});
+
+describe('workspace logos', () => {
+  let prisma: MockPrismaClient;
+  let svc: FileService;
+  const logo = {
+    ...FILE_ROW,
+    issueId: null,
+    key: 'logo-1.png',
+    url: 'https://app/api/uploads/logo-1.png',
+  };
+
+  beforeEach(() => {
+    prisma = createMockPrisma();
+    svc = new FileService(prisma as never);
+  });
+
+  it('is readable only by members of a workspace using it', async () => {
+    prisma.file.findFirst.mockResolvedValue(logo);
+    prisma.organization.findFirst.mockResolvedValue({ id: TEST_ORG.id });
+    expect(await svc.findByKeyInOrg('logo-1.png', OTHER_ORG_ID, USER_ID)).toEqual(logo);
+    expect(prisma.organization.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { logoUrl: logo.url, members: { some: { userId: USER_ID } } },
+      }),
+    );
+    prisma.organization.findFirst.mockResolvedValue(null);
+    expect(await svc.findByKeyInOrg('logo-1.png', TEST_ORG.id, USER_ID)).toBeNull();
+    expect(await svc.findByKeyInOrg('logo-1.png', TEST_ORG.id)).toBeNull();
+  });
+
+  it("accepts only the caller's own logo upload as a logo", async () => {
+    prisma.file.findFirst.mockResolvedValue(logo);
+    expect(await svc.canUseAsLogo(logo.url, USER_ID)).toBe(true);
+    prisma.file.findFirst.mockResolvedValue(null);
+    expect(await svc.canUseAsLogo(logo.url, USER_ID)).toBe(false);
+    prisma.file.findFirst.mockResolvedValue({ ...logo, key: 'abc.png' });
+    expect(await svc.canUseAsLogo(logo.url, USER_ID)).toBe(false);
+  });
+
+  it('discards a replaced logo unless a workspace still names it', async () => {
+    prisma.file.findFirst.mockResolvedValue(logo);
+    prisma.organization.findFirst.mockResolvedValue({ id: TEST_ORG.id });
+    await svc.discardLogo(logo.url);
+    expect(prisma.file.delete).not.toHaveBeenCalled();
+    prisma.organization.findFirst.mockResolvedValue(null);
+    await svc.discardLogo(logo.url);
+    expect(prisma.file.delete).toHaveBeenCalledWith({ where: { id: logo.id } });
   });
 });

@@ -1,5 +1,6 @@
 import type { Table } from 'dexie';
 import { type ClientSession, fetchWithSession } from '@/lib/client-session';
+import { announceDiscussionChange, isDiscussionModel } from '@/lib/discussion-events';
 import { COMMIT_WATERMARK_LAG_MS, DELTA_PAGE_SIZE, MAX_PLAUSIBLE_XACT_ID } from '@/lib/sync-config';
 import { normalizeIssueRow } from '@/stores/issue-store';
 import type { RootStore } from '@/stores/root-store';
@@ -154,7 +155,8 @@ type DexieTable = DexieCacheTable | 'issues' | 'notifications' | 'organizations'
 /**
  * Models the server emits that this client deliberately does not cache. Those
  * surfaces fetch over GraphQL on mount, so dropping the action costs only a live
- * update, not correctness.
+ * update, not correctness. (Comments and reactions are not dropped: the open
+ * issue fetches them again, see `discussion-events.ts`.)
  *
  * Exported because it is half of a contract `sync-manager.models.test.ts`
  * enforces: every model the server can emit must be handled here, handled as a
@@ -1176,6 +1178,7 @@ export class SyncManager {
       issueRelationStore,
       customFieldStore,
       notificationStore,
+      projectStore,
       teamStore,
       userStore,
     } = this.stores;
@@ -1323,6 +1326,13 @@ export class SyncManager {
           // stalling the cursor.
           const cached = CACHED_MODELS.get(modelName);
           if (!cached) {
+            if (isDiscussionModel(modelName)) {
+              announceDiscussionChange({
+                issueId: (data as { issueId?: string } | null)?.issueId,
+                model: modelName,
+                modelId,
+              });
+            }
             if (!(UNCACHED_MODELS as readonly string[]).includes(modelName)) {
               log.warn('Unhandled SyncAction model — not cached', undefined, {
                 modelName: action.modelName,
@@ -1360,6 +1370,19 @@ export class SyncManager {
             } else if (act !== 'I' && data && !teamStore.pool.has(modelId)) {
               // A team this client was not shown before (it was private, or in
               // the trash). Its contents predate the cursor.
+              visibilityChanged = true;
+            }
+          }
+          if (modelName === 'Project') {
+            const row = data as { archivedAt?: unknown; hidden?: true; trashed?: boolean } | null;
+            const held = projectStore.pool.has(modelId);
+            if (act === 'D') {
+              // `hidden`: the project still exists but this user lost sight of
+              // it, so its updates, milestones and documents must go as well.
+              visibilityChanged ||= held && row?.hidden === true;
+            } else if (act !== 'I' && row && !held && !row.archivedAt && !row.trashed) {
+              // Like an unknown team: newly visible, and its contents predate
+              // the cursor.
               visibilityChanged = true;
             }
           }

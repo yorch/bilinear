@@ -284,3 +284,12 @@ describe('IssueRow estimate', () => {
     expect(onUpdate).toHaveBeenCalledWith('issue-1', { estimate: null });
   });
 });
+
+it('trims the label, cycle and status triggers only, not the buttons of their open panels', () => {
+  const { row } = renderRow();
+  const classes = [...(row?.parentElement ?? document.body).querySelectorAll('[class*="[&_"]')].map(
+    el => el.className,
+  );
+  expect(classes.some(c => c.includes('[aria-haspopup]'))).toBe(true);
+  expect(classes.filter(c => c.includes('[&_button'))).toEqual([]);
+});

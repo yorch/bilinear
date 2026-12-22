@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import type { Editor } from '@tiptap/react';
 import type { ComponentProps } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { suggestionPopupHost } from './suggestion-popup';
@@ -66,6 +67,110 @@ describe('TipTapEditor onBlur', () => {
     fireEvent.focusOut(editor, { relatedTarget: null });
     expect(document.activeElement).toBe(editor);
     expect(onBlur).not.toHaveBeenCalled();
+  });
+});
+
+describe('TipTapEditor editing', () => {
+  const instance = (el: HTMLElement) => (el as HTMLElement & { editor: Editor }).editor;
+  const paste = (el: HTMLElement, text: string) =>
+    fireEvent.paste(el, {
+      clipboardData: {
+        getData: (type: string) => (type === 'text/plain' ? text : ''),
+        items: [],
+        types: ['text/plain'],
+      },
+    });
+  /** Through the view, as typing does, so that input rules run. */
+  const type = (el: HTMLElement, text: string) => {
+    const { view } = instance(el);
+    for (const char of text) {
+      const { from, to } = view.state.selection;
+      const insert = () => view.state.tr.insertText(char, from, to);
+      if (!view.someProp('handleTextInput', f => f(view, from, to, char, insert))) {
+        view.dispatch(insert());
+      }
+    }
+  };
+
+  it('has an accessible name', async () => {
+    const editor = await renderEditor({ ariaLabel: 'Notes' });
+    expect(screen.getByRole('textbox', { name: 'Notes' })).toBe(editor);
+  });
+
+  it('opening and focusing change nothing', async () => {
+    const onChange = vi.fn();
+    // Ends in a list, after which the editor adds an empty paragraph.
+    const editor = await renderEditor({ content: '<ul><li><p>a</p></li></ul>', onChange });
+    act(() => {
+      instance(editor).commands.focus('end');
+    });
+    expect(instance(editor).getHTML()).toContain('<p></p>');
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it('without a live document, says which text an edit started from', async () => {
+    const onChange = vi.fn();
+    const { container, rerender } = render(<TipTapEditor content="<p>a</p>" onChange={onChange} />);
+    const el = container.querySelector('.ProseMirror') as HTMLElement;
+    act(() => el.focus());
+    // Focused but not typed in: it still follows, or the edit would undo this.
+    rerender(<TipTapEditor content="<p>theirs</p>" onChange={onChange} />);
+    expect(el).toHaveTextContent('theirs');
+    act(() => type(el, 'x'));
+    expect(onChange).toHaveBeenLastCalledWith(instance(el).getHTML(), {
+      loaded: { html: '<p>theirs</p>' },
+      remote: false,
+      synced: false,
+    });
+    rerender(<TipTapEditor content="<p>later</p>" onChange={onChange} />);
+    expect(el).not.toHaveTextContent('later');
+  });
+
+  it('Ctrl+Enter submits instead of adding a line', async () => {
+    const onChange = vi.fn();
+    const onSubmit = vi.fn();
+    const editor = await renderEditor({ content: '<p>a</p>', onChange, onSubmit });
+    fireEvent.keyDown(editor, { ctrlKey: true, key: 'Enter' });
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it('reports a box ticked in read-only text', async () => {
+    const onTaskToggle = vi.fn();
+    const box = (text: string) =>
+      `<li data-type="taskItem" data-checked="false"><p>${text}</p></li>`;
+    const editor = await renderEditor({
+      content: `<ul data-type="taskList">${box('a')}${box('b')}</ul>`,
+      onTaskToggle,
+      readOnly: true,
+    });
+    fireEvent.click(editor.querySelectorAll('input')[1]);
+    const doc = new DOMParser().parseFromString(onTaskToggle.mock.calls[0][0], 'text/html');
+    expect([...doc.querySelectorAll('li')].map(li => li.dataset.checked)).toEqual([
+      'false',
+      'true',
+    ]);
+  });
+
+  it('turns "- [ ] " into a checklist item', async () => {
+    const editor = await renderEditor({ content: '' });
+    act(() => type(editor, '- [x] buy milk'));
+    const item = editor.querySelector('ul[data-type="taskList"] > li') as HTMLElement;
+    expect(item.dataset.checked).toBe('true');
+    expect(item).toHaveTextContent('buy milk');
+    expect(editor.querySelectorAll('ul')).toHaveLength(1);
+  });
+
+  it('pastes Markdown blocks as blocks, with their inline marks', async () => {
+    // jsdom has none.
+    vi.stubGlobal('ClipboardEvent', class extends Event {});
+    const editor = await renderEditor({ content: '' });
+    act(() => void paste(editor, '# Title\n\n- one\n- **two**\n\n1. first\n\ntext'));
+    expect(editor.querySelector('h1')).toHaveTextContent('Title');
+    expect(editor.querySelectorAll('ul > li')).toHaveLength(2);
+    expect(editor.querySelector('ul strong')).toHaveTextContent('two');
+    expect(editor.querySelectorAll('ol > li')).toHaveLength(1);
+    vi.unstubAllGlobals();
   });
 });
 

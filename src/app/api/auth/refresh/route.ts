@@ -1,7 +1,7 @@
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { loginRedirectPath, safePathUnder } from '@/lib/deep-link';
-import { LOGIN_RENEWAL_PARAM } from '@/lib/session-renewal';
+import { ACCOUNT_SUSPENDED, LOGIN_RENEWAL_PARAM, suspendedLoginPath } from '@/lib/session-renewal';
 import { ssoLoginPath } from '@/lib/sso-login';
 import { verifyAccessToken } from '@/server/lib/jwt';
 import { logger } from '@/server/lib/logger';
@@ -57,6 +57,9 @@ async function handlePost(req: NextRequest) {
     if (name === 'InvalidTokenError') {
       return refused();
     }
+    if (name === 'AccountSuspendedError') {
+      return refused(ACCOUNT_SUSPENDED);
+    }
     logger.error({ err }, 'Session refresh failed');
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
   }
@@ -103,6 +106,9 @@ async function handleGet(req: NextRequest) {
     if (name === 'InvalidTokenError') {
       return clearPair(seeOther(loginRedirectPath(next, '/')));
     }
+    if (name === 'AccountSuspendedError') {
+      return clearPair(seeOther(suspendedLoginPath(next)));
+    }
     logger.error({ err }, 'Session refresh failed');
     return seeOther(`${loginRedirectPath(next, '/')}&${LOGIN_RENEWAL_PARAM}=failed`);
   }
@@ -144,8 +150,8 @@ function clearPair(res: NextResponse): NextResponse {
   return res;
 }
 
-function refused() {
-  return clearPair(NextResponse.json({ error: 'Not authenticated' }, { status: 401 }));
+function refused(reason?: string) {
+  return clearPair(NextResponse.json({ error: 'Not authenticated', reason }, { status: 401 }));
 }
 
 export const GET = withRequestContext('auth/refresh', handleGet);

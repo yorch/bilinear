@@ -1,3 +1,4 @@
+import { readdirSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { translate } from '@/lib/i18n';
 import en from '@/lib/i18n/locales/en.json';
@@ -20,6 +21,21 @@ function lookup(dict: unknown, path: string): unknown {
     .split('.')
     .reduce<unknown>((n, k) => (n as Record<string, unknown> | undefined)?.[k], dict);
 }
+
+describe('AUDIT_ACTIONS', () => {
+  it('offers only actions that some server code writes', () => {
+    const sources = (readdirSync('src/server', { recursive: true }) as string[])
+      .concat(
+        (readdirSync('src/app/api', { recursive: true }) as string[]).map(f => `../app/api/${f}`),
+      )
+      .filter(
+        f => f.endsWith('.ts') && !f.endsWith('.test.ts') && !f.endsWith('audit-log.service.ts'),
+      )
+      .map(f => readFileSync(`src/server/${f}`, 'utf8'))
+      .join('\n');
+    expect(AUDIT_ACTIONS.filter(a => !sources.includes(`'${a}'`))).toEqual([]);
+  });
+});
 
 describe('auditActionLabel', () => {
   it('has a translation for every known action in every locale', () => {

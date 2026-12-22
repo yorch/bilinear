@@ -25,7 +25,6 @@ interface RoadmapProject {
 
 interface RoadmapMeta {
   description: string | null;
-  passwordHash: null;
   slug: string;
   title: string;
 }

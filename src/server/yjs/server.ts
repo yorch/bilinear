@@ -24,11 +24,22 @@
  *      `revalidateAccess` in a per-connection loop.
  */
 
+import { randomUUID } from 'node:crypto';
 import { type Connection, type onStoreDocumentPayload, Server } from '@hocuspocus/server';
 import * as Y from 'yjs';
+import {
+  COLLAB_LINEAGE,
+  COLLAB_META,
+  COLLAB_SEED_ANSWER,
+  COLLAB_SEED_REQUEST,
+  COLLAB_STALE_REASON,
+  COLLAB_TOKEN_SEPARATOR,
+} from '@/lib/collab';
+import { isProjectVisible } from '@/server/lib/entity-visibility';
 import { verifyWsTicket, type WsTicketPayload } from '@/server/lib/jwt';
 import { childLogger } from '@/server/lib/logger';
 import { prisma } from '@/server/lib/prisma';
+import { getSyncVisibility } from '@/server/lib/sync-visibility';
 import { checkSessionValidity, getTeamRole, ssoRequiredFor } from '@/server/middleware/auth';
 import type { PrismaClient } from '../../generated/prisma';
 import { HtmlBaseline, hashHtml, packState, usableState } from './collab-state';
@@ -41,7 +52,7 @@ const log = childLogger({ module: 'yjs' });
 const REAUTH_SWEEP_INTERVAL_MS = 60_000;
 
 // Context stamped by onAuthenticate and forwarded to subsequent hooks.
-type HookContext = { orgId: string; ssoExempt: boolean; userId: string };
+type HookContext = { lineage?: string; orgId: string; ssoExempt: boolean; userId: string };
 
 // Document naming: "issue:<uuid>" or "document:<uuid>" (document type reserved
 // for when Document.contentState is added in a follow-up migration).
@@ -73,9 +84,28 @@ export interface RevalidateResult {
   valid: boolean;
 }
 
-type EntityAccessPrisma = Pick<PrismaClient, 'teamMemberRole' | 'teamMembership'>;
+type EntityAccessPrisma = Pick<
+  PrismaClient,
+  'project' | 'team' | 'teamMemberRole' | 'teamMembership'
+>;
 type IssueEntityRow = { assigneeId: string | null; creatorId: string | null; teamId: string };
-type DocEntityRow = { teamId: string | null };
+type DocEntityRow = { projectId: string | null; teamId: string | null };
+
+/** A project behind private teams takes the documents attached to it along. */
+async function canSeeProject(
+  prismaClient: EntityAccessPrisma,
+  projectId: string | null,
+  orgId: string,
+  userId: string,
+): Promise<boolean> {
+  return (
+    !projectId ||
+    isProjectVisible(
+      await getSyncVisibility(prismaClient as PrismaClient, userId, orgId),
+      projectId,
+    )
+  );
+}
 
 /**
  * The part of the accessibility check that depends on which user is asking:
@@ -109,6 +139,9 @@ async function checkEntityAccessForUser(
   const doc = entity as DocEntityRow | null;
   if (!doc) {
     return { reason: 'document not found or archived', valid: false };
+  }
+  if (!(await canSeeProject(prismaClient, doc.projectId, orgId, userId))) {
+    return { reason: "no longer has access to this document's project", valid: false };
   }
   if (doc.teamId) {
     const role = await getTeamRole(prismaClient as PrismaClient, doc.teamId, userId, orgId);
@@ -146,6 +179,8 @@ export async function revalidateAccess(
     | 'issue'
     | 'organization'
     | 'organizationMember'
+    | 'project'
+    | 'team'
     | 'teamMemberRole'
     | 'teamMembership'
     | 'user'
@@ -193,7 +228,7 @@ export async function revalidateAccess(
   }
 
   const doc = await prismaClient.document.findFirst({
-    select: { teamId: true },
+    select: { projectId: true, teamId: true },
     where: { archivedAt: null, id: parsed.id, organizationId: orgId },
   });
   return checkEntityAccessForUser(prismaClient, parsed, doc, orgId, userId);
@@ -227,6 +262,8 @@ export async function revalidateRoomAccess(
     | 'issue'
     | 'organization'
     | 'organizationMember'
+    | 'project'
+    | 'team'
     | 'teamMemberRole'
     | 'teamMembership'
     | 'user'
@@ -260,7 +297,7 @@ export async function revalidateRoomAccess(
           where: { archivedAt: null, id: parsed.id, organizationId: orgId },
         })
       : prismaClient.document.findFirst({
-          select: { teamId: true },
+          select: { projectId: true, teamId: true },
           where: { archivedAt: null, id: parsed.id, organizationId: orgId },
         }),
     // A room is always one org, so the whole room's memberships come back in
@@ -319,6 +356,60 @@ function noteWriter(document: object, ctx: Partial<HookContext> | undefined): vo
 
 const baselines = new WeakMap<object, HtmlBaseline>();
 
+// ─── Seeding ────────────────────────────────────────────────────────────────
+// Only the editor can turn stored HTML into a Yjs document, so a room without a
+// state is filled by a client. One client at a time: two that both filled it
+// would write the text twice.
+type SeedTurn = { owner: Connection | null; waiting: Set<Connection> };
+const seedTurns = new WeakMap<object, SeedTurn>();
+
+const isUnfilled = (document: Y.Doc) => document.getXmlFragment('default').length === 0;
+
+async function readHtml(parsed: { id: string; type: 'document' | 'issue' }): Promise<string> {
+  const where = { id: parsed.id };
+  if (parsed.type === 'issue') {
+    const row = await prisma.issue.findUnique({ select: { description: true }, where });
+    return row?.description ?? '';
+  }
+  const row = await prisma.document.findUnique({ select: { content: true }, where });
+  return row?.content ?? '';
+}
+
+/** Hands the stored text to the next client waiting to fill the room. */
+async function giveSeedTurn(document: Y.Doc, documentName: string): Promise<void> {
+  const parsed = parseDocName(documentName);
+  const turn = seedTurns.get(document);
+  if (!parsed || !turn || turn.owner || !isUnfilled(document)) {
+    return;
+  }
+  const [next] = turn.waiting;
+  if (!next) {
+    return;
+  }
+  turn.waiting.delete(next);
+  turn.owner = next;
+  let html: string;
+  try {
+    html = await readHtml(parsed);
+  } catch (err) {
+    // The clients stop waiting by themselves.
+    log.error({ documentName, err }, 'Could not read the stored text to fill a room');
+    turn.owner = null;
+    return;
+  }
+  if (turn.owner !== next) {
+    return; // Left meanwhile; `onDisconnect` passed the turn on.
+  }
+  // The text the room starts from is what was read here, not at load.
+  baselines.set(document, new HtmlBaseline(hashHtml(html)));
+  next.sendStateless(`${COLLAB_SEED_ANSWER}${html}`);
+  if (!html) {
+    // Nothing to write, so there is no turn to hold.
+    turn.owner = null;
+    await giveSeedTurn(document, documentName);
+  }
+}
+
 /** Short enough for a last attempt within the shutdown deadline in `index.ts`. */
 const STORE_RETRY_MS = 5_000;
 /** Documents whose last store failed. They must not be unloaded. */
@@ -351,11 +442,17 @@ export const server = new Server<HookContext>({
   // cached per connection for MESSAGE_REVALIDATE_TTL_MS so typing does not cost
   // a DB round-trip per keystroke; the store-time check below is the fresh,
   // uncached backstop. Throwing makes Hocuspocus close the connection.
-  async beforeHandleMessage({ connection, context, documentName }) {
+  async beforeHandleMessage({ connection, context, document, documentName }) {
     const parsed = parseDocName(documentName);
-    const { orgId, userId } = (context ?? {}) as Partial<HookContext>;
+    const { lineage, orgId, userId } = (context ?? {}) as Partial<HookContext>;
     if (!(parsed && orgId && userId)) {
       return;
+    }
+    // Before anything of the client's is applied.
+    if (lineage && lineage !== document.getMap(COLLAB_META).get(COLLAB_LINEAGE)) {
+      log.info({ documentName, userId }, 'YJS client holds another history of this document');
+      connection.close({ code: 4409, reason: COLLAB_STALE_REASON });
+      throw new Error(COLLAB_STALE_REASON);
     }
     const now = Date.now();
     let cached = messageChecks.get(connection);
@@ -399,9 +496,10 @@ export const server = new Server<HookContext>({
       throw new Error('Missing authentication token');
     }
 
+    const [ticket, lineage] = token.split(COLLAB_TOKEN_SEPARATOR);
     let claims: WsTicketPayload;
     try {
-      claims = await verifyWsTicket(token);
+      claims = await verifyWsTicket(ticket);
     } catch {
       log.warn({ documentName }, 'YJS connection rejected: invalid token');
       throw new Error('Invalid or expired token');
@@ -453,13 +551,20 @@ export const server = new Server<HookContext>({
       }
     } else {
       const doc = await prisma.document.findFirst({
-        select: { id: true, teamId: true },
+        select: { id: true, projectId: true, teamId: true },
         where: { archivedAt: null, id: parsed.id, organizationId: claims.orgId },
       });
       if (!doc) {
         log.warn(
           { documentName, orgId: claims.orgId },
           'YJS connection rejected: document not found',
+        );
+        throw new Error('Not found');
+      }
+      if (!(await canSeeProject(prisma, doc.projectId, claims.orgId, claims.userId))) {
+        log.warn(
+          { documentName, orgId: claims.orgId, userId: claims.userId },
+          "YJS connection rejected: cannot see this document's project",
         );
         throw new Error('Not found');
       }
@@ -490,6 +595,7 @@ export const server = new Server<HookContext>({
 
     // Stamp context so downstream hooks can read orgId/userId without
     // re-verifying the token.
+    context.lineage = lineage;
     context.orgId = claims.orgId;
     context.ssoExempt = claims.ssoExempt;
     context.userId = claims.userId;
@@ -503,7 +609,19 @@ export const server = new Server<HookContext>({
     baselines.get(document)?.noteContent(document);
   },
 
-  async onDisconnect({ documentName, context }) {
+  async onDisconnect({ document, documentName, context, socketId }) {
+    const turn = seedTurns.get(document);
+    if (turn) {
+      for (const connection of turn.waiting) {
+        if (connection.socketId === socketId) {
+          turn.waiting.delete(connection);
+        }
+      }
+      if (turn.owner?.socketId === socketId) {
+        turn.owner = null;
+        void giveSeedTurn(document, documentName);
+      }
+    }
     log.info({ documentName, userId: (context as HookContext)?.userId }, 'YJS client disconnected');
   },
 
@@ -535,7 +653,7 @@ export const server = new Server<HookContext>({
       html = doc?.content;
     }
 
-    // An empty room is seeded from the HTML by the first client, and a used
+    // An empty room is seeded from the HTML by one client, and a used
     // state agrees with it, so the current HTML is this room's starting point.
     const baseline = new HtmlBaseline(hashHtml(html));
     baselines.set(document, baseline);
@@ -543,6 +661,12 @@ export const server = new Server<HookContext>({
     const update = usableState(stateBytes, html);
     if (update) {
       Y.applyUpdate(document, update);
+    }
+    const meta = document.getMap(COLLAB_META);
+    if (!meta.has(COLLAB_LINEAGE)) {
+      meta.set(COLLAB_LINEAGE, randomUUID());
+    }
+    if (update) {
       baseline.noteContent(document);
       log.debug({ bytes: update.length, documentName }, 'Loaded YJS state from DB');
     } else if (stateBytes?.length) {
@@ -553,6 +677,19 @@ export const server = new Server<HookContext>({
         'No stored YJS state — client will seed on first connect',
       );
     }
+  },
+
+  // An editor that found the room empty asks for the text to put in.
+  async onStateless({ connection, document, documentName, payload }) {
+    if (payload !== COLLAB_SEED_REQUEST || connection.readOnly) {
+      return;
+    }
+    const turn = seedTurns.get(document) ?? { owner: null, waiting: new Set<Connection>() };
+    seedTurns.set(document, turn);
+    if (turn.owner !== connection) {
+      turn.waiting.add(connection);
+    }
+    await giveSeedTurn(document, documentName);
   },
 
   // ─── Store ────────────────────────────────────────────────────────────────

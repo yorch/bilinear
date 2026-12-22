@@ -1,4 +1,5 @@
 import { redirect } from 'next/navigation';
+import { noAccessPath } from '@/lib/no-access';
 import { ssoLoginPath } from '@/lib/sso-login';
 import { readSessionClaim } from '@/server/lib/session-claim';
 import { UserService } from '@/server/services/user.service';
@@ -44,6 +45,13 @@ export default async function RootPage() {
   const gate = claim.impersonatorId ? null : await userService.findSsoGate(claim.userId);
   if (gate) {
     redirect(ssoLoginPath({ org: gate.urlKey, reason: 'required' }));
+  }
+
+  // Someone whose only workspace was suspended needs to hear that, not a form
+  // for creating another one.
+  const suspendedKey = await userService.findSuspendedOrgKey(claim.userId);
+  if (suspendedKey) {
+    redirect(noAccessPath(suspendedKey));
   }
 
   // Authenticated but no workspace they can enter — send to onboarding

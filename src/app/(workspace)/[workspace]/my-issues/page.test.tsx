@@ -114,6 +114,7 @@ vi.mock('@/providers/store-provider', () => ({
     workflowStateStore: {
       all: STATES,
       findByTeamId: (id: string) => STATES.filter(s => s.teamId === id),
+      forIssues: (id: string) => STATES.filter(s => s.teamId === id),
       pool: new Map(),
     },
   }),

@@ -1,6 +1,7 @@
 import type { Issue } from '../../generated/prisma';
 import { toDateOnly } from '../lib/date-only';
 import { childLogger } from '../lib/logger';
+import { newlyMentionedUserIds } from '../lib/rich-text';
 import type { AutomationService, TriggerEvent } from './automation.service';
 import type {
   IssueChange,
@@ -34,7 +35,10 @@ export interface IssueUpdateDeps {
   issueActivity: Pick<IssueActivityService, 'createMany'>;
   notification: Pick<
     NotificationService,
-    'autoSubscribeMany' | 'createForIssueAssignments' | 'createForStatusChanges'
+    | 'autoSubscribeMany'
+    | 'createForIssueAssignments'
+    | 'createForStatusChanges'
+    | 'notifyDescriptionMentions'
   >;
   sync: Pick<SyncService, 'publish' | 'recordSyncAction'>;
   webhook: Pick<WebhookService, 'dispatchEvents' | 'isTeamPrivate'>;
@@ -210,6 +214,24 @@ export async function runIssueUpdateEffects(
       ...assigned.map(a => ({ issueId: a.issue.id, userId: a.assigneeId })),
     ]);
     await deps.notification.createForIssueAssignments(orgId, actorId, assigned);
+  });
+
+  background('mentions', async () => {
+    for (const { after, before } of changes) {
+      const mentioned =
+        after.description === before.description
+          ? []
+          : newlyMentionedUserIds(before.description, after.description);
+      if (mentioned.length > 0) {
+        await deps.notification.notifyDescriptionMentions({
+          actorId,
+          description: after.description ?? '',
+          issue: after,
+          mentionedUserIds: mentioned,
+          orgId,
+        });
+      }
+    }
   });
 
   background('webhook', async () => {

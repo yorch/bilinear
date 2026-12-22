@@ -17,6 +17,7 @@ let stored: {
   userId: string;
 }[] = [];
 let failRead = false;
+let beforeUpdate = async () => {};
 vi.mock('./db', () => ({
   db: {
     pendingTransactions: {
@@ -24,6 +25,7 @@ vi.mock('./db', () => ({
       delete: (...args: unknown[]) => dbMocks.delete(...args),
       put: (...args: unknown[]) => dbMocks.put(...args),
       update: async (id: string, changes: object) => {
+        await beforeUpdate();
         stored = stored.map(r => (r.id === id ? { ...r, ...changes } : r));
       },
       where: () => {
@@ -77,6 +79,7 @@ describe('TransactionQueue', () => {
     dbMocks.bulkDelete.mockClear();
     stored = [];
     failRead = false;
+    beforeUpdate = async () => {};
   });
 
   afterEach(() => {
@@ -98,6 +101,27 @@ describe('TransactionQueue', () => {
     expect(onError).not.toHaveBeenCalled();
     expect(TransactionQueue.getPendingIds().size).toBe(0);
     expect(dbMocks.delete).toHaveBeenCalledTimes(1);
+  });
+
+  it('adds `lateInput` only to a write that is held up or replayed', async () => {
+    gqlMock.mockResolvedValue({ data: {} });
+    const lateInput = { textBase: 'old' };
+    const queue = new TransactionQueue();
+    queue.enqueue('m', { id: '1', input: { text: 'new' } }, undefined, { lateInput });
+    await flushMicrotasks();
+    expect(gqlMock).toHaveBeenLastCalledWith('m', { id: '1', input: { text: 'new' } });
+
+    const row = dbMocks.put.mock.calls[0][0];
+    // A reload: the page that comes back does not know what the last one sent.
+    TransactionQueue.__reset();
+    TransactionQueue.setActiveSession({ orgId: 'org-1', userId: 'user-1' });
+    stored = [{ ...row, createdAt: Date.now() - 3_600_000, tabId: 'closed' }];
+    await TransactionQueue.hydrate({ orgId: 'org-1', userId: 'user-1' });
+    await vi.waitFor(() => expect(gqlMock).toHaveBeenCalledTimes(2));
+    expect(gqlMock).toHaveBeenLastCalledWith('m', {
+      id: '1',
+      input: { text: 'new', textBase: 'old' },
+    });
   });
 
   it('treats GraphQL application errors as permanent: drops the tx and calls onError', async () => {
@@ -292,6 +316,48 @@ describe('TransactionQueue', () => {
     expect(onError).toHaveBeenCalledTimes(1);
   });
 
+  describe('a create', () => {
+    const create = { input: { id: 'new', stateId: 'todo', title: 'Draft' } };
+
+    it('marks its row as pending', () => {
+      TransactionQueue.pause();
+      new TransactionQueue().enqueue('mutation create', create);
+      expect([...TransactionQueue.getPendingIds()]).toEqual(['new']);
+    });
+
+    it('takes the writes to its row along when refused, and hands their edits back', async () => {
+      gqlMock.mockImplementation(async (mutation: string) =>
+        mutation === 'mutation create' ? { errors: [{ message: 'No such status' }] } : { data: {} },
+      );
+      const onError = vi.fn();
+      const laterError = vi.fn();
+      const queue = new TransactionQueue();
+      queue.enqueue('mutation create', structuredClone(create), { onError });
+      queue.enqueue(
+        'mutation update',
+        { id: 'new', input: { stateId: 'doing' } },
+        { onError: laterError },
+      );
+      queue.enqueue('mutation bulk', { ids: ['new', 'other'], input: { priority: 2 } });
+      queue.enqueue('mutation relate', { input: { issueId: 'new', relatedIssueId: 'other' } });
+      queue.enqueue('mutation child', { input: { id: 'child', parentId: 'new', title: 'Child' } });
+      queue.enqueue('mutation unrelated', { id: 'other', input: { title: 'x' } });
+      await vi.waitFor(() => expect(TransactionQueue.pendingCount()).toBe(0));
+
+      expect(gqlMock.mock.calls.map(c => [c[0], c[1].ids ?? null])).toEqual([
+        ['mutation create', null],
+        ['mutation bulk', ['other']],
+        ['mutation child', null],
+        ['mutation unrelated', null],
+      ]);
+      expect(laterError).not.toHaveBeenCalled();
+      expect(onError).toHaveBeenCalledTimes(1);
+      expect(onError.mock.calls[0][1]).toEqual({
+        input: { id: 'new', priority: 2, stateId: 'doing', title: 'Draft' },
+      });
+    });
+  });
+
   describe('sessions', () => {
     const me = { orgId: 'org-1', userId: 'user-1' };
     const row = (id: string, createdAt: string, session = me) => ({
@@ -372,11 +438,73 @@ describe('TransactionQueue', () => {
       expect(sent()).toEqual(['mutation orphan']);
     });
 
+    it('does not send its own write again when it goes out during a takeover', async () => {
+      let answer: (value: unknown) => void = () => {};
+      gqlMock.mockReturnValueOnce(
+        new Promise(resolve => {
+          answer = resolve;
+        }),
+      );
+      gqlMock.mockResolvedValue({ data: {} });
+      new TransactionQueue().enqueue('mutation own', { id: 'a' });
+      await settle();
+      stored = [dbMocks.put.mock.calls[0][0], { ...row('orphan', '2026-01-02'), tabId: 'gone' }];
+      // The rows have been read; the takeover is still writing its claim.
+      beforeUpdate = async () => {
+        answer({ data: {} });
+        await settle();
+      };
+      await TransactionQueue.hydrate(me);
+      await settle();
+      expect(sent()).toEqual(['mutation own', 'mutation orphan']);
+    });
+
     it('counts writes that carry no id', async () => {
       TransactionQueue.pause();
-      new TransactionQueue().enqueue('mutation create', { input: { id: 'new' } });
+      new TransactionQueue().enqueue('mutation reorder', { input: { order: [] } });
       expect(TransactionQueue.getPendingIds().size).toBe(0);
       expect(TransactionQueue.pendingCount()).toBe(1);
+    });
+
+    it('takes over the writes of a tab that was opened later, without a reload', async () => {
+      gqlMock.mockResolvedValue({ data: {} });
+      await TransactionQueue.hydrate(me);
+      await settle();
+      let close: () => void = () => {};
+      await new Promise<void>(resolve => {
+        void navigator.locks.request('bilinear:queue-tab:late', () => {
+          resolve();
+          return new Promise<void>(done => {
+            close = done;
+          });
+        });
+      });
+      const channel = new BroadcastChannel('bilinear:queue-tabs');
+      channel.postMessage('late');
+      await vi.waitFor(async () => {
+        const { pending } = await navigator.locks.query();
+        expect(pending?.map(l => l.name)).toContain('bilinear:queue-tab:late');
+      });
+      stored = [{ ...row('offline-create', '2026-01-03'), tabId: 'late' }];
+      expect(sent()).toEqual([]);
+
+      close();
+      await vi.waitFor(() => expect(sent()).toEqual(['mutation offline-create']));
+      channel.close();
+    });
+
+    it('announces itself to the tabs already open', async () => {
+      const channel = new BroadcastChannel('bilinear:queue-tabs');
+      const heard: unknown[] = [];
+      channel.onmessage = event => heard.push(event.data);
+      vi.resetModules();
+      const tab = (await import('./transaction-queue')).TransactionQueue;
+      tab.setActiveSession(me);
+      await vi.waitFor(() => expect(heard).toEqual([expect.any(String)]));
+      const { held } = await navigator.locks.query();
+      expect(held?.map(l => l.name)).toContain(`bilinear:queue-tab:${heard[0]}`);
+      channel.close();
+      tab.__reset();
     });
 
     it('can hydrate again after a failed read', async () => {

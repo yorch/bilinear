@@ -22,6 +22,7 @@ interface Attachment {
 
 interface FileAttachmentsProps {
   issueId: string;
+  readOnly?: boolean;
 }
 
 async function fetchIssueFiles(issueId: string): Promise<Attachment[]> {
@@ -45,7 +46,7 @@ async function deleteFile(fileId: string): Promise<void> {
   );
 }
 
-export function FileAttachments({ issueId }: FileAttachmentsProps) {
+export function FileAttachments({ issueId, readOnly = false }: FileAttachmentsProps) {
   const t = useTranslations();
   const { formatFileSize } = useFormatters();
   const [uploading, setUploading] = useState(false);
@@ -107,22 +108,24 @@ export function FileAttachments({ issueId }: FileAttachmentsProps) {
       <div className="mb-2">
         <SectionHeader
           action={
-            <SectionAddButton
-              disabled={uploading}
-              icon={
-                uploading ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <Paperclip className="h-3.5 w-3.5" />
-                )
-              }
-              label={
-                uploading
-                  ? t('issueDetail.attachments.uploading')
-                  : t('issueDetail.attachments.attach')
-              }
-              onClick={() => inputRef.current?.click()}
-            />
+            !readOnly && (
+              <SectionAddButton
+                disabled={uploading}
+                icon={
+                  uploading ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Paperclip className="h-3.5 w-3.5" />
+                  )
+                }
+                label={
+                  uploading
+                    ? t('issueDetail.attachments.uploading')
+                    : t('issueDetail.attachments.attach')
+                }
+                onClick={() => inputRef.current?.click()}
+              />
+            )
           }
           count={attachments.length}
           title={t('issueDetail.attachments.title')}
@@ -153,17 +156,19 @@ export function FileAttachments({ issueId }: FileAttachmentsProps) {
                 {att.name}
               </a>
               <span className="shrink-0 text-muted-foreground">{formatFileSize(att.size)}</span>
-              <button
-                aria-label={t('issueDetail.attachments.removeAttachment')}
-                className={cn(
-                  'text-muted-foreground hover:text-danger-subtle-foreground',
-                  TOUCH_TARGET,
-                )}
-                onClick={() => setPendingDelete(att)}
-                type="button"
-              >
-                <Trash2 className="h-3 w-3" />
-              </button>
+              {!readOnly && (
+                <button
+                  aria-label={t('issueDetail.attachments.removeAttachment')}
+                  className={cn(
+                    'text-muted-foreground hover:text-danger-subtle-foreground',
+                    TOUCH_TARGET,
+                  )}
+                  onClick={() => setPendingDelete(att)}
+                  type="button"
+                >
+                  <Trash2 className="h-3 w-3" />
+                </button>
+              )}
             </li>
           ))}
         </ul>

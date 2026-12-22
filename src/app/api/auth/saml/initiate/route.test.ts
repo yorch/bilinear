@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const findOrg = vi.fn();
 const getConfig = vi.fn();
 const checkFixedWindow = vi.fn();
+const extractAuthContext = vi.fn();
 
 vi.mock('@/server/lib/env', () => ({ env: { APP_URL: 'https://app.test' } }));
 vi.mock('@/server/lib/prisma', () => ({
@@ -18,11 +19,17 @@ vi.mock('@/server/lib/request-security', () => ({
   rateLimitKeyIp: () =>
     trustedIp ? { ip: trustedIp, known: true } : { ip: 'unknown-ip', known: false },
 }));
+vi.mock('@/server/middleware/auth', () => ({
+  extractAuthContext: (...a: unknown[]) => extractAuthContext(...a),
+}));
 vi.mock('@/server/middleware/rate-limit', () => ({
   checkFixedWindow: (...a: unknown[]) => checkFixedWindow(...a),
 }));
 vi.mock('@/server/services/saml.service', () => ({
   SamlService: class {
+    allowTestRun(orgId: string) {
+      return Promise.resolve(`nonce-for-${orgId}`);
+    }
     getConfig(...a: unknown[]) {
       return getConfig(...a);
     }
@@ -36,7 +43,8 @@ vi.mock('@/server/services/saml.service', () => ({
 import { GET } from './route';
 
 const req = (qs: string) =>
-  new NextRequest(`https://app.test/api/auth/saml/initiate?${qs}`) as NextRequest;
+  // The container's own address, as behind a proxy: redirects must not use it.
+  new NextRequest(`http://0.0.0.0:3000/api/auth/saml/initiate?${qs}`) as NextRequest;
 
 describe('GET /api/auth/saml/initiate', () => {
   beforeEach(() => {
@@ -113,6 +121,36 @@ describe('GET /api/auth/saml/initiate', () => {
     };
     expect(await relay('org=acme&test=1')).toMatchObject({ orgKey: 'acme', test: true });
     expect(await relay('org=acme')).not.toHaveProperty('test');
+  });
+
+  describe('testing settings that are not enabled', () => {
+    const OWNER = { apiKeyScopes: null, impersonatorId: null, orgId: 'o1', orgRole: 'owner' };
+    const draft = { enabled: false, idpSsoUrl: 'https://idp.test/sso' };
+
+    it('lets an owner through, with a one-time permission in the relay state', async () => {
+      extractAuthContext.mockResolvedValue(OWNER);
+      const { location } = await outcome('org=acme&test=1', { id: 'o1' }, draft);
+      const state = new URL(location as string).searchParams.get('RelayState') as string;
+      expect(JSON.parse(Buffer.from(state, 'base64url').toString()).test).toBe('nonce-for-o1');
+    });
+
+    it.each([
+      ['an admin', { orgRole: 'admin' }],
+      ['an owner of another workspace', { orgId: 'o2' }],
+      ['an impersonating platform admin', { impersonatorId: 'p' }],
+      ['an API key', { apiKeyScopes: [] }],
+      ['nobody', { orgId: null, orgRole: null }],
+    ])('answers %s as if there were no SSO', async (_who, over) => {
+      extractAuthContext.mockResolvedValue({ ...OWNER, ...over });
+      const { location } = await outcome('org=acme&test=1', { id: 'o1' }, draft);
+      expect(location).toBe('https://app.test/login?sso=unavailable');
+    });
+
+    it('does not let an owner start a real sign-in from them', async () => {
+      extractAuthContext.mockResolvedValue(OWNER);
+      const { location } = await outcome('org=acme', { id: 'o1' }, draft);
+      expect(location).toBe('https://app.test/login?sso=unavailable');
+    });
   });
 
   it('treats an unusable stored IdP URL, and a suspended workspace, as unavailable', async () => {

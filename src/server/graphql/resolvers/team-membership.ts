@@ -1,10 +1,42 @@
 import { GraphQLError } from 'graphql';
-import { requireAuth } from '../../middleware/auth';
+import { requireAuth, requireOrgNotGuest } from '../../middleware/auth';
 import type { GraphQLContext } from '../context';
 import { requireTeamManager } from '../team-access';
 
 export const teamMembershipResolvers = {
   Mutation: {
+    /** Join a public team yourself. Everyone else is added by a manager. */
+    teamJoin: async (_parent: unknown, { teamId }: { teamId: string }, ctx: GraphQLContext) => {
+      requireOrgNotGuest(ctx);
+      const team = await ctx.services.team.findById(teamId);
+      // A private team answers as a missing one: its existence is not public.
+      if (!team || team.organizationId !== ctx.orgId || team.archivedAt || team.private) {
+        throw new GraphQLError('Team not found', { extensions: { code: 'NOT_FOUND' } });
+      }
+      // The role row outlives a membership. Someone a manager made a guest of
+      // this team must not shed that by leaving and joining again.
+      const role = await ctx.loaders.roleByTeamUser.load(`${teamId}::${ctx.userId}`);
+      if (role === 'guest') {
+        throw new GraphQLError('Guests are added to a team by its owner or an admin', {
+          extensions: { code: 'FORBIDDEN' },
+        });
+      }
+      const [teamMembership] = await ctx.services.team.joinTeams(ctx.orgId, ctx.userId, [teamId]);
+      if (!teamMembership) {
+        throw new GraphQLError('You are already a member of this team', {
+          extensions: { code: 'BAD_USER_INPUT' },
+        });
+      }
+      const sync = await ctx.services.sync.createSyncAction(
+        ctx.orgId,
+        'I',
+        'TeamMembership',
+        teamMembership.id,
+        teamMembership,
+      );
+      return { lastSyncId: sync.id.toString(), success: true, teamMembership };
+    },
+
     teamMembershipCreate: async (
       _parent: unknown,
       {

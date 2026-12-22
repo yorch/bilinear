@@ -52,7 +52,7 @@ export class AuthService {
     private userService: UserService,
   ) {}
 
-  async sendMagicLink(email: string): Promise<EmailLoginPayload> {
+  async sendMagicLink(email: string, next?: string | null): Promise<EmailLoginPayload> {
     // Use a cryptographically secure RNG — Math.random() is not a CSPRNG.
     const code = String(crypto.randomInt(100000, 1000000));
     // Store a hash of the code so a DB compromise doesn't yield valid codes.
@@ -102,7 +102,7 @@ export class AuthService {
 
     // Localize to a returning user's saved preference; brand-new accounts have
     // no stored locale yet, so they fall back to the app default.
-    await sendMagicLinkEmail(email, code, user?.locale);
+    await sendMagicLinkEmail(email, code, user?.locale, next);
 
     return { success: true };
   }
@@ -484,6 +484,16 @@ export class AuthService {
     existingFamilyId?: string | null,
     ssoOrgId?: string | null,
   ): Promise<AuthPayload> {
+    // Every way of getting a session ends here, and by now the caller has proved
+    // who they are, so saying "suspended" tells nobody else that the account exists.
+    const user = await this.prisma.user.findUnique({
+      select: { active: true },
+      where: { id: userId },
+    });
+    if (user?.active === false) {
+      throw new AccountSuspendedError();
+    }
+
     // `undefined` means "work out where this user belongs" (login). An empty
     // string means "deliberately org-less" (they just left their last
     // workspace) and must NOT be re-derived, or leaving would hand back a
@@ -544,6 +554,13 @@ export class InvalidCodeError extends Error {
   constructor() {
     super('Invalid or expired verification code');
     this.name = 'InvalidCodeError';
+  }
+}
+
+export class AccountSuspendedError extends Error {
+  constructor() {
+    super('This account has been suspended');
+    this.name = 'AccountSuspendedError';
   }
 }
 

@@ -508,4 +508,49 @@ describe('UserService', () => {
       expect(res.changed).toBe(false);
     });
   });
+
+  describe('explainAccess', () => {
+    const org = { archivedAt: null, id: 'org-1', members: [], name: 'Acme', suspendedAt: null };
+
+    it('gives an outsider the same answer whether or not the workspace exists', async () => {
+      prisma.auditLogEntry.findFirst.mockResolvedValue(null);
+      for (const row of [null, org, { ...org, suspendedAt: new Date() }]) {
+        prisma.organization.findUnique.mockResolvedValue(row);
+        expect(await service.explainAccess('u1', 'acme')).toEqual({ status: 'unknown' });
+      }
+    });
+
+    it('tells a removed member, looking the removal up by who was removed', async () => {
+      prisma.organization.findUnique.mockResolvedValue(org);
+      prisma.auditLogEntry.findFirst.mockResolvedValue({ id: 'a1' });
+      expect(await service.explainAccess('u1', 'acme')).toEqual({
+        name: 'Acme',
+        status: 'removed',
+      });
+      expect(prisma.auditLogEntry.findFirst.mock.calls[0][0].where).toEqual({
+        action: { in: ['member.removed', 'scim.user_deprovisioned'] },
+        organizationId: 'org-1',
+        resourceId: 'u1',
+      });
+    });
+
+    it('tells a member why it is closed to everyone', async () => {
+      const members = [{ id: 'm1' }];
+      prisma.organization.findUnique.mockResolvedValue({
+        ...org,
+        members,
+        suspendedAt: new Date(),
+      });
+      expect(await service.explainAccess('u1', 'acme')).toMatchObject({ status: 'suspended' });
+      prisma.organization.findUnique.mockResolvedValue({ ...org, members });
+      expect(await service.explainAccess('u1', 'acme')).toEqual({ status: 'open', urlKey: 'acme' });
+    });
+
+    it('keeps an SSO session from learning about other workspaces', async () => {
+      prisma.organization.findUnique.mockResolvedValue({ ...org, members: [{ id: 'm1' }] });
+      expect(await service.explainAccess('u1', 'acme', { ssoOrgId: 'org-2' })).toEqual({
+        status: 'unknown',
+      });
+    });
+  });
 });

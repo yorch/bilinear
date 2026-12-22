@@ -1,12 +1,13 @@
 'use client';
 
-import { ChevronDown, Trash2, X } from 'lucide-react';
+import { Trash2, X } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
 import { useMemo, useRef, useState } from 'react';
 import { IssueLink } from '@/components/issues/issue-link';
 import { IssuePicker } from '@/components/issues/issue-picker';
 import { InlineRetry } from '@/components/shared/inline-retry';
 import { SectionAddButton, SectionHeader } from '@/components/shared/section-header';
+import { SimpleSelect } from '@/components/ui/select';
 import { useOutsideClick } from '@/hooks/use-outside-click';
 import { useRetryableFetch } from '@/hooks/use-retryable-fetch';
 import { useTranslations } from '@/hooks/use-translations';
@@ -76,12 +77,14 @@ function getRelationTypeLabels(
 
 interface RelationsSectionProps {
   issueId: string;
+  readOnly?: boolean;
 }
 
 // ─── Main component ───────────────────────────────────────────────────────────
 
 export const RelationsSection = observer(function RelationsSection({
   issueId,
+  readOnly = false,
 }: RelationsSectionProps) {
   const t = useTranslations();
   const RELATION_TYPE_LABELS = useMemo(() => getRelationTypeLabels(t), [t]);
@@ -172,6 +175,7 @@ export const RelationsSection = observer(function RelationsSection({
     <div>
       <SectionHeader
         action={
+          !readOnly &&
           !showAddForm && (
             <SectionAddButton
               label={t('issueDetail.relations.addRelation')}
@@ -232,17 +236,19 @@ export const RelationsSection = observer(function RelationsSection({
                             {t('issueDetail.relations.unknownIssue')}
                           </span>
                         )}
-                        <button
-                          aria-label={t('issueDetail.relations.removeRelation')}
-                          className={cn(
-                            'flex items-center rounded p-0.5 text-muted-foreground opacity-0 transition-opacity hover:text-danger-subtle-foreground focus-visible:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100 max-md:opacity-100',
-                            TOUCH_TARGET,
-                          )}
-                          onClick={() => handleDelete(rel.id)}
-                          type="button"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
+                        {!readOnly && (
+                          <button
+                            aria-label={t('issueDetail.relations.removeRelation')}
+                            className={cn(
+                              'flex items-center rounded p-0.5 text-muted-foreground opacity-0 transition-opacity hover:text-danger-subtle-foreground focus-visible:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100 max-md:opacity-100',
+                              TOUCH_TARGET,
+                            )}
+                            onClick={() => handleDelete(rel.id)}
+                            type="button"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        )}
                       </li>
                     );
                   })}
@@ -277,10 +283,11 @@ function AddRelationForm({ onSubmit, onClose, issueId }: AddRelationFormProps) {
   const RELATION_TYPE_LABELS = useMemo(() => getRelationTypeLabels(t), [t]);
   const [type, setType] = useState<RelationType>('related');
   const [submitting, setSubmitting] = useState(false);
-  const [typeOpen, setTypeOpen] = useState(false);
-  const typeDropdownRef = useRef<HTMLDivElement>(null);
+  const formRef = useRef<HTMLDivElement>(null);
 
-  useOutsideClick(typeDropdownRef, () => setTypeOpen(false), typeOpen);
+  // The form, not the picker, decides what "outside" is: the relation type sits
+  // beside the open picker, and choosing it must not dismiss the form.
+  useOutsideClick(formRef, onClose);
 
   const handlePick = async (issue: DBIssue) => {
     if (submitting) {
@@ -295,46 +302,33 @@ function AddRelationForm({ onSubmit, onClose, issueId }: AddRelationFormProps) {
   };
 
   return (
-    <div className="mt-2 flex items-center gap-2 rounded-md border border-border p-3">
-      {/* Type selector */}
-      <div className="relative" ref={typeDropdownRef}>
-        <button
-          className="flex items-center gap-1 rounded border border-border bg-card px-2 py-1 text-xs text-muted-foreground hover:bg-muted"
-          onClick={() => setTypeOpen(o => !o)}
-          type="button"
-        >
-          {RELATION_TYPE_LABELS[type]}
-          <ChevronDown className="h-3 w-3" />
-        </button>
-        {typeOpen && (
-          <div className="absolute left-0 top-full z-10 mt-1 w-36 rounded-md border border-border bg-card py-1 shadow-e2">
-            {RELATION_TYPES.map(t => (
-              <button
-                className={cn(
-                  'w-full px-3 py-1.5 text-left text-xs hover:bg-accent',
-                  t === type ? 'text-brand' : 'text-foreground-secondary',
-                )}
-                key={t}
-                onClick={() => {
-                  setType(t);
-                  setTypeOpen(false);
-                }}
-                type="button"
-              >
-                {RELATION_TYPE_LABELS[t]}
-              </button>
-            ))}
-          </div>
-        )}
-      </div>
+    // biome-ignore lint/a11y/noStaticElementInteractions: Escape anywhere in the form dismisses it; the controls inside are the interactive elements
+    <div
+      className="mt-2 flex items-center gap-2 rounded-md border border-border p-3"
+      onKeyDown={e => {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation();
+          onClose();
+        }
+      }}
+      ref={formRef}
+    >
+      <SimpleSelect
+        ariaLabel={t('issueDetail.relations.typeLabel')}
+        className="w-36 shrink-0"
+        onChange={value => setType(value as RelationType)}
+        options={RELATION_TYPES.map(value => ({ label: RELATION_TYPE_LABELS[value], value }))}
+        value={type}
+      />
 
-      {/* Issue picker — auto-opens on mount so clicking "Add relation" goes
-          straight to search instead of requiring an extra click. */}
+      {/* Opens on mount so "Add relation" goes straight to search, and again
+          (via `key`) once a type is chosen. */}
       <IssuePicker
         disabled={submitting}
         excludeId={issueId}
         forceOpen
-        onClose={onClose}
+        key={type}
         onSelect={handlePick}
         triggerChildren={
           submitting ? t('issueDetail.relations.adding') : t('issueDetail.relations.pickIssue')

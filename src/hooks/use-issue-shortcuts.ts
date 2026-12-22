@@ -7,6 +7,14 @@ import { useTranslations } from '@/hooks/use-translations';
 import { toast } from '@/lib/toast';
 import { useStore } from '@/providers/store-provider';
 
+/** Copy an issue's identifier and say whether it worked. */
+export function copyIdentifier(identifier: string, t: ReturnType<typeof useTranslations>) {
+  navigator.clipboard
+    .writeText(identifier)
+    .then(() => toast.success(t('issues.idCopied', { identifier })))
+    .catch(() => toast.error(t('issueDetail.properties.copyFailed')));
+}
+
 interface UseIssueShortcutsOptions {
   /** Shortcuts are inert while false (e.g. before the issue has loaded). */
   enabled?: boolean;
@@ -74,13 +82,9 @@ export function useIssueShortcuts({
   useHotkeys(
     ['meta+.', 'ctrl+.'],
     () => {
-      if (!identifier) {
-        return;
+      if (identifier) {
+        copyIdentifier(identifier, t);
       }
-      navigator.clipboard
-        .writeText(identifier)
-        .then(() => toast.success(t('issues.idCopied', { identifier })))
-        .catch(() => toast.error(t('issueDetail.properties.copyFailed')));
     },
     { enabled: active && Boolean(identifier) },
     [active, identifier, t],

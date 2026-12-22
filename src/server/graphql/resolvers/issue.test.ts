@@ -468,7 +468,7 @@ describe('issueResolvers', () => {
       );
 
       await vi.waitFor(() =>
-        expect(ctx.prisma.notification.createMany).toHaveBeenCalledWith({
+        expect(ctx.prisma.notification.createManyAndReturn).toHaveBeenCalledWith({
           data: [expect.objectContaining({ type: 'ISSUE_ASSIGNED', userId: TEST_USER_2.id })],
         }),
       );
@@ -504,7 +504,7 @@ describe('issueResolvers', () => {
       );
 
       await vi.waitFor(() =>
-        expect(ctx.prisma.notification.createMany).toHaveBeenCalledWith(
+        expect(ctx.prisma.notification.createManyAndReturn).toHaveBeenCalledWith(
           expect.objectContaining({
             data: expect.arrayContaining([
               expect.objectContaining({ type: 'ISSUE_STATUS_CHANGED' }),
@@ -514,7 +514,7 @@ describe('issueResolvers', () => {
       );
     });
 
-    it('resolves a human identifier (ENG-1) through the org-scoped identifier lookup', async () => {
+    it('resolves a human identifier, in any case, through the org-scoped identifier lookup', async () => {
       ctx.prisma.issue.findFirst.mockResolvedValue(TEST_ISSUE);
       ctx.prisma.teamMembership.findUnique.mockResolvedValue({
         isOwner: false,
@@ -523,7 +523,7 @@ describe('issueResolvers', () => {
         userId: TEST_USER.id,
       });
 
-      const result = await issueResolvers.Query.issue(null, { id: 'ENG-1' }, ctx as never);
+      const result = await issueResolvers.Query.issue(null, { id: 'eng-1' }, ctx as never);
 
       expect(result).toEqual(TEST_ISSUE);
       // Never reaches `findUnique`, whose uuid column cast rejects the identifier.
@@ -793,6 +793,22 @@ describe('issueResolvers', () => {
       await expect(
         issueResolvers.Query.issue(null, { id: TEST_ISSUE.id }, ctx as never),
       ).rejects.toMatchObject({ extensions: { code: 'NOT_FOUND' } });
+    });
+
+    it('answers a hidden issue exactly like one that does not exist', async () => {
+      ctx.prisma.team.findMany.mockResolvedValue([
+        { id: TEST_ISSUE.teamId, memberships: [], organizationId: TEST_ORG.id },
+      ]);
+      ctx.prisma.teamMemberRole.findMany.mockResolvedValue([]);
+      const ask = async (found: object | null) => {
+        ctx.prisma.issue.findFirst.mockResolvedValue(found);
+        return issueResolvers.Query.issue(null, { id: 'PRV-1' }, ctx as never).catch(
+          (e: { extensions: object; message: string }) => [e.message, e.extensions],
+        );
+      };
+      const hidden = await ask(TEST_ISSUE);
+      expect(hidden).toEqual(['Issue not found', { code: 'NOT_FOUND' }]);
+      expect(hidden).toEqual(await ask(null));
     });
 
     it('throws FORBIDDEN when a guest requests an issue they neither created nor are assigned to', async () => {

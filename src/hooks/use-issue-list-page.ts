@@ -1,13 +1,15 @@
 'use client';
 
 import { runInAction } from 'mobx';
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { BoardGroupBy, BoardSwimlaneBy } from '@/components/issues/board-view';
 import type { OpenProperty } from '@/components/issues/issue-row';
 import type { ViewMode } from '@/components/issues/view-toggle';
 import { stepVisualOrder } from '@/components/issues/visual-order';
 import { useHotkeys } from '@/hooks/use-hotkeys';
 import { ISSUE_DELETE_MUTATION, useIssueRemoval } from '@/hooks/use-issue-removal';
+import { copyIdentifier } from '@/hooks/use-issue-shortcuts';
+import { useIssueUpdate } from '@/hooks/use-issue-update';
 import { useTranslations } from '@/hooks/use-translations';
 import { ISSUE_ARCHIVE_MUTATION } from '@/lib/graphql-queries';
 import { toIssueDetail } from '@/lib/issue-mappers';
@@ -83,14 +85,19 @@ function isLargeViewport(): boolean {
  * and the overlay rendered identical markup.
  *
  * The URL still has to change — the whole point is that an open issue is
- * copyable, and reloading it lands on the full page. `history.replaceState` is
- * what does that without asking the router to render anything; Next integrates
- * with the native History API, so back/forward keep working.
+ * copyable, and reloading it lands on the full page. The History API does that
+ * without asking the router to render anything (Next copies its own state into
+ * the entry). Opening pushes an entry, so the browser's Back closes the panel;
+ * going from one open issue to another replaces it.
+ *
+ * The entry names its issue, which is how the panel follows Back and Forward,
+ * and how the list knows to reopen it when Back returns from another page.
  */
-function syncUrl(href: string): void {
-  if (typeof window !== 'undefined') {
-    window.history.replaceState(null, '', href);
-  }
+const OPEN_ISSUE_STATE_KEY = 'bilinearOpenIssue';
+
+function openIssueInHistory(): string | null {
+  const id = (window.history.state as Record<string, unknown> | null)?.[OPEN_ISSUE_STATE_KEY];
+  return typeof id === 'string' ? id : null;
 }
 
 /**
@@ -111,11 +118,16 @@ export function useIssueListPage({
 }: UseIssueListPageOptions) {
   const t = useTranslations();
 
-  const { issueStore, labelStore, teamStore } = useStore();
+  const { issueStore, labelStore, teamStore, userStore } = useStore();
+  const updateIssue = useIssueUpdate();
   const txQueue = useMemo(() => new TransactionQueue(), []);
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [detailIssueId, setDetailIssueId] = useState<string | null>(null);
+  // The same value for the handlers, which can run twice before a render.
+  const detailIdRef = useRef<string | null>(null);
+  // Set from asking the browser to go back until it has.
+  const goingBackRef = useRef(false);
   const [openProperty, setOpenProperty] = useState<OpenProperty>(null);
   const [viewMode, setViewMode] = useState<ViewMode>(initialViewMode ?? 'list');
   const [boardGroupBy, setBoardGroupBy] = useState<BoardGroupBy>(initialBoardGroupBy ?? 'status');
@@ -141,31 +153,83 @@ export function useIssueListPage({
   const listActive = detailIssue === null;
   const [detailOpenProperty, setDetailOpenProperty] = useState<OpenProperty>(null);
 
+  const showDetail = useCallback((id: string | null, property: OpenProperty = null) => {
+    detailIdRef.current = id;
+    setDetailIssueId(id);
+    setDetailOpenProperty(property);
+  }, []);
+
+  const writeOpenIssue = useCallback(
+    (id: string) => {
+      const state = { [OPEN_ISSUE_STATE_KEY]: id };
+      if (openIssueInHistory()) {
+        window.history.replaceState(state, '', buildHref(id));
+      } else {
+        window.history.pushState(state, '', buildHref(id));
+      }
+    },
+    [buildHref],
+  );
+
   const closeDetail = useCallback(() => {
-    setDetailIssueId(null);
-    setDetailOpenProperty(null);
-    syncUrl(basePath);
-  }, [basePath]);
+    if (detailIdRef.current === null) {
+      return;
+    }
+    showDetail(null);
+    if (openIssueInHistory()) {
+      goingBackRef.current = true;
+      window.history.back();
+    } else {
+      window.history.replaceState(null, '', basePath);
+    }
+  }, [basePath, showDetail]);
 
   const handleOpen = useCallback(
     (id: string, property: OpenProperty = null) => {
-      setDetailIssueId(id);
-      setDetailOpenProperty(property);
-      syncUrl(buildHref(id));
+      showDetail(id, property);
+      // Otherwise written once the browser is back on the list's own entry.
+      if (!goingBackRef.current) {
+        writeOpenIssue(id);
+      }
       onOpen?.(id);
     },
-    [buildHref, onOpen],
+    [onOpen, showDetail, writeOpenIssue],
   );
+
+  useEffect(() => {
+    const onPopState = () => {
+      if (goingBackRef.current) {
+        goingBackRef.current = false;
+        if (detailIdRef.current) {
+          writeOpenIssue(detailIdRef.current);
+        }
+        return;
+      }
+      showDetail(openIssueInHistory());
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, [showDetail, writeOpenIssue]);
+
+  // Back from another page to the list with an issue open.
+  useEffect(() => {
+    showDetail(openIssueInHistory());
+  }, [showDetail]);
 
   // ── Archive / delete ───────────────────────────────────────────────────────
 
   const handleRemoved = useCallback((id: string) => {
     setSelectedId(prev => (prev === id ? null : prev));
   }, []);
-  const handleDeleted = useCallback((id: string) => {
-    setSelectedId(prev => (prev === id ? null : prev));
-    setDetailIssueId(prev => (prev === id ? null : prev));
-  }, []);
+  const handleDeleted = useCallback(
+    (id: string) => {
+      setSelectedId(prev => (prev === id ? null : prev));
+      if (detailIdRef.current === id) {
+        closeDetail();
+      }
+    },
+    [closeDetail],
+  );
   const {
     archive: handleArchive,
     deleteDialogProps,
@@ -325,6 +389,30 @@ export function useIssueListPage({
   useHotkeys('shift+p', () => openPropertyOrDetail('project'), propertyKeys);
   useHotkeys('q', () => openPropertyOrDetail('cycle'), propertyKeys);
 
+  // I (assign to me) and Cmd/Ctrl+. (copy the ID) act at once, on the issue in
+  // the panel or else on the selected row. `useIssueShortcuts` binds the same
+  // two on the full issue page.
+  const target = detailIssue ?? (selectedId ? issueStore.findById(selectedId) : null);
+  useHotkeys(
+    'i',
+    () => {
+      const me = userStore.currentUser?.id;
+      if (target && me) {
+        updateIssue(target.id, { assigneeId: me });
+      }
+    },
+    propertyKeys,
+  );
+  useHotkeys(
+    ['meta+.', 'ctrl+.'],
+    () => {
+      if (target) {
+        copyIdentifier(target.identifier, t);
+      }
+    },
+    propertyKeys,
+  );
+
   // Backspace / Delete — archive the selected issue (undoable via toast)
   useHotkeys(
     ['backspace', 'delete'],
@@ -359,7 +447,6 @@ export function useIssueListPage({
     requestDelete,
     selectedId,
     setBoardGroupBy,
-    setDetailIssueId,
     setDetailOpenProperty,
     setOpenProperty,
     setSelectedId,

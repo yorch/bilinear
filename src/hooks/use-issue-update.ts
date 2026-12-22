@@ -1,14 +1,15 @@
 'use client';
 
 import { useCallback, useMemo } from 'react';
+import { useIssueWriteGuard } from '@/hooks/use-issue-write-guard';
 import { useTranslations } from '@/hooks/use-translations';
 import type { DBIssue } from '@/lib/db';
 import { ISSUE_UPDATE_MUTATION } from '@/lib/graphql-queries';
 import { toIssueSyncRow } from '@/lib/issue-mappers';
+import { describeIssueWriteError } from '@/lib/issue-write-error';
 import { createClientLogger } from '@/lib/logger';
 import { toast } from '@/lib/toast';
 import { TransactionQueue } from '@/lib/transaction-queue';
-import { getErrorMessage } from '@/lib/utils';
 import { useStore } from '@/providers/store-provider';
 
 const log = createClientLogger('use-issue-update');
@@ -83,6 +84,16 @@ export function withCloseTimestamps(
 }
 
 /**
+ * The part of a pre-write snapshot that undoes `applied`. Restoring the whole
+ * row would also revert whatever arrived since the write was queued, including
+ * the identifier of an issue the server numbered in the meantime.
+ */
+export function priorValues(prior: unknown, applied: object): Record<string, unknown> {
+  const before = prior as Record<string, unknown>;
+  return Object.fromEntries(Object.keys(applied).map(key => [key, before[key]]));
+}
+
+/**
  * Optimistic issue field update shared by the issue surfaces (team page,
  * my-issues, backlog, custom views, command palette, and — via `overrides` —
  * the standalone issue route): apply the patch immediately, enqueue the
@@ -94,6 +105,7 @@ export function useIssueUpdate(
 ): (id: string, patch: Record<string, unknown>) => void {
   const { issueStore, workflowStateStore } = useStore();
   const t = useTranslations();
+  const mayWrite = useIssueWriteGuard();
   const txQueue = useMemo(() => new TransactionQueue(), []);
 
   const defaultSnapshot = useCallback((id: string) => issueStore.findById(id), [issueStore]);
@@ -128,20 +140,28 @@ export function useIssueUpdate(
 
   return useCallback(
     (id: string, patch: Record<string, unknown>) => {
+      if (!mayWrite([id])) {
+        return;
+      }
       const prior = snapshot(id);
-      apply(
-        id,
-        withCloseTimestamps(patch, workflowStateStore.findById(String(patch.stateId))?.type),
+      // These tell the server what to merge against; they are not columns.
+      const { descriptionLateBase, ...input } = patch;
+      const { descriptionBase: _, ...columns } = input;
+      const applied = withCloseTimestamps(
+        columns,
+        workflowStateStore.findById(String(patch.stateId))?.type,
       );
+      apply(id, applied);
 
       txQueue.enqueue(
         ISSUE_UPDATE_MUTATION,
-        { id, input: patch },
+        { id, input },
         {
           onError: err => {
-            toast.error(getErrorMessage(err, t('issues.updateFailed')));
+            const { identifier } = (snapshot(id) ?? prior ?? {}) as Partial<DBIssue>;
+            toast.error(describeIssueWriteError(err, identifier, patch, t));
             if (prior) {
-              apply(id, prior);
+              apply(id, priorValues(prior, applied));
             }
           },
           onSuccess: data => {
@@ -153,8 +173,11 @@ export function useIssueUpdate(
             }
           },
         },
+        typeof descriptionLateBase === 'string'
+          ? { lateInput: { descriptionBase: descriptionLateBase } }
+          : undefined,
       );
     },
-    [apply, snapshot, reconcile, txQueue, t, workflowStateStore],
+    [apply, mayWrite, snapshot, reconcile, txQueue, t, workflowStateStore],
   );
 }

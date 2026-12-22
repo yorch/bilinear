@@ -212,7 +212,11 @@ current.setUTCDate(current.getUTCDate() + 1);
 ```
 
 CI typically runs in UTC, so this class of bug only reproduces on
-developer machines in non-UTC zones. See `CycleService.getBurndown`.
+developer machines in non-UTC zones.
+
+Cycle statistics are the exception: a cycle created by hand starts at its
+author's midnight, so `src/server/lib/cycle-stats.ts` counts 24-hour days from
+`startsAt` and labels each with the UTC date at its midpoint.
 
 ### Nullable JSON columns
 
@@ -428,7 +432,7 @@ try {
 
 **The one proxy exception.** `src/proxy.ts` exists for a single reason: a server layout cannot read the request URL, so the `[workspace]` and `(admin)` layouts could only redirect a signed-out visitor to `/login?next=/<workspace>`, losing the deep link (PLT-03). The proxy copies `pathname + search` into the `x-bilinear-path` request header (always overwriting, so a client cannot forge it) and does nothing else — no cookie reads, no redirects, no verification. Layouts read it with `loginRedirectPath()` (`src/lib/deep-link.ts`), which runs it through `safeRelativePath` and falls back to a known-safe path. The matcher excludes `api`, `_next` and anything with a file extension, so API routes, static assets, `sw.js` and `offline.html` never pay for it. Do not add auth or business logic here; keep it a header forwarder.
 
-The `(auth)` route group runs no such check, so its routes are public by construction: `/login`, `/verify`, `/onboarding`, and the OAuth callbacks `/auth/google/callback` and `/auth/github/callback` (each exchanges its `code` + `state` and installs session cookies before redirecting to `/`).
+The `(auth)` route group runs no such check, so its routes are public by construction: `/login`, `/verify`, `/onboarding`, `/invite/[token]`, `/no-access` (why a workspace won't open; it names one only to someone who is or was a member), and the OAuth callbacks `/auth/google/callback` and `/auth/github/callback` (each exchanges its `code` + `state` and installs session cookies before redirecting to `/`).
 
 **Never fall back to an empty JWT secret:**
 
@@ -627,7 +631,7 @@ const handleUpdate = useCallback((id, patch) => {
   issueStore.optimisticUpdate(id, patch);  // instant UI update
   txQueue.enqueue(ISSUE_UPDATE_MUTATION, { id, input: patch }, {
     onSuccess: (data) => issueStore.applySyncAction('U', id, data.issueUpdate.issue),
-    onError: () => console.error('rollback via next delta sync'),
+    onError: err => { /* toast, then restore only the patched fields */ },
   });
 }, [issueStore, txQueue]);
 ```
@@ -637,7 +641,9 @@ const handleUpdate = useCallback((id, patch) => {
 - Wrap page components with `observer()` from `mobx-react-lite` so they re-render on store changes
 - In an `observer`, compute derived data directly in render, or key a `useMemo` on the store's computed `all` (for example `[teamStore.all]`). **Never key on `pool.size`**: an update, a rename or an archive replaces an entry without changing the size, so the memo goes stale.
 - Use `useStore()` to access the `RootStore` from context — never import `getRootStore()` directly in components
-- `TransactionQueue` instances share a singleton in-memory FIFO backed by an IndexedDB `pendingTransactions` table. The `new TransactionQueue()` per component mount with `useMemo(() => new TransactionQueue(), [])` convention still holds — every instance enqueues into the shared queue. Pending transactions persist across page reloads. Each persisted row is stamped with the `orgId`/`userId` of the session that enqueued it; `SyncProvider` calls `TransactionQueue.setActiveSession({orgId, userId})` with the session the server rendered the page for, and `TransactionQueue.hydrate(session)` loads only that session's rows. Another user's rows are deleted; the same user's rows for another workspace are kept until they return to it (a deliberate workspace switch discards them, after the UI warns). Rows also name the tab that sends them (`tabId`, kept alive by a Web Lock): a new tab takes over only rows whose tab has closed, so no write is sent twice. An `UNAUTHENTICATED` answer never drops a write: it stays at the head until the session is renewed or the same user signs in again. Callbacks (`onSuccess`/`onError`) live in-memory only and don't survive reload — rehydrated transactions fire fire-and-forget and reconcile via the WebSocket SyncAction stream.
+- `TransactionQueue` instances share a singleton in-memory FIFO backed by an IndexedDB `pendingTransactions` table. The `new TransactionQueue()` per component mount with `useMemo(() => new TransactionQueue(), [])` convention still holds — every instance enqueues into the shared queue. Pending transactions persist across page reloads. Each persisted row is stamped with the `orgId`/`userId` of the session that enqueued it; `SyncProvider` calls `TransactionQueue.setActiveSession({orgId, userId})` with the session the server rendered the page for, and `TransactionQueue.hydrate(session)` loads only that session's rows. Another user's rows are deleted; the same user's rows for another workspace are kept until they return to it (a deliberate workspace switch discards them, after the UI warns). Rows also name the tab that sends them (`tabId`, kept alive by a Web Lock): a tab takes over only rows whose tab has closed, so no write is sent twice. Tabs announce themselves on a `BroadcastChannel` and watch each other's locks, so a closed tab's writes go out from any tab still open, without a reload. An `UNAUTHENTICATED` answer never drops a write: it stays at the head until the session is renewed or the same user signs in again. Callbacks (`onSuccess`/`onError`) live in-memory only and don't survive reload — rehydrated transactions fire fire-and-forget and reconcile via the WebSocket SyncAction stream; one the server refuses goes to the default error handler `SyncProvider` registers, with its variables.
+- **An optimistic row is created under its final id.** Generate the UUID on the client, use it for the store row and as `input.id`, so writes queued before the server answers have a row to land on. Never use a placeholder id. An issue without a number yet is recognised with `isUnsavedIdentifier(identifier)`. When a create is refused, the queue drops every write to that row and folds their fields into the create's `input`, which `onError(err, variables)` receives; `reportRejectedCreate` offers it back to the user.
+- **A rollback restores only the fields it changed** (`priorValues`), never the whole snapshot: other changes, including the issue's number, may have arrived since the write was queued.
 - The frontend still does **not** use Apollo Client — mutations are plain template strings passed to `txQueue.enqueue()`
 - Shared frontend types (`WorkflowState`, `IssueUser`, `IssueLabel`, `IssueBase`, `IssueDetail`) live in `src/types/issues.ts`
 - DB entity types (`DBIssue`, `DBTeam`, etc.) live in `src/lib/db.ts` — these are the types stored in IndexedDB and MobX pools
@@ -1052,7 +1058,7 @@ toast.info('You are offline. Changes will sync when reconnected.');
 toast.warning('Due date is in the past.');
 ```
 
-`Toaster` is registered once in `src/app/layout.tsx` with `richColors`, `closeButton`, and `position="bottom-right"`.
+`Toaster` is registered once in `src/app/layout.tsx` with `richColors`, `closeButton`, and `position="bottom-left"` (Save buttons and the issue panel's comment box are on the right).
 
 **Standard messages:**
 
@@ -1467,7 +1473,8 @@ await ctx.services.notification.create({
 
 - `NotificationStore` holds the pool; `NotificationInbox` component reads from it
 - Unread count badge: `notificationStore.unreadCount` (computed from `readAt === null`)
-- "Mark all read" calls `notificationMarkAllRead` mutation → updates all `readAt` fields → `SyncAction` propagates to store
+- "Mark all read" calls `notificationMarkAllRead` mutation → updates all `readAt` fields → one `SyncAction` per row propagates to the owner's other tabs. Opening an issue does the same for that issue's rows (`notificationMarkIssueRead`, via `useReadIssueNotifications`)
+- `NotificationService` announces every row it creates or bulk-updates through `deps.sync`. Pass `{ sync }` when constructing it: without it rows are only seen at the inbox's next poll. A SyncAction may be replayed after a fetch that is already past it, so `NotificationStore.applySyncAction` ignores a payload older than the row it holds
 
 **High-level helpers** (use these instead of calling `create()` directly):
 
@@ -1475,8 +1482,11 @@ await ctx.services.notification.create({
 |---|---|---|
 | `createForIssueAssignment(orgId, issueId, assigneeId, actorId)` | `ISSUE_ASSIGNED` | Yes — skipped if `assigneeId === actorId` |
 | `createForIssueAssignments(orgId, actorId, items)` / `createForStatusChanges(orgId, actorId, items)` | `ISSUE_ASSIGNED` / `ISSUE_STATUS_CHANGED` | Batched, for updates; `actorId` may be null. No email to someone with more than 10 rows in one call |
-| `createForMention(orgId, issueId, mentionedUserId, actorId, excerpt?)` | `ISSUE_MENTIONED` | Yes — skipped if `mentionedUserId === actorId` |
-| `notifyCommentSubscribers(orgId, issueId, actorId, commentId, excerpt?)` | `ISSUE_COMMENTED` | Yes — fan-out to all subscribers except actor |
+| `notifyMentions({ … })` | `ISSUE_MENTIONED` | A comment's @mentions. Yes, except to the author. Call it before `notifyCommentSubscribers` and pass on who it told, so a follower gets the mention and not both |
+| `notifyDescriptionMentions({ … })` / `notifyDocumentMentions({ … })` | `ISSUE_MENTIONED` | Pass only newly added ids (`newlyMentionedUserIds(before, after)`). Yes, once per person and issue or document, however often it is autosaved. A document mention has no `issueId`; `data.documentId` names it |
+| `notifyCommentSubscribers(orgId, issueId, actorId, commentId, excerpt?, skipUserIds?)` | `ISSUE_COMMENTED` | Yes — fan-out to all subscribers except actor |
+
+Every one of them tells only people who may see the item (`filterVisibleRecipients` / `isEntityVisible`), and one save mentions at most `MAX_MENTIONS_PER_SAVE` people.
 
 **Email opt-out.** `User.emailNotificationsEnabled` (boolean, default `true`) gates all outgoing notification emails. `resolveEmailContext()` checks the flag before calling any sender — no email is ever sent to an opted-out user. Users toggle the preference via `userUpdateNotificationPreferences` mutation.
 
@@ -1565,7 +1575,7 @@ Reference: `src/server/services/triage.service.ts`, `src/server/graphql/resolver
 
 ## 39. Initiative Roll-up Pattern (2026-05-05)
 
-`Initiative` is a top-level strategic object that links m:n to `Project`. `Initiative.progress` is a cached float (0..1) computed as the mean progress of associated non-archived/non-trashed projects.
+`Initiative` is a top-level strategic object that links m:n to `Project`. `Initiative.progress` is a cached float (0..1) computed as the mean progress of associated non-archived/non-trashed projects. Everyone reads the same number, so only projects with a public team (or no team) count, and in them only issues of public teams.
 
 **Recompute fan-out.** Project mutations that affect roll-up (`projectArchive`, `projectDelete`, and any `projectUpdate` whose `progress` or `statusType` changed) call `initiative.recomputeProgress(initId)` for every linked initiative AND emit a follow-up `'U' Initiative` SyncAction so collaborators see the new progress in real time.
 
@@ -1619,9 +1629,9 @@ return { issue, lastSyncId: sync.id.toString(), success: true };
 
 **Background sweep.** The WS server's `setInterval(processDuePending, 30s)` drains both `pending` and stale `in_flight` rows whose `next_attempt_at <= now()`. Backoff schedule: 30s → 2m → 10m → 30m → 2h, capped at 5 attempts. With multiple WS replicas every replica runs the sweep — the atomic `pending → in_flight` claim keeps deliveries unique, but replicas waste a query/tick contending for the same rows. Add a leader election or `pg_advisory_lock` if the fleet grows.
 
-**Private teams.** An event from a *private* team (`dispatchEvent` looks the team up) goes only to hooks scoped to that team; org-wide hooks never receive it. A hook has no per-team membership, so conservatively a hook created by a team member is still org-wide unless scoped. A move into a private team sends org-wide and old-team hooks only the redacted `{ id, identifier, movedOut, teamId }` event, never the post-move row.
+**Private teams.** An event from a *private* team (`dispatchEvent` looks the team up) goes only to hooks scoped to that team; org-wide hooks never receive it. A project whose teams are all private does the same. A hook has no per-team membership, so conservatively a hook created by a team member is still org-wide unless scoped. A move into a private team sends org-wide and old-team hooks only the redacted `{ id, identifier, movedOut, teamId }` event, never the post-move row.
 
-**Sync filter additions (S2-B).** `filterVisibleActions` fails *closed*: an `Issue` row whose payload lacks `teamId` (the partial `{ customFieldValues }` update; its shape is load-bearing for the client, so it cannot grow keys) is resolved from the live issue by `modelId`; `ISSUE_BOUND_MODELS` / `TEAM_BOUND_MODELS` rows that name no issue/team are dropped. `dropForeignUserRows` also narrows `CustomView` rows with `shared:false` to their creator (insert dropped, anything else rewritten to a delete; unshared->shared is emitted as an insert). `movedFromTeamId` and `previousIdentifiers` carrying a hidden team's key are stripped for non-members, in delta/WS and bootstrap. A team move always ships the issue's surviving `customFieldValues`, so a viewer who gains visibility has them; comments/attachments are not in the offline cache and are fetched over GraphQL under the same rules.
+**Sync filter additions (S2-B).** `filterVisibleActions` fails *closed*: an `Issue` row whose payload lacks `teamId` (the partial `{ customFieldValues }` update; its shape is load-bearing for the client, so it cannot grow keys) is resolved from the live issue by `modelId`; `ISSUE_BOUND_MODELS` / `TEAM_BOUND_MODELS` / `PROJECT_BOUND_MODELS` rows that name no issue/team/project are dropped. `dropForeignUserRows` also narrows `CustomView` rows with `shared:false` to their creator (insert dropped, anything else rewritten to a delete; unshared->shared is emitted as an insert). `movedFromTeamId` and `previousIdentifiers` carrying a hidden team's key are stripped for non-members, in delta/WS and bootstrap. A team move always ships the issue's surviving `customFieldValues`, so a viewer who gains visibility has them; comments/attachments are not in the offline cache and are fetched over GraphQL under the same rules.
 
 **Field-level secret guard.** `Webhook.signingSecret` has a field-level resolver that re-checks org admin role; non-admins get `null` even if some future query path returns the row.
 
@@ -1914,9 +1924,13 @@ middleware layer exposes four guards:
   (legacy; kept for paths that gate by team membership but don't
   differentiate guests)
 - `requireTeamMemberNotGuest(...)` — same as above but rejects guests
-  with `FORBIDDEN`; for actions a guest never gets: creating issues and
-  every write to a team's configuration (workflow states, labels, issue
-  templates, custom field definitions, cycles)
+  with `FORBIDDEN`; for actions a guest of the team never gets, such as
+  creating issues. It does not look at the workspace role, which is kept
+  separately: a workspace guest can be a full member of a team
+- `requireTeamConfigAccess(ctx, teamId)` (`src/server/graphql/team-access.ts`) —
+  the above plus `requireOrgNotGuest`; for every write to a team's
+  configuration (workflow states, labels, issue templates, custom field
+  definitions, cycles)
 - `requireTeamManager(ctx, teamId)` (`src/server/graphql/team-access.ts`) —
   org admins and owners, or a team owner who is not a guest; for team
   settings and the roster, `TeamMembership.role` included
@@ -1925,6 +1939,13 @@ middleware layer exposes four guards:
   only when `issue.creatorId === userId || issue.assigneeId === userId`.
   Every per-issue mutation (snooze, unsnooze, update, archive,
   delete, reactions, bulk update) goes through this.
+- `requireTeamReader(ctx, teamId)` / `requireIssueReader(ctx, issue)`
+  (`src/server/graphql/team-access.ts`) — read gates. A workspace member may
+  read a public team they are not on; everyone else needs what the write gate
+  needs. Never use them for a write. In the UI the same people are
+  `isOffTeam(teamId)` (`src/lib/viewer-team-roles.ts`): hide or disable every
+  edit, show `TeamReadOnlyNotice`, and call `useIssueWriteGuard()` before an
+  optimistic write
 - `isTeamGuest(...)` / `getGuestTeamIds(prisma, userId, orgId)` —
   boolean lookups; read paths use these to narrow result sets so the
   guest only sees issues they created/are assigned to.
@@ -1936,7 +1957,7 @@ the principle is "trust nothing from the wire about role state".
 
 ```ts
 // Top-level issues query (the primary read-path enforcement):
-await requireTeamMember(ctx.prisma, filter.teamId, ctx.userId, ctx.orgId);
+await requireTeamReader(ctx, filter.teamId);
 const guest = await isTeamGuest(ctx.prisma, filter.teamId, ctx.userId, ctx.orgId);
 const effectiveFilter = guest ? { ...filter, guestUserId: ctx.userId } : filter;
 ```
@@ -1950,15 +1971,34 @@ and creator-or-assignee only on teams where they are a guest.
 `Project.teams` drops the same private teams via `canSeeTeam`.
 
 ```ts
-// Project.issues:
-const { guestTeamIds, hiddenTeamIds, userId } = await getRequestVisibility(ctx);
-if (hiddenTeamIds.length > 0) {
-  ands.push({ teamId: { notIn: hiddenTeamIds } });
-}
-if (guestTeamIds.length > 0) {
-  ands.push(buildGuestVisibilityWhere({ guestTeamIds, userId }));
-}
+// Project.issues, and the counts behind progress/scope/history/burn-up:
+AND: [issueVisibilityWhere(await getRequestVisibility(ctx))]
 ```
+
+**Hidden projects.** A project with at least one team, all of them private teams
+the viewer is not on, is hidden from everyone but its lead and members. A project
+with any public team, or no team, is visible to the whole workspace. Org admins
+follow the same rule. `getSyncVisibility` resolves it into
+`SyncVisibility.hiddenProjectIds`, and every channel reads it from there:
+
+- GraphQL: `isProjectVisible` / `isDocumentVisible`; a hidden project answers
+  exactly like a missing one. An issue's `project` is null, its bare
+  `projectId` stays.
+- Bootstrap, delta and WebSocket: a hidden `Project` row becomes
+  `D { hidden: true }`, which makes a client that held it re-bootstrap; rows of
+  `PROJECT_BOUND_MODELS` and documents are dropped.
+- Anything that changes who sees a project must emit a `Project` action:
+  its teams, lead or members, and a team turning private or public
+  (`syncProjectsOfTeam`). Whoever makes a change that would hide the project from
+  themselves is added as a member (`keepActorOnProject`).
+
+A new way to reach a project, or anything with a `projectId`, needs the same
+check and a row in `project-visibility.db.test.ts`.
+
+**Counts follow the viewer.** `Project.progress`, `scope`, `progressHistory` and
+the burn-up count the issues the viewer can see, so the number, the list and the
+chart agree. The stored `Initiative.progress` is one value for everybody, so it
+counts only projects and issues that everybody can see.
 
 **Aggregates are not narrowed, they are refused:** the team-scoped `analytics*`
 queries count every issue of the team, so they use `requireTeamMemberNotGuest`.
@@ -2114,8 +2154,7 @@ The bytes are not a bare Yjs update: `src/server/yjs/collab-state.ts` prefixes
 a hash of the HTML column the state agrees with. When the HTML was replaced
 outside the editor (API, integration, automation), `onLoadDocument` drops the
 state and the first client seeds the room from the HTML. Always go through
-`packState` / `usableState`. Known limit: a client that keeps its old `Y.Doc`
-open across a Yjs server restart merges its old content back in.
+`packState` / `usableState`.
 
 ### Tenant guard
 
@@ -2124,26 +2163,59 @@ the `orgId` from the ws_ticket. Archived issues are rejected
 (`archivedAt: null` in the WHERE). The context object (`{ orgId, ssoExempt, userId }`)
 is stamped and forwarded to subsequent hooks.
 
+### Before the first sync: never trust an empty `Y.Doc`
+
+A `Y.Doc` that has not synced is empty, which says nothing about the stored
+text. `TipTapEditor` (`CollabEditor` + `collab-connection.ts`) therefore never
+shows or saves one. It goes through three modes:
+
+| Mode | Shown | Editable |
+| --- | --- | --- |
+| `joining` | the stored HTML in a plain editor | no |
+| `alone` | the same editor, with a notice, when the room does not answer within 4s, or at once when offline | yes |
+| `live` | the room's document | yes |
+
+Joining is retried all along. On success, whatever was written while alone is
+merged into the room (`mergeBlocks` in `src/lib/rich-text-merge.ts`, a three-way
+merge per top-level block that keeps both versions of a block both sides
+rewrote). The shared document is filled or merged **before** the live editor
+mounts.
+
 ### Cold-start seeding
 
-When the first client connects to an issue that has no stored `descriptionState`,
-`onLoadDocument` returns without applying any bytes (doc stays empty).
-After the provider syncs (`onSynced: { state: true }`), the client checks
-if the YJS fragment `'default'` is empty. If so AND the `content` prop
-(the saved HTML from the `description` column) is non-empty, the client
-calls `editor.commands.setContent(content)` to seed the YJS doc. This
-triggers `onStoreDocument` (debounced), which persists the YJS state.
-Subsequent clients then load the seeded state from `descriptionState`.
+A room without a stored state is filled by a client, because only the editor can
+turn HTML into a Yjs document. A client that finds the room empty sends
+`COLLAB_SEED_REQUEST`; the server answers with the current HTML, **one client at
+a time**, and passes the turn on if that client leaves without filling it. Two
+clients filling the same room would write the text twice.
 
-### Resolution policy
+### Lineage
 
-The existing `onBlur` callback in `IssueDetailPanel` saves the editor's
-current HTML (`editor.getHTML()`) to `Issue.description` via `issueUpdate`
-GraphQL mutation. Since `editor.getHTML()` reflects the merged YJS state
-(including remote updates from collaborators), this keeps the plain-text
-`description` column in sync with the collaborative state. Search, sync
-broadcasts, webhooks, and email notifications all continue to use the
-`description` column unchanged.
+Two Yjs documents built from the same HTML share no history: merging them
+doubles the text. The server stamps each document with a random id
+(`COLLAB_LINEAGE` in the `meta` map); a client that comes back sends the id it
+holds after its ticket, and is closed with `COLLAB_STALE_REASON` when the room
+was rebuilt meanwhile. It then starts over with a new `Y.Doc` and merges its text
+as if it had been alone.
+
+### Saving the HTML column
+
+The parent saves `editor.getHTML()` to `Issue.description` / `Document.content`,
+which search, sync, webhooks and email read. `onChange(html, change)` says what
+to do with it:
+
+- `change.remote`: somebody else's edit. Refresh a save that is already pending,
+  but never start one, or opening an issue would save it.
+- `change.synced === false`: the room does not have it. Send what it started from
+  along (`descriptionBase` / `contentBase`, see `useUnsyncedBase`) and the server
+  merges under the row lock instead of overwriting.
+- A save of text the live document has replaces what is stored, but only while it
+  is fresh. `TransactionQueue` adds its `lateInput` (the base) once the write is
+  more than 5s old, so one replayed after hours offline is merged, not written
+  over newer work. Without collaboration every save carries its base.
+
+Known limit: HTML saved past a room that is live for others is overwritten by
+their next save.
 
 ### Feature flag
 
@@ -2160,17 +2232,10 @@ collabDocId?: string;    // e.g. "issue:<uuid>"
 collabUserName?: string; // display name for the presence cursor
 ```
 
-When `NEXT_PUBLIC_COLLAB_ENABLED=true` and `collabDocId` is provided AND
-`readOnly=false`, the editor:
-
-1. Creates a `Y.Doc` and `HocuspocusProvider` (synchronously at mount, so
-   they're available for `useMemo` extensions).
-2. Includes `Collaboration.configure({ document: ydoc })` which replaces
-   the StarterKit's `undoRedo` extension (Yjs provides its own undo/redo).
-3. Includes `CollaborationCaret.configure({ provider })` (from
-   `@tiptap/extension-collaboration-caret` — the Tiptap v3 successor to the
-   deprecated `@tiptap/extension-collaboration-cursor`) for presence indicators.
-4. Stamps cursor awareness: `{ color: <random session color>, name: collabUserName }`.
+When collaboration is enabled, `collabDocId` is given and `readOnly` is false,
+the live editor uses `Collaboration` (which replaces StarterKit's `undoRedo`) and
+`CollaborationCaret` with `user: { name, color }`. The colour must be a literal
+hex value, so `--cursor-N` is resolved at runtime.
 
 ### Deferred
 
@@ -2334,24 +2399,29 @@ All security-relevant events are recorded as append-only rows in `audit_log_entr
 - **Issue mutations** — `issueDelete` → `issue.deleted`; `issuesBulkUpdate` → `issue.bulk_updated`.
 - **SAML config** — `samlConfigurationSave` → `saml.enabled` or `saml.configured`; `samlConfigurationDelete` → `saml.disabled`.
 - **SCIM tokens** — `scimTokenCreate` → `scim.token_created`; `scimTokenRevoke` → `scim.token_revoked`.
+- **SCIM changes** — `ScimProvisioningService` records what the directory actually changed as `scim.user_*` / `scim.group_*`, with `userId: null` and the names in `metadata`. A retry that changes nothing writes nothing.
+- **Impersonation** — `impersonationAuditPlugin` (`server/graphql/impersonation-audit.ts`) records every mutation of an impersonated session as `impersonation.action` in both the platform log and the workspace's, naming the admin and the impersonated user. Field names only, never variables. `AuditLogService.log` also adds `metadata.impersonatorId` to every other entry such a session writes. Document typing (Yjs) and file uploads do not go through GraphQL and are not recorded; the banner says so, so change both together.
 - **Admin-only read** — `auditLogs(filter)` query requires `owner` or `admin` role. Settings page at `/settings/audit-log`.
-- **`AuditAction` union** — all valid action strings are enumerated in `audit-log.service.ts` for type safety.
+- **Administration** — `apiTokenCreate`/`apiTokenRevoke` → `api_key.*` (name and scopes, never the key or its hash); `organizationUpdate` → `organization.updated`; automation rules → `automation.*`; CSV and GitHub imports → `import.completed`. Resolvers use `audit()` from `server/graphql/audit.ts`.
+- **`AuditAction` union** — all valid action strings are enumerated in `audit-log.service.ts` for type safety. The page's filter (`AUDIT_ACTIONS`) lists only actions some code writes; a test enforces it.
 
 ## 62. SAML SSO Pattern (2026-06-06)
 
-SP-initiated SAML 2.0 SSO using Node.js built-ins only (no external SAML library):
+SP-initiated SAML 2.0 SSO. The XML signature is checked with `xml-crypto` over a DOM from `@xmldom/xmldom`; everything else is in `SamlService`:
 
 - **`SamlService`** — `getConfig`, `saveConfig`, `deleteConfig`, `generateSpMetadata`, `buildAuthnRequest`, `parseAndValidateResponse`, `resolveSsoUser`.
-- **Routes** — `GET /api/auth/saml/metadata?org=<urlKey>` (SP metadata XML); `GET /api/auth/saml/initiate?org=<urlKey>&redirect=<path>` (builds AuthnRequest, stores relay in `saml_relay` httpOnly cookie, redirects to IdP); `POST /api/auth/saml/callback` (parses Response, decides who may sign in, issues an org-bound JWT pair, redirects to workspace; a refusal goes to `/login?sso=denied`).
+- **Routes** — `GET /api/auth/saml/metadata?org=<urlKey>` (SP metadata XML); `GET /api/auth/saml/initiate?org=<urlKey>&redirect=<path>` (builds AuthnRequest, stores relay in `saml_relay` httpOnly cookie, redirects to IdP); `POST /api/auth/saml/callback` (parses Response, decides who may sign in, issues an org-bound JWT pair, redirects to workspace; every refusal or failure is a redirect to `/login?sso=<reason>`, never raw JSON; `failed` carries a `ref` code that is also in the server log).
 - **Who an assertion signs in** — `resolveSsoUser(orgId, claims, { jitProvisioning })`. Any workspace owner can configure an IdP that asserts any email address, so an assertion proves nothing about accounts outside that workspace. It admits an active current member, or the holder of a pending invitation to that org (spending it, at the invited role). `jitProvisioning: true` (default) additionally creates an account for an email that has **none**; an existing account that is neither a member nor invited is always refused. An account that exists only because its address was typed into the sign-in form, and that nobody ever signed in to, counts as none (`UserService.claimUnusedSignUp`).
 - **The session is bound to that org** — `AuthService.issueSsoSession` stamps `ssoOrgId` into both the access and the refresh JWT. An org owner can also add a victim to their org over SCIM and then assert them, so this binding, not the membership check, is the containment. `extractAuthContext` never gives such a session another `orgId`; `refuseSsoSession(ctx)` guards org create / switch / invite-accept, `requirePlatformAdmin` refuses it, account-wide writes are refused when the user belongs to another org (`refuseIfReachesOtherOrgs`), and a new mutation that reaches past `ctx.orgId` needs one of those guards too. **Pass the marker along whenever a session is re-issued** (`reissueTokens`' third argument), or the refresh turns it into an ordinary one.
 - **`ssoEnforced`** — effective only while `enabled` is also true. Non-SSO sessions may not enter the org at login, switch or refresh (`enterableWhere` in `user.service.ts`), and `extractAuthContext` re-checks on every request, so a token issued before enforcement was turned on stops working at once. Open WS and Yjs sockets are closed by the next re-auth sweep; their ticket carries `ssoExempt` (`isSsoExempt`), the session's half of the check. Exempt: org **owners** (break-glass, in case the IdP settings are wrong), org-scoped API keys, and platform-admin impersonation. A refusal carries `extensions.reason: 'SSO_REQUIRED'` (or `'SSO_BOUND'`); pages redirect through `ssoLoginPath` (`src/lib/sso-login.ts`), and `/login` renders for a signed-in visitor when `?sso=` is present, which is what prevents a redirect loop.
 - **IdP SSO URL** — must be `https:` (`http:` only for loopback outside production). It becomes a redirect target, so this is enforced when saving.
-- **Response validation** — `parseAndValidateResponse` extracts `<saml:Issuer>` and rejects responses where it does not match `config.idpEntityId`. It then calls `verifyXmlSignature` which: (1) verifies the `<ds:SignedInfo>` RSA-SHA256/SHA1 signature via `crypto.createVerify`; (2) extracts the `<ds:Reference URI="#id">` to locate the signed element by ID; (3) validates `<ds:DigestValue>` against the element content to detect content substitution; (4) returns the signed XML fragment. All claim extraction (NameID, email, name) is performed on that fragment only — preventing XML signature-wrapping attacks where unsigned content is injected alongside the signed Assertion. Whitespace-only normalization is used instead of full Exclusive C14N — adequate for conformant IdPs (Okta, Azure AD, Google Workspace). Unsigned or tampered responses throw `SamlParseError`.
-- **`idpCert` handling** — `SamlConfigInput.idpCert` is optional. `saveConfig` preserves the existing stored PEM when `idpCert` is omitted, so admins can edit other fields (SSO URL, attributes, enforcement) without re-entering the certificate. `idpCert` is required on first-time creation (falls back to empty string, which will fail signature verification).
+- **Response validation** — the response is parsed strictly (a DOCTYPE is refused) and read by namespace, so an IdP may use any prefix, or none. It must hold exactly one Assertion with exactly one signature and one reference, using an allow-listed algorithm, and the reference must point at that Assertion. `verifyXmlSignature` returns the verified element and every claim is read from it, never from the surrounding document: that is the defence against signature wrapping. Text is read from DOM nodes, so entities are decoded and a comment inside a NameID cannot truncate it. Do not go back to regular expressions here. Failures throw `SamlParseError` with a `code`.
+- **Links from the SAML routes start at `env.APP_URL`**, not `req.url`: behind a proxy or in a container the request host is `0.0.0.0`.
+- **`idpCert` handling** — accepts PEM or the bare base64 an IdP's metadata shows, one RSA certificate, and stores PEM. An expired certificate is accepted (IdPs keep signing with them) and the settings page shows the date. `saveConfig` keeps the stored one when `idpCert` is omitted. Turning SSO on needs a valid certificate; `SamlInvalidConfigError.reason` tells the page which field to mark.
+- **Turning on `ssoEnforced`** needs a sign-in, or a test naming a current member, that worked with these exact settings in the last 30 days (Redis `saml:worked:<org>`, a fingerprint of URL, entity id, certificate and email attribute). Settings that are already enforced can still be edited.
 - **Open redirect** — the SAML callback sanitizes the relay-state redirect path: must start with `/` but not `//` (protocol-relative URL guard).
 - **Who may change it** — `samlConfigurationSave` / `samlConfigurationDelete` are **owner** only, and refuse impersonation and API keys (`requireSamlOwner`). The identity provider decides who a sign-in is, so an admin who could repoint it could sign in as the owner. Admins may read the config (`samlConfiguration`) and run Test SSO; the settings page is read-only for them.
-- **Test SSO** — `initiate?…&test=1` puts `test` in the relay state; the callback then validates the assertion, reports `?ssoTest=member|stranger` to the settings page, and issues no session and writes no account, membership or invitation. An assertion that fails validation answers with the reason, as a real sign-in does.
+- **Test SSO** — `initiate?…&test=1` puts `test` in the relay state; the callback then validates the assertion, reports `?ssoTest=<result>` to the settings page, and issues no session and writes no account, membership or invitation. While SSO is still disabled only an owner's own session may start one: `initiate` issues a single-use nonce (Redis, 10 minutes) that the callback claims, and a response for a disabled configuration without it is refused.
 - **GraphQL** — Return types `SamlConfigurationPayload` and `SamlDeletePayload` intentionally omit `lastSyncId` (config is not synced to the org stream — see `WebhookDeletePayload` for the same precedent).
 - **Settings** — `/settings/security` page (Security section).
 
@@ -2365,7 +2435,9 @@ RFC 7644-compliant SCIM 2.0 provisioning API gated by Bearer token:
 - **Locked orgs** — a token of a suspended or archived org does not authenticate. Slack slash commands and the GitHub webhook apply the same rule (`ORG_USABLE_WHERE`).
 - **Never answer 200 for something not done** — an IdP reads 200 as "access revoked". An unreadable `active`, an unsupported filter, group operation or member list is a 400, and a group PATCH is planned in full before anything is written. `active` accepts the strings `"True"`/`"False"`.
 - **Users resource** — `GET /Users` (list, `userName eq "email"` filter, 1-based pagination), `POST /Users` (find or create by email, add to org; `active: false` creates the account without admitting it), `GET`/`PUT`/`PATCH`/`DELETE /Users/:id`. `active: false` and `DELETE` remove the org membership + all team memberships within the org; `active: true` re-admits by id. Neither touches the global `users.active`; the `active` in a response is relative to the asking org.
-- **Names are global** — `User` is shared by every workspace and any org's admin can mint a token, so SCIM sets a name only when it creates the account or when the person belongs to no other org. Otherwise the name is left alone and the response carries the stored one.
+- **A deactivated user stays readable** — `GET` answers `active: false` for someone this org's directory added or removed before, decided by the audit trail (`hasManagedUser`), because no membership row is left. Anyone else is a 404.
+- **Discovery** — `/ServiceProviderConfig`, `/ResourceTypes` and `/Schemas` are served from `_scim-discovery.ts`; keep it in step with what the routes accept. Any other path is a SCIM 404 (`[...rest]`).
+- **Names are global** — `User` is shared by every workspace and any org's admin can mint a token, so SCIM sets a name only when it creates the account or when the person belongs to no other org. It is taken from `name` (`formatted`, else given and family name), else `displayName`. Otherwise the name is left alone and the response carries the stored one.
 - **Groups resource** — maps to Teams. `GET /Groups` (`displayName eq "name"` filter, same pagination), `POST /Groups` (seeded with workflow states, no owner, key derived from the name with an A-Z suffix when taken), `PUT /Groups/:id` (rename + make the roster exactly the given list), `PATCH /Groups/:id` (rename; add, replace, remove members; `remove members` without a value empties the team; `members[value eq "userId"]`), `DELETE /Groups/:id` (archives the team and its issues). Ids that are not org members are skipped. A member keeps an earlier per-team role; an org guest joins as a team guest.
 - **GraphQL** — `scimTokens` query + `scimTokenCreate` / `scimTokenRevoke` mutations, `owner`/`admin` only. Return types `ScimTokenCreatePayload` and `ScimTokenRevokePayload` omit `lastSyncId` (same precedent as SAML/webhook).
 - **Settings** — SCIM section on `/settings/security` page above SAML.
@@ -2374,10 +2446,11 @@ RFC 7644-compliant SCIM 2.0 provisioning API gated by Bearer token:
 
 Analytics features added in this sprint extend the existing `AnalyticsService`:
 
-- **`cycleScopeAndCarryover(cycleId)`** — returns `{ plannedCount, scopeCreepCount, scopeCreepPct, carryoverCount, carryoverPct, completedCount, totalCount }`. `scopeCreepCount` = issues with `addedToCycleAt IS NOT NULL` minus `carryoverCount` (carryover issues also have `addedToCycleAt` set via rollover but are not genuine scope creep). Carryover uses the stamped `Cycle.carryoverCount` column. Resolver requires the caller to be a member of the cycle's team.
+- **`cycleScopeAndCarryover(cycleId)`** — returns `{ plannedCount, scopeCreepCount, scopeCreepPct, carryoverCount, carryoverPct, completedCount, totalCount }`. Every issue counts as exactly one of planned (in the cycle by the end of its first 24 hours), scope creep (added later) or carried over (moved in by a rollover and still there), so the three add up to `totalCount`. Resolver requires the caller to be a member of the cycle's team.
 - **`analyticsWorkspaceOverview`** — restricted to `owner`/`admin` org roles (workspace-aggregate data is not visible to plain members).
 - **`workspaceOverview(orgId)`** — returns org-level aggregates plus per-team stats. Performance note: currently does O(N) Prisma calls for N teams; acceptable for small-to-medium orgs but should be batched into a single SQL CTE for large orgs.
-- **`Cycle.carryoverCount`** — `Int @default(0)` column stamped by `CycleService.rollover()` on the *destination* cycle when issues are moved. Historical cycles have `0` until the next rollover.
+- **Completed cycles answer from a record.** A rollover moves the unfinished issues out, so `CycleService.rollover()` first stores `CycleStats` in `Cycle.completionSnapshot`. Burndown, velocity, progress and scope metrics all read it through `src/server/lib/cycle-stats.ts`; a new cycle statistic belongs there too, or it will forget everything that was carried over. Cycles completed before the column existed have no record and are computed from what is left in them.
+- **`Cycle.carriedIssueIds` / `carryoverCount`** are written on the *destination* cycle. Never show `carryoverCount` as is: some of those issues may have left the cycle since.
 - **Workspace analytics page** — `/analytics` (uses `analyticsWorkspaceOverview` query). Added as `BarChart2` entry in the sidebar `globalNavItems`.
 - **Cycle scope metrics** — shown in `CycleDetailView` as 4 stat cards (planned / scope creep / carryover / completed) when carryover or scope creep > 0.
 
@@ -2426,9 +2499,11 @@ Multi-select checkboxes in the issue list view with a floating action bar for ba
 - **Entry point** — `IssueListView` accepts `onBulkUpdate?: (ids: string[], patch) => void`. When present, each `IssueRow` checkbox enters bulk-select mode (uses `checked`/`onCheck` props instead of the single-select `selected`/`onSelect`).
 - **Range select** — Shift+click extends selection from the last-checked index, mirroring the board view's pattern.
 - **`BulkActionBar`** — fixed bottom bar (`src/components/issues/bulk-action-bar.tsx`). Appears when `checkedIds.size > 0`. Provides Status / Priority / Assignee / Label `SelectPopover` dropdowns; clears selection after applying. Imports `StatusDot` from `@/components/properties/status-select` — do not redefine it locally.
-- **Mutation** — `issuesBulkUpdate(ids, input)` on team page and My Issues page. Snapshots each issue via `issueStore.findById` before the optimistic update; rolls back on `onError`, applies server-returned issues via `applySyncAction` on `onSuccess`. Ids go out in batches of 200 (the server's cap), each rolling back on its own with a single toast. The label action sends `addLabelIds`.
+- **Mutation** — `issuesBulkUpdate(ids, input)` on team page and My Issues page. Snapshots each issue via `issueStore.findById` before the optimistic update; rolls back on `onError`, applies server-returned issues via `applySyncAction` on `onSuccess`. Ids go out in batches of 200 (the server's cap), each rolling back on its own with a single toast. The label actions send `addLabelIds` or `removeLabelIds`.
 - **Selection pruning** — `IssueListView` and `BoardView` drop only the ids that left the visible set. A re-sort, a remote edit or a new issue keeps the selection.
 - **Checkbox accessibility** — bulk-mode checkbox uses `onChange` (fires for both mouse and keyboard/Space) to call `onCheck(shiftKey)`; `onClick` only calls `stopPropagation`. Never use `readOnly` on a checkbox in bulk mode.
+
+- **Long board columns** — a `BoardView` column over 40 cards mounts only the cards near the viewport, plus the one being dragged. Every card is a dnd-kit drop target, and mounting them all is what made a drag on a large board stutter. Do not add per-card subscriptions that defeat `BoardCardInner`'s memo.
 
 ## 70. Cycle Burndown Chart (2026-06-07)
 
@@ -2472,10 +2547,10 @@ Cross-tenant operator layer that sits **above** every organization — the app's
 
 - **Privilege model** — a single `User.isPlatformAdmin` boolean. There is no role tier above org `owner`; platform admin is orthogonal to org/team roles. The **first user created in an empty deployment** is bootstrapped to `true` via the shared `UserService.isFirstUser(client)` helper, called from **every** user-creation path — magic-link/OAuth (`findOrCreate`), SAML JIT (`resolveSsoUser`), and SCIM (`Users` route) — so a fresh install always gets an operator regardless of how the first user signs in. Thereafter admins grant/revoke via the console (guarded so the last admin can neither be revoked nor suspended). On an **existing** (non-empty) database no one has the flag yet — promote the first operator once with `yarn admin:grant <email>` (`scripts/grant-platform-admin.ts`, idempotent; `--revoke` for recovery). See DATABASE_SCHEMA.md §2.37.
 - **Authorization** — `requirePlatformAdmin(prisma, ctx)` in `src/server/middleware/auth.ts`. It rejects non-admins (FORBIDDEN), rejects any **impersonated** session (`ctx.impersonatorId` set), API key, or SSO session so borrowed or narrower credentials can't wield platform powers, and returns the admin's `userId`. Every `platform*` resolver and the impersonation routes call it first. Assertion signatures can't be async, so it returns the id rather than narrowing `ctx`.
-- **Cross-tenant service** — `PlatformAdminService` deliberately queries across orgs (no `orgId` scoping); this is only safe because it is unreachable except through `requirePlatformAdmin`. It owns tenants (list/detail/suspend/restore/soft-delete), users (list/suspend/reactivate/grant-revoke-admin, with a **last-admin guard**), metrics, impersonation-target resolution, and a `platform_audit_logs` write trail.
+- **Cross-tenant service** — `PlatformAdminService` deliberately queries across orgs (no `orgId` scoping); this is only safe because it is unreachable except through `requirePlatformAdmin`. It owns tenants (list/detail/suspend/restore/soft-delete; restore un-archives first and only then lifts a suspension, and refuses when there is nothing to undo), users (list/suspend/reactivate/grant-revoke-admin, with a **last-admin guard**), metrics, impersonation-target resolution, and a `platform_audit_logs` write trail.
 - **Suspension enforcement** — `extractAuthContext` now does two PK lookups per authenticated request: a suspended user (`active=false`) is fully logged out; a suspended/archived org drops only `orgId` (so an admin whose own org is suspended keeps console access, which needs `userId` only). Suspension therefore takes effect on the very next request, no session revocation needed.
 - **Impersonation** — handled by API routes (`/api/admin/impersonate[/stop]`), NOT GraphQL, because they rewrite the `access_token` cookie server-side. Both routes carry the same Origin/CSRF guard as `/api/graphql` (via `isOriginAllowed`). Start mints a 30-min `signImpersonationToken` carrying an `impersonatorId` claim and swaps it into `access_token`; on expiry the next request or page load renews from the admin's own refresh token, so they are themselves again. Stop reads `impersonatorId` **directly from the token** (via `verifyAccessToken`, not `extractAuthContext`, so a mid-session target suspension can't strand the admin), re-verifies that account is still an admin, and re-issues a normal admin pair. Mutations that mint or change a credential, a membership or the login configuration call `refuseImpersonation(ctx)` (API and SCIM tokens, webhooks, SAML config, calendar feed, org create/switch/leave, invite accept) so a borrowed session can't leave something persistent behind; the credential ones also call `requireSessionAuth(ctx)`, which refuses API keys. `ImpersonationBanner` (mounted in the workspace layout) polls `impersonationState` and offers the one-click exit.
-- **UI** — a dedicated `(admin)` route group with its own server-component layout guard (bounces non-admins/impersonators before render) and `AdminShell` chrome. Pages: `/admin` (metrics), `/admin/tenants` (+ `/admin/tenants/[id]` detail with owners and per-owner impersonation), `/admin/users`, `/admin/audit`. Discoverable via a "Platform admin console" card on the workspace settings page, gated on `viewer.isPlatformAdmin`.
+- **UI** — a dedicated `(admin)` route group with its own server-component layout guard (bounces non-admins/impersonators before render) and `AdminShell` chrome. Pages: `/admin` (metrics), `/admin/tenants` (+ `/admin/tenants/[id]` detail with owners and per-owner impersonation), `/admin/users`, `/admin/audit`, `/admin/config`. The tenant page edits plan limits as `SettingRow`s at org scope: `settingSet`/`settingClear` let a platform admin name another workspace, write only that knob, and log it in both audit logs. Discoverable via a "Platform admin console" card on the workspace settings page, gated on `viewer.isPlatformAdmin`.
 - **E2E** — `tests/e2e/platform-admin.spec.ts`. The seed marks `e2e@test.local` as a platform admin; the spec asserts the authz gate (non-admin `platform*` → FORBIDDEN), console navigation, the non-admin `/admin` redirect, and a full impersonation round-trip (start → scoped-down → banner → stop).
 ## 75. Internationalization (i18n) — English/Spanish (2026-07-03)
 
@@ -2501,7 +2576,7 @@ Client-side i18n layer supporting `en` (default) and `es`, modeled after the exi
 ### 75.1 Follow-ups (2026-07-04)
 
 - **`useFormatters()` hook** — `src/hooks/use-formatters.ts` bundles the locale-bound formatters so components stop threading `t` + `DATE_FNS_LOCALES[locale]` through every `formatRelativeTime`/`formatDueDate` call by hand. Returns `{ formatRelativeTime, formatDueDate, formatDate(value, options?), formatDateTime(value, options?), intlLocale, dateFnsLocale }`, all pre-bound to the active locale (memoized on `[t, locale]`). `formatDate`/`formatDateTime` wrap `toLocaleDateString`/`toLocaleString` with `INTL_LOCALES[locale]` so a raw `new Date(x).toLocaleDateString('en-US')` never leaks. Prefer this hook over calling the `src/lib/*.ts` primitives directly from components; the primitives still take explicit `t`/`Locale` params for non-React callers.
-- **Transactional emails are localized** — `src/server/lib/email.ts` no longer hardcodes English. Every `send*Email` takes a `locale?: string | null`, resolved through the private `emailT(locale, key, params)` helper (`translate(isLocale(locale) ? locale : defaultLocale, key, params)`) so an unknown/absent value falls back to `defaultLocale`. Strings live under the `email.*` namespace (`magicLink`, `assignment`, `mention`, `comment`, `statusChange`, plus `footer`/`viewIssue`/`viewComment`). HTML body keys receive already-escaped actor/issue-link markup as `{actor}`/`{issueLink}` params; the plain-text variants get the raw values. The recipient's language comes from the new **`User.locale`** column (see DATABASE_SCHEMA §2.1) — `NotificationService` selects `locale` alongside `email`/`emailNotificationsEnabled` and passes it through; `AuthService.sendMagicLink` passes the looked-up user's `user?.locale` (brand-new accounts have none yet → default). The column is written by the `userUpdateLocale(locale)` mutation, which `LocaleProvider.setLocale` fires (fire-and-forget) whenever the user switches language, keeping the cookie (UI) and the DB (emails) in sync. Server-side validation lives in `UserService.updateLocale` (throws `InvalidLocaleError` → `BAD_USER_INPUT`).
+- **Transactional emails are localized** — `src/server/lib/email.ts` no longer hardcodes English. Every `send*Email` takes a `locale?: string | null`, resolved through the private `emailT(locale, key, params)` helper (`translate(isLocale(locale) ? locale : defaultLocale, key, params)`) so an unknown/absent value falls back to `defaultLocale`. Strings live under the `email.*` namespace (`magicLink`, `assignment`, `mention`, `documentMention`, `comment`, `statusChange`, plus `footer`/`viewIssue`/`viewComment`/`viewDocument`; the footer explains how to turn mail off, so only notification mails carry it). HTML body keys receive already-escaped actor/issue-link markup as `{actor}`/`{issueLink}` params; the plain-text variants get the raw values. The recipient's language comes from the new **`User.locale`** column (see DATABASE_SCHEMA §2.1) — `NotificationService` selects `locale` alongside `email`/`emailNotificationsEnabled` and passes it through; `AuthService.sendMagicLink` passes the looked-up user's `user?.locale` (brand-new accounts have none yet → default). The column is written by the `userUpdateLocale(locale)` mutation, which `LocaleProvider.setLocale` fires (fire-and-forget) whenever the user switches language, keeping the cookie (UI) and the DB (emails) in sync. Server-side validation lives in `UserService.updateLocale` (throws `InvalidLocaleError` → `BAD_USER_INPUT`).
 - **Platform admin console (`/admin`) is covered** — the `(admin)` route tree uses the `admin.*` namespace (`nav`, `dashboard`, `tenants`, `users`, `audit`, `impersonation`). The `layout.tsx` server component is guards/redirects only, but its title **is** translated — it exports `generateMetadata()` + `getServerTranslations()` (→ `admin.nav.metaTitle`) rather than a static `metadata` object, which is the app-wide pattern for any server-rendered title. Dynamic status badges resolve keys like `admin.tenants.status.${status}` — keep every enum value represented in the dictionary. Watch for `t` shadowing: several admin list pages had `.map(t => …)` params renamed to `tenant`/`result` so they don't clobber the translation function.
 
 ### 75.2 Pluralization & first-visit locale (2026-07-04)
@@ -2549,7 +2624,7 @@ The client's apply is a **whole-object replace**, and the same payload is persis
 - **Broadcast the full row, never a stub.** `{ completedAt, id }` truncates the cached entity to two fields — it drops out of `findByTeamId`, scrambles date sorts, and is persisted in that state (only a re-bootstrap repairs it, and the cached-data path takes `deltaSync()` instead). Re-fetch the entity after a mutation that only returns a partial result.
 - **Say nothing about a relation rather than saying "empty".** A payload with no label information is not an issue with no labels. `normalizeIssueRow(data, previousLabelIds)` (exported from `src/stores/issue-store.ts`) collapses the three label shapes the server can send — `labelAssignments`, `labels`, `labelIds` — and falls back to the previously-cached ids. **Both** the MobX pool and the Dexie write must use it; normalizing in only one made label loss survive reloads.
 - **Strip anything not meant for every client.** SyncActions fan out org-wide over WebSocket, so anything scoped narrower than the org must not travel this way. `getBootstrapData` omits the credential columns on `User` (`passwordHash`, `googleId`, `githubId`, `calendarFeedToken`, `isPlatformAdmin`). The `Organization.authSettings`/`securitySettings` omissions that used to sit beside them are gone with the columns; the rule they encoded now governs configuration, which is why user-scope writes are not broadcast. The `DB*` interfaces in `src/lib/db.ts` declare none of them, so a leak is invisible to TypeScript while still landing in IndexedDB in plaintext.
-- **Per-recipient models need a client-side filter.** `Notification` rows belong to one user but broadcast to the whole org, so `SyncManager` drops actions whose `userId` isn't the current user (`NotificationStore` documents its pool as already user-scoped, and `markAllRead()` depends on that). Note there is deliberately no `'I'` SyncAction for notifications — live delivery would broadcast private notifications org-wide and needs a per-user channel first.
+- **Per-recipient models need a client-side filter.** `Notification` rows belong to one user, and the server delivers them to nobody else (`PER_USER_MODELS` / `dropForeignUserRows`, on delta and WebSocket alike, reading the owner from `data.userId`). `SyncManager` also drops actions whose `userId` isn't the current user, because `NotificationStore` documents its pool as already user-scoped and `markAllRead()` depends on that.
 - **A partial payload riding another model's stream must be discriminated.** `issueCustomFieldValuesSet` emits `{ customFieldValues }` on the `Issue` stream with no `id` and no issue columns. `SyncManager` checks for keys beyond `customFieldValues` before treating it as an issue row, and guards the `db.issues` put on `id` being present — a Dexie put that violates the inbound keyPath throws **inside the shared transaction**, rolling back every other entity in the batch including the `lastSyncId` cursor.
 
 ### 76.4 Comment threads are exactly one level deep
@@ -2705,8 +2780,11 @@ don't apply, but the structural last-owner guard does. It drops the org
 membership and every team membership inside that org, atomically.
 `user.active` is deliberately untouched: it is a *global* flag, and removing
 someone from one workspace must not sign them out of the others. The removed user loses access on their next request
-(`extractAuthContext` re-checks membership) and their WebSocket closes on the
-next re-auth sweep, both from §77.
+(`extractAuthContext` re-checks membership) and their WebSocket closes at once:
+the WS server re-checks a user's sockets when it relays their
+`OrganizationMember` 'D'. Locking an account or a whole workspace has no such
+SyncAction, so it calls `announceRevocation` (`session-revocation.ts`). The 60 s
+sweep is the backstop for a lost message, and still what closes Yjs sockets.
 
 **Owner guards, applied to both.** `requireOrgRole` now returns the caller's
 actual role rather than just passing or failing, because an owner and an
@@ -2743,7 +2821,7 @@ current member from a departed one. `MembersSection` now derives its roster,
 its optimistic apply, and that apply's rollback branch.
 
 Access never depended on any of this: a removed user loses the org on their
-next request and their socket closes on the next re-auth sweep.
+next request and their sync socket closes as the removal is broadcast.
 
 **Every writer of `organization_members` owes a SyncAction, and there are
 six.** Making the roster synced moved the correctness burden onto the write
@@ -3109,7 +3187,7 @@ drift hazard.
 
 ### 80.2 SyncAction payloads are stripped centrally
 
-`SyncService.recordSyncAction` is the single choke point every SyncAction passes through, and it strips `Issue.descriptionState` / `Document.contentState` (`SYNC_PAYLOAD_OMITTED_FIELDS`). Strip **there**, not at the row producers: there are ~20 emitters fed by at least 7 different producers, including raw `prisma.issue.findUnique` calls in `automation.service.ts` and `ws/index.ts`, so a per-producer fix is neither exhaustive nor future-proof.
+`SyncService.recordSyncAction` is the single choke point every SyncAction passes through, and it strips the columns listed in `SYNC_PAYLOAD_OMITTED_FIELDS` (`Issue.descriptionState`, `Document.contentState`, the cycle bookkeeping). `recordSyncActions` does the same for many rows in one statement. Strip **there**, not at the row producers: there are ~20 emitters fed by at least 7 different producers, including raw `prisma.issue.findUnique` calls in `automation.service.ts` and `ws/index.ts`, so a per-producer fix is neither exhaustive nor future-proof.
 
 Worth knowing: a Prisma `Bytes` column inside a `Json` argument does **not** throw — `serializeJsonQuery` base64-encodes it (`{"descriptionState":"AQIDBA=="}`) because the `ArrayBuffer.isView` branch precedes `toJSON`. So this was silently writing ~1.33× the blob into `sync_actions.data`, publishing it to every client in the org, and having each persist it under a key `DBIssue`/`DBDocument` never declared.
 
@@ -3142,7 +3220,7 @@ When adding a missing FK, pick `onDelete` from what the null state *means*:
 
 ### 80.6 Fetch-on-mount goes through `useRetryableFetch`
 
-Any component that loads data in an effect uses `useRetryableFetch(fetcher, deps, initialValue, options?)` (`src/hooks/use-retryable-fetch.ts`). It returns `{ data, setData, loading, error, cause, refetch }`, and `refetch` **is** the retry handler you hand to `InlineRetry`.
+Any component that loads data in an effect uses `useRetryableFetch(fetcher, deps, initialValue, options?)` (`src/hooks/use-retryable-fetch.ts`). It returns `{ data, setData, loading, error, cause, refetch }`, and `refetch` **is** the retry handler you hand to `InlineRetry`. A failed load also repeats itself when the browser comes back online or a queued write goes out, unless it was a permission refusal; `onError` is not called again for those.
 
 `error` is the boolean nearly every call site switches on. `cause` is whatever the fetcher threw, **unchanged** — render it with `getErrorMessage(cause, fallback)` and branch on it with `isPermissionError(cause)` (`@/lib/utils` and `@/lib/graphql`). Both are cleared when a retry starts, so a caller may render `loading` and `error` as siblings without the spinner and the failure row appearing together.
 
@@ -3252,6 +3330,16 @@ It doesn't cache `/_next/static` either — those URLs are content-hashed and
 already served `immutable` for a year, so an SW cache in front of the HTTP
 cache buys nothing and adds a second, unbounded copy that only a version bump
 evicts.
+
+So opening *another* page offline is impossible, and Next's fallback for it is a full
+page load, which would replace the running app with the offline page.
+`use-offline-navigation.ts` refuses such navigations with a message:
+`useOfflineLinkGuard` for links, `useOfflineSafeRouter` for `router.push`. Use the
+latter for pushes from global UI. Next's `experimental.useOffline` is off on purpose:
+it treats any failed navigation as "offline" and retries without limit, so a server
+that is down leaves a click hanging with no error. Chunks that must work offline without
+a prior visit (issue panel, editor, command palette) are fetched on idle in
+`WorkspaceClient`.
 
 Two properties worth keeping when editing it:
 

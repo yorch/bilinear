@@ -68,4 +68,23 @@ describe('WorkflowStateStore', () => {
       expect(store.findByTeamId('team-a').map(s => s.id)).toEqual(['s2', 's3', 's1']);
     });
   });
+
+  it('forIssues keeps an archived state only while one of the issues is in it', () => {
+    const store = new WorkflowStateStore();
+    store.upsertMany([
+      makeState({ id: 'live', position: 2, teamId: 'team-a' }),
+      makeState({ archivedAt: '2026-03-10T00:00:00Z', id: 'used', position: 1, teamId: 'team-a' }),
+      makeState({ archivedAt: '2026-03-10T00:00:00Z', id: 'empty', position: 0, teamId: 'team-a' }),
+    ]);
+    const ids = (stateIds: string[]) =>
+      store
+        .forIssues(
+          'team-a',
+          stateIds.map(stateId => ({ stateId })),
+        )
+        .map(s => s.id);
+
+    expect(ids(['live', 'used', 'used', 'unknown'])).toEqual(['used', 'live']);
+    expect(ids(['live'])).toEqual(['live']);
+  });
 });

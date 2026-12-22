@@ -1,8 +1,9 @@
 import { GraphQLError } from 'graphql';
+import { safeRelativePath } from '@/lib/safe-path';
 import { isValidEmail } from '../../lib/email-address';
 import { childLogger } from '../../lib/logger';
 import { checkAuthMutationLimit } from '../../middleware/rate-limit';
-import { OAuthError, SsoRequiredError } from '../../services/auth.service';
+import { AccountSuspendedError, OAuthError, SsoRequiredError } from '../../services/auth.service';
 import type { GraphQLContext } from '../context';
 
 const log = childLogger({ module: 'resolver/auth' });
@@ -32,8 +33,40 @@ async function enforceAuthLimit(
   }
 }
 
+/** Longer than any in-app path; keeps the mailed URL a sane length. */
+const MAX_NEXT_LENGTH = 1024;
+
+/**
+ * The destination to put in a sign-in mail, or null. Anyone can have a mail sent
+ * to any address, so besides leaving the app it must not lead to a page that
+ * signs the reader in as somebody else (`/verify` submits the code in its URL,
+ * `/login` forwards to it) or straight to an API route.
+ */
+function mailableNext(raw: string | null | undefined): string | null {
+  const next = safeRelativePath(raw);
+  if (!next || next.length > MAX_NEXT_LENGTH) {
+    return null;
+  }
+  try {
+    const path = decodeURIComponent(new URL(next, 'http://app.invalid').pathname);
+    return /^\/+(api|login|verify)(\/|$)/i.test(path) ? null : next;
+  } catch {
+    return null;
+  }
+}
+
+/** `reason` lets the sign-in forms show their own localized explanation. */
+function rethrowSuspended(err: unknown): void {
+  if (err instanceof AccountSuspendedError) {
+    throw new GraphQLError(err.message, {
+      extensions: { code: 'FORBIDDEN', reason: 'ACCOUNT_SUSPENDED' },
+    });
+  }
+}
+
 /** Remap service-level OAuthError to the OAUTH_ERROR GraphQL code; rethrow the rest. */
 function remapOAuthError(err: unknown): never {
+  rethrowSuspended(err);
   if (err instanceof OAuthError) {
     throw new GraphQLError(err.message, {
       extensions: { code: 'OAUTH_ERROR' },
@@ -60,12 +93,14 @@ export const authResolvers = {
   Mutation: {
     emailLogin: async (
       _parent: unknown,
-      { input }: { input: { email: string } },
+      { input }: { input: { email: string; next?: string | null } },
       ctx: GraphQLContext,
     ) => {
       assertValidEmail(input.email);
       await enforceAuthLimit('login', input.email, ctx);
-      return ctx.services.auth.sendMagicLink(input.email);
+      // Anything but a path inside the app is dropped, not refused: the code in
+      // the mail works without it.
+      return ctx.services.auth.sendMagicLink(input.email, mailableNext(input.next));
     },
 
     emailVerify: async (
@@ -100,6 +135,7 @@ export const authResolvers = {
         }
         return result;
       } catch (err) {
+        rethrowSuspended(err);
         const error = err as Error;
         if (error.name === 'InvalidCodeError') {
           throw new GraphQLError('Invalid or expired verification code', {
@@ -161,6 +197,7 @@ export const authResolvers = {
       try {
         return await ctx.services.auth.refreshTokens(refreshToken);
       } catch (err) {
+        rethrowSuspended(err);
         const error = err as Error;
         if (err instanceof SsoRequiredError) {
           throw new GraphQLError(err.message, {

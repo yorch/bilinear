@@ -95,8 +95,8 @@ export const ProjectDetailView = observer(function ProjectDetailView({
   // Progress comes from the server. Dividing over `issueStore` divides over
   // whatever issues this client happens to hold, and a guest's pool is scoped
   // to issues they created or are assigned — so one owned issue in a 50-issue
-  // project renders as 100%. `Project.progress`/`Project.scope` are resolved
-  // from the full issue set server-side.
+  // project renders as 100%. `Project.progress`/`Project.scope` count
+  // every issue the viewer may see, server-side.
   const {
     data: projectProgress,
     error: progressError,

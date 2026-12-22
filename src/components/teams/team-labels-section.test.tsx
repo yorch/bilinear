@@ -104,6 +104,40 @@ describe('TeamLabelsSection', () => {
     expect(toast.success).toHaveBeenCalledWith('settings.team.labels.created:Docs');
   });
 
+  it('lets only an org admin manage workspace labels, and create one', async () => {
+    const { rerender } = render(<TeamLabelsSection teamId="team-1" />);
+    const shared = storeHolder.current.labelStore.all.find(l => l.teamId == null);
+    const edit = () =>
+      screen.queryByRole('button', { name: `settings.team.labels.editAria:${shared?.name}` });
+    expect(edit()).toBeNull();
+
+    runInAction(() => {
+      storeHolder.current.userStore.pool.set('me', { displayName: 'Me', id: 'me' } as never);
+      storeHolder.current.userStore.setCurrentUserId('me');
+      storeHolder.current.organizationMemberStore.applySyncAction('I', 'om', {
+        id: 'om',
+        role: 'admin',
+        userId: 'me',
+      } as never);
+    });
+    rerender(<TeamLabelsSection teamId="team-1" />);
+    expect(edit()).not.toBeNull();
+
+    gqlMutate.mockResolvedValueOnce({ issueLabelCreate: {} });
+    fireEvent.click(screen.getByRole('button', { name: 'settings.team.labels.add' }));
+    fireEvent.change(screen.getByRole('textbox', { name: 'settings.team.labels.name' }), {
+      target: { value: 'Legal' },
+    });
+    fireEvent.click(screen.getByLabelText(/^settings.team.labels.scope:/));
+    fireEvent.click(screen.getByRole('option', { name: 'settings.team.labels.scopeWorkspace' }));
+    fireEvent.click(screen.getByRole('button', { name: 'settings.team.labels.add' }));
+    await waitFor(() =>
+      expect(gqlMutate).toHaveBeenCalledWith(expect.any(String), {
+        input: expect.objectContaining({ name: 'Legal', teamId: null }),
+      }),
+    );
+  });
+
   it('archives through the confirm dialog and hides the row', async () => {
     gqlMutate.mockResolvedValueOnce({
       issueLabelArchive: { issueLabel: { ...OWN, archivedAt: '2026-03-01T00:00:00Z' } },

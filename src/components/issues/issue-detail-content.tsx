@@ -8,6 +8,8 @@ import { useParams } from 'next/navigation';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { CustomFieldsEditor } from '@/components/custom-fields/custom-fields-editor';
 import { TipTapEditor } from '@/components/editor/tiptap-editor.lazy';
+import { useUnsyncedBase } from '@/components/editor/use-unsynced-base';
+import { useReadIssueNotifications } from '@/components/notifications/use-read-issue-notifications';
 import { AssigneeSelect } from '@/components/properties/assignee-select';
 import { CycleSelect } from '@/components/properties/cycle-select';
 import { DueDatePicker } from '@/components/properties/due-date-picker';
@@ -18,15 +20,18 @@ import { priorityLabelKey } from '@/components/properties/priority-icon';
 import { PrioritySelect } from '@/components/properties/priority-select';
 import { ProjectSelect } from '@/components/properties/project-select';
 import { StatusSelect } from '@/components/properties/status-select';
+import { TeamReadOnlyNotice } from '@/components/teams/team-read-only-notice';
 import { Badge } from '@/components/ui/badge';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { useFormatters } from '@/hooks/use-formatters';
+import { useOrgRole } from '@/hooks/use-org-role';
 import { useTranslations } from '@/hooks/use-translations';
 import { collectDescendantIds } from '@/lib/issue-hierarchy';
 import { buildIssueHref } from '@/lib/issue-nav';
 import { getBranchName } from '@/lib/issue-utils';
 import { toast } from '@/lib/toast';
 import { cn, TOUCH_TARGET } from '@/lib/utils';
+import { isOffTeam } from '@/lib/viewer-team-roles';
 import { useStore } from '@/providers/store-provider';
 import type { IssueDetail, IssueLabel, IssueUser, WorkflowState } from '@/types/issues';
 import { ActivityTimeline } from './activity-timeline';
@@ -83,12 +88,19 @@ export const IssueDetailContent = observer(function IssueDetailContent({
   layout,
   onPropertyClose,
   onUpdate,
-  openProperty = null,
+  openProperty: requestedProperty = null,
 }: IssueDetailContentProps) {
   const t = useTranslations();
   const { workspace } = useParams<{ workspace: string }>();
   const { formatDate } = useFormatters();
   const { userStore, teamStore, issueStore } = useStore();
+  // A public team's issue, seen from outside the team. The server lets workspace
+  // members read all of it and guests only what is synced to them, and refuses
+  // both every write.
+  const readOnly = isOffTeam(issue.teamId);
+  const { isGuest } = useOrgRole();
+  const openProperty = readOnly ? null : requestedProperty;
+  useReadIssueNotifications(issue.id);
   const currentUserId = userStore.currentUser?.id;
   const currentUserName = userStore.currentUser?.displayName ?? t('issueDetail.defaultUserName');
   const mentionUsers = useMemo(() => users.map(u => ({ id: u.id, label: u.displayName })), [users]);
@@ -101,6 +113,10 @@ export const IssueDetailContent = observer(function IssueDetailContent({
   const [titleDraft, setTitleDraft] = useState('');
   const [editingDesc, setEditingDesc] = useState(false);
   const [descDraft, setDescDraft] = useState('');
+  // The user changed `descDraft` and it has not been saved.
+  const descDirtyRef = useRef(false);
+  const descBase = useUnsyncedBase();
+  const lastDescSaveRef = useRef<ReturnType<typeof descBase.take>>(null);
   const [branchCopied, setBranchCopied] = useState(false);
   const [tab, setTab] = useState<DiscussionTab>('comments');
   const titleRef = useRef<HTMLTextAreaElement>(null);
@@ -127,7 +143,7 @@ export const IssueDetailContent = observer(function IssueDetailContent({
   // Switching issues (by id) always resets both drafts and collapses the
   // description editor, regardless of any in-flight edit for the issue
   // being left, so the collab provider remounts for the new document room.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: intentionally excludes editingTitle/editingDesc — see comment above; only their freshest value at the moment id/title/description change matters, not a re-run when they toggle on their own
+  // biome-ignore lint/correctness/useExhaustiveDependencies: intentionally excludes editingTitle — see comment above; only its freshest value at the moment id/title/description change matters, not a re-run when it toggles on its own
   useEffect(() => {
     const switchedIssue = prevIssueIdRef.current !== issue.id;
     prevIssueIdRef.current = issue.id;
@@ -136,11 +152,16 @@ export const IssueDetailContent = observer(function IssueDetailContent({
       setTitleDraft(issue.title);
     }
     if (switchedIssue) {
+      setEditingTitle(false);
       // Collapse the description editor when switching issues so the collab
       // provider is remounted for the correct document room.
       setEditingDesc(false);
+      descDirtyRef.current = false;
+      lastDescSaveRef.current = null;
+      descBase.reset();
     }
-    if (switchedIssue || !editingDesc) {
+    // An open but untouched editor may follow: it has nothing to lose.
+    if (switchedIssue || !descDirtyRef.current) {
       setDescDraft(issue.description ?? '');
     }
   }, [issue.id, issue.title, issue.description]);
@@ -171,12 +192,29 @@ export const IssueDetailContent = observer(function IssueDetailContent({
   };
 
   const commitDesc = () => {
-    if (descDraft !== (issue.description ?? '')) {
-      onUpdate(issue.id, { description: descDraft || null });
+    if (!descDirtyRef.current) {
+      return;
     }
+    descDirtyRef.current = false;
+    const stored = issue.description ?? '';
+    if (descDraft === stored) {
+      return;
+    }
+    if (lastDescSaveRef.current?.base === stored) {
+      // The previous save was refused and rolled back.
+      lastDescSaveRef.current.undo();
+    }
+    const save = descBase.take(descDraft);
+    lastDescSaveRef.current = save;
+    onUpdate(issue.id, {
+      description: descDraft || null,
+      ...(save && { [save.onlyIfLate ? 'descriptionLateBase' : 'descriptionBase']: save.base }),
+    });
   };
   const saveDesc = () => {
     commitDesc();
+    descBase.reset();
+    lastDescSaveRef.current = null;
     setEditingDesc(false);
   };
 
@@ -184,6 +222,20 @@ export const IssueDetailContent = observer(function IssueDetailContent({
   // open, so it has to save here: the user may never come back to blur it.
   const commitDescRef = useRef(commitDesc);
   commitDescRef.current = commitDesc;
+  // So does leaving without a blur, which an element that is removed never gets:
+  // the browser's Back button, or another issue in the same panel. The commit has
+  // to be the one of the issue being left, hence set after the cleanup has run.
+  const leaveRef = useRef(commitDesc);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: runs when the issue is left
+  useEffect(() => () => leaveRef.current(), [issue.id]);
+  useEffect(() => {
+    leaveRef.current = () => {
+      commitDesc();
+      if (editingTitle) {
+        saveTitle();
+      }
+    };
+  });
   useEffect(() => {
     if (!editingDesc) {
       return;
@@ -193,7 +245,13 @@ export const IssueDetailContent = observer(function IssueDetailContent({
     return () => window.removeEventListener('blur', onWindowBlur);
   }, [editingDesc]);
 
-  const title = editingTitle ? (
+  const titleClass = cn(
+    'break-words text-left font-semibold leading-snug tracking-tight text-foreground',
+    isPage ? 'text-2xl' : 'text-xl',
+  );
+  const title = readOnly ? (
+    <span className={cn(titleClass, 'block')}>{issue.title}</span>
+  ) : editingTitle ? (
     <textarea
       aria-label={t('issueDetail.createModal.titlePlaceholder')}
       className={cn(
@@ -220,10 +278,7 @@ export const IssueDetailContent = observer(function IssueDetailContent({
     />
   ) : (
     <button
-      className={cn(
-        'cursor-text break-words text-left font-semibold leading-snug tracking-tight text-foreground',
-        isPage ? 'text-2xl' : 'text-xl',
-      )}
+      className={cn(titleClass, 'cursor-text')}
       onClick={() => {
         setEditingTitle(true);
         setTimeout(() => titleRef.current?.focus(), 20);
@@ -274,27 +329,31 @@ export const IssueDetailContent = observer(function IssueDetailContent({
           </span>
         </Link>
       )}
-      <IssuePicker
-        align="right"
-        excludeId={issue.id}
-        excludeIds={parentExcluded}
-        onSelect={picked => onUpdate(issue.id, { parentId: picked.id })}
-        triggerChildren={
-          parentIssue ? (
-            <Pencil className="h-3 w-3 text-muted-foreground" />
-          ) : (
-            <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
-              <CornerLeftUp className="h-3 w-3" />
-              {t('issueDetail.properties.setParent')}
-            </span>
-          )
-        }
-        triggerClassName={cn('rounded px-1 py-0.5 hover:bg-accent', TOUCH_TARGET)}
-        triggerTitle={t(
-          parentIssue ? 'issueDetail.properties.changeParent' : 'issueDetail.properties.setParent',
-        )}
-      />
-      {parentIssue && (
+      {!readOnly && (
+        <IssuePicker
+          align="right"
+          excludeId={issue.id}
+          excludeIds={parentExcluded}
+          onSelect={picked => onUpdate(issue.id, { parentId: picked.id })}
+          triggerChildren={
+            parentIssue ? (
+              <Pencil className="h-3 w-3 text-muted-foreground" />
+            ) : (
+              <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                <CornerLeftUp className="h-3 w-3" />
+                {t('issueDetail.properties.setParent')}
+              </span>
+            )
+          }
+          triggerClassName={cn('rounded px-1 py-0.5 hover:bg-accent', TOUCH_TARGET)}
+          triggerTitle={t(
+            parentIssue
+              ? 'issueDetail.properties.changeParent'
+              : 'issueDetail.properties.setParent',
+          )}
+        />
+      )}
+      {parentIssue && !readOnly && (
         <button
           aria-label={t('issueDetail.properties.removeParent')}
           className={cn(
@@ -323,136 +382,139 @@ export const IssueDetailContent = observer(function IssueDetailContent({
       )}
       data-testid="issue-properties"
     >
-      <span className={labelClass}>{t('issueDetail.properties.status')}</span>
-      <StatusSelect
-        forceOpen={openProperty === 'status'}
-        onChange={stateId => onUpdate(issue.id, { stateId })}
-        onClose={closeOpened}
-        states={states}
-        value={issue.stateId}
-      />
-
-      <span className={labelClass}>{t('issueDetail.properties.priority')}</span>
-      <div className="flex min-w-0 items-center gap-1.5">
-        <PrioritySelect
-          forceOpen={openProperty === 'priority'}
-          onChange={priority => onUpdate(issue.id, { priority })}
+      {/* `disabled` reaches every picker's trigger; `contents` keeps them grid items. */}
+      <fieldset className="contents" disabled={readOnly}>
+        <span className={labelClass}>{t('issueDetail.properties.status')}</span>
+        <StatusSelect
+          forceOpen={openProperty === 'status'}
+          onChange={stateId => onUpdate(issue.id, { stateId })}
           onClose={closeOpened}
-          value={issue.priority}
+          states={states}
+          value={issue.stateId}
         />
-        <span className="truncate text-xs text-muted-foreground">
-          {t(priorityLabelKey(issue.priority))}
-        </span>
-      </div>
 
-      <span className={labelClass}>{t('issueDetail.properties.assignee')}</span>
-      <div className="flex min-w-0 items-center gap-1.5">
-        <AssigneeSelect
-          forceOpen={openProperty === 'assignee'}
-          onChange={assigneeId => onUpdate(issue.id, { assigneeId })}
-          onClose={closeOpened}
-          users={users}
-          value={issue.assigneeId}
-        />
-        <span className="truncate text-xs text-muted-foreground">
-          {assignee?.displayName ?? t('issueDetail.properties.noAssignee')}
-        </span>
-      </div>
-
-      <span className={labelClass}>{t('issueDetail.properties.labels')}</span>
-      <div className="flex min-w-0 flex-wrap items-center gap-1">
-        <LabelSelect
-          forceOpen={openProperty === 'label'}
-          labels={labels}
-          onChange={labelIds => onUpdate(issue.id, { labelIds })}
-          onClose={closeOpened}
-          showNames
-          teamId={issue.teamId}
-          value={issue.labels.map(l => l.id)}
-        />
-      </div>
-
-      <span className={labelClass}>{t('issueDetail.properties.project')}</span>
-      <ProjectSelect
-        forceOpen={openProperty === 'project'}
-        label={isPage ? t('issueDetail.properties.project') : undefined}
-        labelBelowLg={isPage}
-        onChange={projectId =>
-          // A milestone belongs to its project, so moving projects clears it.
-          onUpdate(issue.id, { projectId, projectMilestoneId: null })
-        }
-        onClose={closeOpened}
-        value={issue.projectId ?? null}
-      />
-
-      {/* Milestone — only meaningful once the issue is in a project */}
-      {issue.projectId && (
-        <>
-          <span className={labelClass}>{t('issueDetail.properties.milestone')}</span>
-          <MilestoneSelect
-            onChange={projectMilestoneId => onUpdate(issue.id, { projectMilestoneId })}
-            projectId={issue.projectId}
-            value={storeRow?.projectMilestoneId ?? null}
-          />
-        </>
-      )}
-
-      <span className={labelClass}>{t('issueDetail.properties.cycle')}</span>
-      <div className="flex min-w-0 items-center gap-1.5">
-        <CycleSelect
-          forceOpen={openProperty === 'cycle'}
-          label={isPage ? t('issueDetail.properties.cycle') : undefined}
-          labelBelowLg={isPage}
-          onChange={cycleId => onUpdate(issue.id, { cycleId })}
-          onClose={closeOpened}
-          teamId={issue.teamId}
-          value={issue.cycleId ?? null}
-        />
-      </div>
-
-      <span className={labelClass}>{t('issueDetail.properties.parent')}</span>
-      {parentField}
-
-      <span className={labelClass}>{t('issueDetail.properties.startDate')}</span>
-      <DueDatePicker
-        iconBelowLg={isPage}
-        kind="start"
-        labelBelowLg={isPage ? t('issueDetail.properties.startDate') : undefined}
-        max={issue.dueDate?.slice(0, 10)}
-        onChange={startDate => onUpdate(issue.id, { startDate })}
-        tone="neutral"
-        value={issue.startDate}
-      />
-
-      <span className={labelClass}>{t('issueDetail.properties.dueDate')}</span>
-      <div className="flex min-w-0 items-center gap-1.5">
-        <DueDatePicker
-          forceOpen={openProperty === 'dueDate'}
-          iconBelowLg={isPage}
-          labelBelowLg={isPage ? t('issueDetail.properties.dueDate') : undefined}
-          min={issue.startDate?.slice(0, 10)}
-          onChange={dueDate => onUpdate(issue.id, { dueDate })}
-          onClose={closeOpened}
-          stateType={states.find(st => st.id === issue.stateId)?.type}
-          value={issue.dueDate}
-        />
-      </div>
-
-      {/* Estimate — only shown when the team uses estimation */}
-      {estimationType !== 'notUsed' && (
-        <>
-          <span className={labelClass}>{t('issueDetail.properties.estimate')}</span>
-          <EstimatePicker
-            estimationType={estimationType}
-            forceOpen={openProperty === 'estimate'}
-            iconBelowLg={isPage}
-            labelBelowLg={isPage ? t('issueDetail.properties.estimate') : undefined}
-            onChange={estimate => onUpdate(issue.id, { estimate })}
+        <span className={labelClass}>{t('issueDetail.properties.priority')}</span>
+        <div className="flex min-w-0 items-center gap-1.5">
+          <PrioritySelect
+            forceOpen={openProperty === 'priority'}
+            onChange={priority => onUpdate(issue.id, { priority })}
             onClose={closeOpened}
-            value={issue.estimate}
+            value={issue.priority}
           />
-        </>
-      )}
+          <span className="truncate text-xs text-muted-foreground">
+            {t(priorityLabelKey(issue.priority))}
+          </span>
+        </div>
+
+        <span className={labelClass}>{t('issueDetail.properties.assignee')}</span>
+        <div className="flex min-w-0 items-center gap-1.5">
+          <AssigneeSelect
+            forceOpen={openProperty === 'assignee'}
+            onChange={assigneeId => onUpdate(issue.id, { assigneeId })}
+            onClose={closeOpened}
+            users={users}
+            value={issue.assigneeId}
+          />
+          <span className="truncate text-xs text-muted-foreground">
+            {assignee?.displayName ?? t('issueDetail.properties.noAssignee')}
+          </span>
+        </div>
+
+        <span className={labelClass}>{t('issueDetail.properties.labels')}</span>
+        <div className="flex min-w-0 flex-wrap items-center gap-1">
+          <LabelSelect
+            forceOpen={openProperty === 'label'}
+            labels={labels}
+            onChange={labelIds => onUpdate(issue.id, { labelIds })}
+            onClose={closeOpened}
+            showNames
+            teamId={issue.teamId}
+            value={issue.labels.map(l => l.id)}
+          />
+        </div>
+
+        <span className={labelClass}>{t('issueDetail.properties.project')}</span>
+        <ProjectSelect
+          forceOpen={openProperty === 'project'}
+          label={isPage ? t('issueDetail.properties.project') : undefined}
+          labelBelowLg={isPage}
+          onChange={projectId =>
+            // A milestone belongs to its project, so moving projects clears it.
+            onUpdate(issue.id, { projectId, projectMilestoneId: null })
+          }
+          onClose={closeOpened}
+          value={issue.projectId ?? null}
+        />
+
+        {/* Milestone — only meaningful once the issue is in a project */}
+        {issue.projectId && (
+          <>
+            <span className={labelClass}>{t('issueDetail.properties.milestone')}</span>
+            <MilestoneSelect
+              onChange={projectMilestoneId => onUpdate(issue.id, { projectMilestoneId })}
+              projectId={issue.projectId}
+              value={storeRow?.projectMilestoneId ?? null}
+            />
+          </>
+        )}
+
+        <span className={labelClass}>{t('issueDetail.properties.cycle')}</span>
+        <div className="flex min-w-0 items-center gap-1.5">
+          <CycleSelect
+            forceOpen={openProperty === 'cycle'}
+            label={isPage ? t('issueDetail.properties.cycle') : undefined}
+            labelBelowLg={isPage}
+            onChange={cycleId => onUpdate(issue.id, { cycleId })}
+            onClose={closeOpened}
+            teamId={issue.teamId}
+            value={issue.cycleId ?? null}
+          />
+        </div>
+
+        <span className={labelClass}>{t('issueDetail.properties.parent')}</span>
+        {parentField}
+
+        <span className={labelClass}>{t('issueDetail.properties.startDate')}</span>
+        <DueDatePicker
+          iconBelowLg={isPage}
+          kind="start"
+          labelBelowLg={isPage ? t('issueDetail.properties.startDate') : undefined}
+          max={issue.dueDate?.slice(0, 10)}
+          onChange={startDate => onUpdate(issue.id, { startDate })}
+          tone="neutral"
+          value={issue.startDate}
+        />
+
+        <span className={labelClass}>{t('issueDetail.properties.dueDate')}</span>
+        <div className="flex min-w-0 items-center gap-1.5">
+          <DueDatePicker
+            forceOpen={openProperty === 'dueDate'}
+            iconBelowLg={isPage}
+            labelBelowLg={isPage ? t('issueDetail.properties.dueDate') : undefined}
+            min={issue.startDate?.slice(0, 10)}
+            onChange={dueDate => onUpdate(issue.id, { dueDate })}
+            onClose={closeOpened}
+            stateType={states.find(st => st.id === issue.stateId)?.type}
+            value={issue.dueDate}
+          />
+        </div>
+
+        {/* Estimate — only shown when the team uses estimation */}
+        {estimationType !== 'notUsed' && (
+          <>
+            <span className={labelClass}>{t('issueDetail.properties.estimate')}</span>
+            <EstimatePicker
+              estimationType={estimationType}
+              forceOpen={openProperty === 'estimate'}
+              iconBelowLg={isPage}
+              labelBelowLg={isPage ? t('issueDetail.properties.estimate') : undefined}
+              onChange={estimate => onUpdate(issue.id, { estimate })}
+              onClose={closeOpened}
+              value={issue.estimate}
+            />
+          </>
+        )}
+      </fieldset>
 
       {/* Branch name — derived until the server assigns one */}
       <span className={labelClass}>{t('issueDetail.properties.branch')}</span>
@@ -485,9 +547,21 @@ export const IssueDetailContent = observer(function IssueDetailContent({
       <p className="mb-1 text-xs font-medium text-muted-foreground">
         {t('issueDetail.description')}
       </p>
-      {editingDesc ? (
+      {readOnly ? (
+        isEmptyRichText(issue.description ?? '') ? (
+          <p className="text-sm text-muted-foreground">{t('issueDetail.noDescription')}</p>
+        ) : (
+          <TipTapEditor
+            className="text-sm"
+            content={issue.description ?? ''}
+            readOnly
+            showToolbar={false}
+          />
+        )
+      ) : editingDesc ? (
         <div className="rounded-md border border-brand bg-transparent p-2 transition-colors">
           <TipTapEditor
+            ariaLabel={t('issueDetail.description')}
             autofocus="end"
             className="text-sm"
             collabDocId={`issue:${issue.id}`}
@@ -496,7 +570,15 @@ export const IssueDetailContent = observer(function IssueDetailContent({
             mentionIssues={mentionIssues}
             mentionUsers={mentionUsers}
             onBlur={saveDesc}
-            onChange={html => setDescDraft(html)}
+            onChange={(html, change) => {
+              // Somebody else's edit is theirs to save, but belongs in mine.
+              if (change.remote && !descDirtyRef.current) {
+                return;
+              }
+              descDirtyRef.current = true;
+              descBase.note(change, issue.description ?? '');
+              setDescDraft(html);
+            }}
             placeholder={t('issueDetail.descriptionPlaceholderFull')}
             readOnly={false}
             showToolbar={true}
@@ -504,11 +586,23 @@ export const IssueDetailContent = observer(function IssueDetailContent({
           />
         </div>
       ) : (
-        <button
-          className="w-full cursor-text rounded-md p-2 text-left transition-colors hover:bg-accent/50"
-          onClick={() => setEditingDesc(true)}
-          type="button"
+        // biome-ignore lint/a11y/noStaticElementInteractions: pointer shortcut for the button below, which keyboards and screen readers use
+        // biome-ignore lint/a11y/useKeyWithClickEvents: same
+        <div
+          className="relative w-full cursor-text rounded-md p-2 text-left transition-colors hover:bg-accent/50"
+          onClick={e => {
+            // Links and checkboxes in the text keep their own meaning.
+            if (!(e.target as HTMLElement).closest('a, label, input, summary')) {
+              setEditingDesc(true);
+            }
+          }}
         >
+          <button
+            className="sr-only focus:not-sr-only focus:absolute focus:right-1 focus:top-1 focus:z-10 focus:rounded focus:border focus:border-border focus:bg-popover focus:px-2 focus:py-1 focus:text-xs"
+            type="button"
+          >
+            {t('issueDetail.editDescription')}
+          </button>
           {/* An issue with no description used to render a blank clickable box:
               the read-only editor does not run the Placeholder extension, so
               there was nothing to say the area was writable. */}
@@ -520,11 +614,17 @@ export const IssueDetailContent = observer(function IssueDetailContent({
             <TipTapEditor
               className="text-sm"
               content={descDraft}
+              onTaskToggle={html =>
+                onUpdate(issue.id, {
+                  description: html,
+                  descriptionBase: issue.description ?? '',
+                })
+              }
               readOnly={true}
               showToolbar={false}
             />
           )}
-        </button>
+        </div>
       )}
     </div>
   );
@@ -554,6 +654,7 @@ export const IssueDetailContent = observer(function IssueDetailContent({
           issueId={issue.id}
           mentionIssues={mentionIssues}
           mentionUsers={mentionUsers}
+          readOnly={readOnly}
           teamId={issue.teamId}
         />
       ) : (
@@ -562,16 +663,27 @@ export const IssueDetailContent = observer(function IssueDetailContent({
     </div>
   );
 
-  const sections = (
-    <>
-      <IssueReactionBar currentUserId={currentUserId} issueId={issue.id} />
-      <AiInsights issueId={issue.id} />
-      <SubIssueList parentIssueId={issue.id} />
-      <RelationsSection issueId={issue.id} />
-      <PullRequestsSection issueId={issue.id} />
-      <FileAttachments issueId={issue.id} />
-      {discussion}
-    </>
+  // A guest outside the team may not read these, so asking would only fail.
+  const sections =
+    readOnly && isGuest ? null : (
+      <>
+        <IssueReactionBar currentUserId={currentUserId} issueId={issue.id} readOnly={readOnly} />
+        {!readOnly && <AiInsights issueId={issue.id} />}
+        <SubIssueList parentIssueId={issue.id} readOnly={readOnly} />
+        <RelationsSection issueId={issue.id} readOnly={readOnly} />
+        <PullRequestsSection issueId={issue.id} />
+        <FileAttachments issueId={issue.id} readOnly={readOnly} />
+        {discussion}
+      </>
+    );
+
+  const notice = (
+    <TeamReadOnlyNotice className="rounded-md border border-border" teamId={issue.teamId} />
+  );
+  const customFields = (
+    <fieldset className="contents" disabled={readOnly}>
+      <CustomFieldsEditor issueId={issue.id} teamId={issue.teamId} />
+    </fieldset>
   );
 
   if (isPage) {
@@ -582,6 +694,7 @@ export const IssueDetailContent = observer(function IssueDetailContent({
             status/assignee/priority landed after the entire comment thread. */}
         <div className="contents lg:flex lg:min-w-0 lg:flex-1 lg:flex-col lg:gap-6">
           <div className="order-[-2] flex flex-col gap-6 lg:order-none">
+            {notice}
             {/* The full page needs a document heading; the panel is a dialog. */}
             <h1 className="m-0 text-base font-normal">{title}</h1>
             {snoozedBadge}
@@ -595,7 +708,7 @@ export const IssueDetailContent = observer(function IssueDetailContent({
         <aside className="order-[-1] w-full shrink-0 lg:sticky lg:top-8 lg:order-none lg:w-72 lg:self-start">
           <div className="flex flex-col gap-6">
             {properties}
-            <CustomFieldsEditor issueId={issue.id} teamId={issue.teamId} />
+            {customFields}
           </div>
         </aside>
       </div>
@@ -604,11 +717,12 @@ export const IssueDetailContent = observer(function IssueDetailContent({
 
   return (
     <div className="flex flex-col gap-4 p-5">
+      {notice}
       {title}
       {snoozedBadge}
       <IssueReminderChip issueId={issue.id} />
       {properties}
-      <CustomFieldsEditor issueId={issue.id} teamId={issue.teamId} />
+      {customFields}
       {description}
       {sections}
     </div>

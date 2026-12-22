@@ -53,10 +53,11 @@ export default function AdminDashboardPage() {
         <h2 className="mb-3 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
           {t('admin.dashboard.organizations')}
         </h2>
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
           <StatCard label={t('admin.dashboard.total')} value={metrics.totalOrgs} />
           <StatCard label={t('admin.dashboard.active')} value={metrics.activeOrgs} />
           <StatCard label={t('admin.dashboard.suspended')} value={metrics.suspendedOrgs} />
+          <StatCard label={t('admin.dashboard.archived')} value={metrics.archivedOrgs} />
           <StatCard
             label={t('admin.dashboard.new30d')}
             sub={t('admin.dashboard.inLast7d', { count: metrics.newOrgs7d })}

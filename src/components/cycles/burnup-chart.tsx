@@ -122,6 +122,18 @@ export function BurnupChart({ data }: BurnupChartProps) {
 
         {/* Completed line (green) */}
         <path d={completedPath} fill="none" stroke="var(--chart-actual)" strokeWidth={2} />
+        {/* A path through one point draws nothing, which is every cycle's first day. */}
+        {n === 1 && (
+          <>
+            <circle cx={xScale(0)} cy={yScale(finalScope)} fill="var(--chart-primary)" r={3.5} />
+            <circle
+              cx={xScale(0)}
+              cy={yScale(data[0].completed)}
+              fill="var(--chart-actual)"
+              r={3.5}
+            />
+          </>
+        )}
       </svg>
       <ul className="mt-1 flex flex-wrap gap-x-4 gap-y-1 px-1 text-xs text-muted-foreground">
         {[
@@ -147,18 +159,21 @@ export function BurnupChart({ data }: BurnupChartProps) {
       </ul>
 
       {/* The chart is a picture; this is the same data for assistive tech. */}
-      <table className="sr-only">
-        <caption>{t('cycles.burnup.ariaLabel')}</caption>
-        <tbody>
-          {data.map(d => (
-            <tr key={d.date}>
-              <th scope="row">{fmt(d.date)}</th>
-              <td>{`${t('cycles.chart.scope')} ${d.scope}`}</td>
-              <td>{`${t('cycles.chart.completed')} ${d.completed}`}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
+      {/* `sr-only` goes on a wrapper: a table ignores its 1px width and widens the page. */}
+      <div className="sr-only">
+        <table>
+          <caption>{t('cycles.burnup.ariaLabel')}</caption>
+          <tbody>
+            {data.map(d => (
+              <tr key={d.date}>
+                <th scope="row">{fmt(d.date)}</th>
+                <td>{`${t('cycles.chart.scope')} ${d.scope}`}</td>
+                <td>{`${t('cycles.chart.completed')} ${d.completed}`}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
     </div>
   );
 }

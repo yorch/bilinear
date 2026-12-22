@@ -1,10 +1,17 @@
 import { NextRequest, type NextResponse } from 'next/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const h = vi.hoisted(() => ({ auth: {} as object, resolveTarget: vi.fn() }));
+const h = vi.hoisted(() => ({
+  auth: {} as object,
+  logEntry: vi.fn(async (_args: { data: object }) => ({})),
+  resolveTarget: vi.fn(),
+}));
 vi.mock('@/server/middleware/auth', () => ({ extractAuthContext: async () => h.auth }));
 vi.mock('@/server/lib/prisma', () => ({
-  prisma: { user: { findUnique: async () => ({ isPlatformAdmin: true }) } },
+  prisma: {
+    auditLogEntry: { create: h.logEntry },
+    user: { findUnique: async () => ({ displayName: 'Root', isPlatformAdmin: true }) },
+  },
 }));
 vi.mock('@/server/services/platform-admin.service', () => ({
   ImpersonationTargetError: class extends Error {},
@@ -36,6 +43,14 @@ describe('POST /api/admin/impersonate', () => {
     const res = await start();
     expect(res.status).toBe(200);
     expect(res.cookies.get('access_token')?.value).toBeTruthy();
+    expect(h.logEntry.mock.calls.map(([a]) => a.data)).toEqual([
+      expect.objectContaining({
+        action: 'impersonation.started',
+        metadata: { impersonatorId: 'admin-1', impersonatorName: 'Root' },
+        organizationId: 'o2',
+        userId: 'u2',
+      }),
+    ]);
   });
 
   it.each([

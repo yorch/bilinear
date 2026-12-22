@@ -10,6 +10,7 @@
 
 import { loginRedirectPath } from '@/lib/deep-link';
 import { createClientLogger } from '@/lib/logger';
+import { ACCOUNT_SUSPENDED, suspendedLoginPath } from '@/lib/session-renewal';
 
 const log = createClientLogger('ClientSession');
 
@@ -107,7 +108,7 @@ function notifyLoss(loss: SessionLoss): void {
  * new cookies. `active` is cleared up front so nothing sent meanwhile starts
  * another renewal, which is also what makes this run once.
  */
-function loseSession(loss: SessionLoss): void {
+function loseSession(loss: SessionLoss, reason?: string): void {
   if (!active) {
     return;
   }
@@ -117,8 +118,14 @@ function loseSession(loss: SessionLoss): void {
     window.location.reload();
     return;
   }
-  const { pathname, search } = window.location;
-  window.location.assign(loss === 'ended' ? '/login' : loginRedirectPath(pathname + search, '/'));
+  if (loss === 'ended') {
+    window.location.assign('/login');
+    return;
+  }
+  const path = window.location.pathname + window.location.search;
+  window.location.assign(
+    reason === ACCOUNT_SUSPENDED ? suspendedLoginPath(path) : loginRedirectPath(path, '/'),
+  );
 }
 
 interface RefreshStamp extends ClientSession {
@@ -154,11 +161,14 @@ function settle(renewed: { orgId: string | null; userId: string }): RefreshOutco
   return 'refreshed';
 }
 
-/** Rotate the cookies. `null` when refused; throws when it could not be asked. */
-async function rotate(): Promise<{ orgId: string | null; userId: string } | null> {
+/** Rotate the cookies. Throws when the server could not be asked. */
+async function rotate(): Promise<
+  { orgId: string | null; userId: string } | { refused: true; reason?: string }
+> {
   const res = await fetch('/api/auth/refresh', { credentials: 'include', method: 'POST' });
   if (res.status === 401) {
-    return null;
+    const body = (await res.json().catch(() => null)) as { reason?: string } | null;
+    return { reason: body?.reason, refused: true };
   }
   if (!res.ok) {
     throw new Error(`Session refresh failed: ${res.status}`);
@@ -184,8 +194,8 @@ async function requestRefresh(requestedAt: number): Promise<RefreshOutcome> {
     return settle(stamp);
   }
   const renewed = await rotate();
-  if (!renewed) {
-    loseSession('expired');
+  if ('refused' in renewed) {
+    loseSession('expired', renewed.reason);
     return 'lost';
   }
   return settle(renewed);

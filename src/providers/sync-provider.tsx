@@ -10,6 +10,9 @@ import {
   getClientSession,
   onSessionLoss,
 } from '@/lib/client-session';
+import { clearCommentDrafts } from '@/lib/comment-drafts';
+import { reportRejectedCreate, toIssueDraft } from '@/lib/issue-draft';
+import { describeIssueWriteError } from '@/lib/issue-write-error';
 import { createClientLogger } from '@/lib/logger';
 import { SyncManager } from '@/lib/sync-manager';
 import { toast } from '@/lib/toast';
@@ -48,13 +51,28 @@ export const SyncProvider = observer(function SyncProvider({
   // no onError (including transactions rehydrated after a reload, whose
   // callbacks never survive). Without this they fail silently.
   useEffect(() => {
-    TransactionQueue.setDefaultErrorHandler(err => {
-      toast.error(err.message || t('sync.changeFailed'));
+    TransactionQueue.setDefaultErrorHandler((err, variables) => {
+      const draft = toIssueDraft(variables.input);
+      if (draft && variables.id === undefined) {
+        reportRejectedCreate(err, draft, t, d => store.uiStore.openCreateIssueModal(d));
+        return;
+      }
+      const issue = store.issueStore.findById(String(variables.id));
+      toast.error(
+        issue
+          ? describeIssueWriteError(
+              err,
+              issue.identifier,
+              (variables.input ?? {}) as Record<string, unknown>,
+              t,
+            )
+          : err.message || t('sync.changeFailed'),
+      );
     });
     return () => {
       TransactionQueue.setDefaultErrorHandler(null);
     };
-  }, [t]);
+  }, [store, t]);
 
   useEffect(() => {
     // retryNonce isn't read below — bumping it via retryBootstrap() is what
@@ -76,10 +94,6 @@ export const SyncProvider = observer(function SyncProvider({
     beginClientSession(current);
     // Scopes queued writes to this user and workspace; see TransactionQueue.
     TransactionQueue.setActiveSession(current);
-    // Lets `userStore.currentUser` consumers (mention defaults, "is mine?"
-    // checks, owner-only UI) resolve.
-    store.userStore.setCurrentUserId(userId);
-
     const syncManager = new SyncManager(store, new WsClient());
     const offLoss = onSessionLoss(loss => {
       syncManager.stop();
@@ -89,10 +103,14 @@ export const SyncProvider = observer(function SyncProvider({
         return;
       }
       TransactionQueue.clearActiveSession();
+      clearCommentDrafts();
       store.clearSession();
     });
 
     const cancelStart = afterHydration(() => {
+      // Lets `userStore.currentUser` consumers (mention defaults, "is mine?"
+      // checks, owner-only UI) resolve. Pages render from it, so it waits too.
+      store.userStore.setCurrentUserId(userId);
       syncManager
         .start(current)
         // Replay writes persisted by an earlier page. After the first sync, so

@@ -8,17 +8,49 @@
   },
   "admin": {
     "audit": {
+      "actions": {
+        "impersonation": {
+          "action": "Cambio realizado durante una suplantación"
+        },
+        "setting": {
+          "changed": "Ajuste modificado"
+        },
+        "tenant": {
+          "deleted": "Espacio de trabajo archivado",
+          "limits_updated": "Límites del plan modificados",
+          "restored": "Espacio de trabajo restaurado",
+          "suspended": "Espacio de trabajo suspendido"
+        },
+        "user": {
+          "impersonated": "Suplantación iniciada",
+          "impersonation_ended": "Suplantación finalizada",
+          "platform_admin_granted": "Permiso de administrador de plataforma concedido",
+          "platform_admin_revoked": "Permiso de administrador de plataforma revocado",
+          "reactivated": "Usuario reactivado",
+          "suspended": "Usuario suspendido"
+        }
+      },
+      "change": "{setting}: {from} → {to}",
       "colAction": "Acción",
       "colAdmin": "Administrador",
       "colTarget": "Objetivo",
       "colWhen": "Cuándo",
       "empty": "Todavía no se registraron acciones de la plataforma.",
       "loadMore": "Cargar más",
+      "reason": "Motivo: {reason}",
       "subtitle": "Cada acción entre organizaciones realizada desde la consola de la plataforma, incluida la suplantación.",
-      "title": "Registro de auditoría de la plataforma"
+      "targets": {
+        "Organization": "Espacio de trabajo",
+        "Setting": "Ajuste",
+        "User": "Usuario"
+      },
+      "title": "Registro de auditoría de la plataforma",
+      "toggleDetails": "Mostrar detalles",
+      "unset": "predeterminado"
     },
     "dashboard": {
       "active": "Activas",
+      "archived": "Archivadas",
       "colIssues": "Tareas",
       "colMembers": "Miembros",
       "colOrganization": "Organización",
@@ -39,11 +71,11 @@
       "users": "Usuarios"
     },
     "impersonation": {
-      "banner": "Estás suplantando este espacio de trabajo — con sesión iniciada desde la consola de la plataforma.",
+      "banner": "Estás suplantando a un miembro de este espacio de trabajo. Los cambios que hagas quedan en el registro de auditoría; el texto que escribas en documentos y los archivos que subas, no.",
       "bannerAs": "Estás suplantando este espacio de trabajo como {name} — con sesión iniciada desde la consola de la plataforma.",
       "stop": "Dejar de suplantar",
       "stopping": "Deteniendo…",
-      "viewingAs": "Viendo {org} como {user} — sesión iniciada por {admin}. Las acciones quedan auditadas."
+      "viewingAs": "Viendo {org} como {user}, con la sesión de {admin}. Los cambios que hagas quedan en el registro de auditoría; el texto que escribas en documentos y los archivos que subas, no."
     },
     "list": {
       "loadingMore": "Cargando…",
@@ -82,11 +114,7 @@
       "impersonateOwnerInactive": "La organización no está activa",
       "includeArchived": "Incluir archivadas",
       "limits": {
-        "description": "Límites del plan por espacio de trabajo. Se aplican los valores predeterminados hasta que un administrador los cambie.",
-        "edit": "Editar límites",
-        "invalid": "Cada límite debe ser un número entero de al menos 1.",
-        "save": "Guardar límites",
-        "savedToast": "Límites del plan actualizados para {name}",
+        "description": "Cambia un límite para ajustarlo solo en este espacio de trabajo. Los demás siguen el ajuste de la plataforma.",
         "title": "Límites del plan"
       },
       "loadingDetail": "Cargando organización…",
@@ -101,6 +129,7 @@
         "maxLabelGroupChildren": "Etiquetas por grupo"
       },
       "restore": "Restaurar",
+      "restoredSuspendedToast": "{name} ya no está archivado, pero sigue suspendido.",
       "restoredToast": "Se restauró {name}",
       "searchPlaceholder": "Buscar por nombre o clave de URL",
       "statIssues": "Tareas",
@@ -114,9 +143,11 @@
       },
       "subtitle": "Todas las organizaciones de este despliegue. Suspende para bloquear el acceso de los miembros sin eliminar datos.",
       "suspend": "Suspender",
+      "suspendConfirm": "Todos los miembros de «{name}» pierden el acceso de inmediato hasta que lo restaures. No se elimina nada.",
       "suspendedReasonLabel": "Suspendida: {reason}",
       "suspendedToast": "Se suspendió {name}",
-      "suspendPrompt": "¿Suspender \"{name}\"? Motivo opcional:",
+      "suspendReason": "Motivo (opcional, visible para los administradores de la plataforma)",
+      "suspendTitle": "Suspender espacio de trabajo",
       "title": "Organizaciones"
     },
     "users": {
@@ -254,7 +285,7 @@
       "statusCanceled": "Cancelados",
       "statusCompleted": "Completados",
       "statusInProgress": "En progreso",
-      "statusOpen": "Abiertos",
+      "statusOpen": "Sin empezar",
       "teamHealth": "Salud del equipo",
       "teamNotFound": "Equipo no encontrado.",
       "title": "Analíticas",
@@ -298,6 +329,7 @@
     }
   },
   "auth": {
+    "accountSuspended": "Esta cuenta está suspendida. Contacta con tu administrador o con soporte para recuperarla.",
     "backToSignIn": "Volver a iniciar sesión",
     "backToWorkspace": "Volver a {workspace}",
     "canvas": {
@@ -331,6 +363,11 @@
     "oauthSignInFailed": "No se pudo iniciar sesión con {provider}. Inténtalo de nuevo.",
     "organizationName": "Nombre de la organización",
     "organizationNamePlaceholder": "Acme Inc.",
+    "pendingInvites": {
+      "body": "Únete a un espacio de trabajo al que te invitaron o crea el tuyo más abajo.",
+      "join": "Unirse",
+      "title": "Tienes una invitación"
+    },
     "resendCode": "Reenviar código",
     "resendCodeIn": "Reenviar código en {seconds}s",
     "retryWithProvider": "Reintentar con {provider}",
@@ -346,6 +383,7 @@
       "inviteLabel": "Correos electrónicos",
       "invitePlaceholder": "ada@example.com, grace@example.com",
       "inviteSubtitle": "Recibirán un correo con un enlace para unirse. También puedes hacerlo más tarde.",
+      "inviteTeams": "Añadirlos a",
       "inviteTitle": "Invita a tu equipo",
       "sendInvites": "Enviar invitaciones",
       "sendingInvites": "Enviando…",
@@ -363,14 +401,18 @@
     "signingInWithProvider": "Iniciando sesión con {provider}…",
     "signOutSwitch": "Usar otra cuenta",
     "sso": {
+      "backToWorkspace": "Volver a tu espacio de trabajo",
       "bound": "Tu sesión de inicio de sesión único solo cubre el espacio de trabajo en el que entraste. Inicia sesión con tu correo para acceder a otros espacios o crear uno.",
       "button": "Continuar con SSO",
       "checking": "Comprobando…",
       "continue": "Continuar",
       "denied": "Tu proveedor de identidad te identificó, pero esta cuenta no es miembro del espacio de trabajo. Pide a un administrador que te invite e inténtalo de nuevo.",
+      "failed": "El inicio de sesión único no funcionó: el espacio de trabajo no pudo aceptar la respuesta de tu proveedor de identidad. Inténtalo de nuevo. Si sigue ocurriendo, pide ayuda a un administrador del espacio.",
       "hint": "La URL de tu espacio de trabajo, p. ej. acme",
+      "reference": "Código de referencia:",
       "required": "Este espacio de trabajo exige inicio de sesión único. Continúa con SSO para abrirlo.",
-      "unavailable": "El inicio de sesión único no está disponible para ese espacio de trabajo. Revisa la URL o inicia sesión de otra forma."
+      "unavailable": "El inicio de sesión único no está disponible para ese espacio de trabajo. Revisa la URL o inicia sesión de otra forma.",
+      "used": "Ese inicio de sesión ya se usó, algo que ocurre al recargar la página. Continúa con SSO para empezar uno nuevo."
     },
     "urlKeyMinLength": "Debe tener al menos 3 caracteres",
     "urlKeyTaken": "Esa URL ya está en uso. Prueba con otra.",
@@ -541,7 +583,7 @@
       "yjsPublicUrl": "URL pública de Yjs"
     },
     "filterPlaceholder": "Filtrar ajustes por nombre o clave",
-    "inheritedFrom": "Heredado de {source}",
+    "integerRequired": "Introduce un número entero.",
     "invite": {
       "expiryDays": "Caducidad de invitación (días)",
       "maxPending": "Máx. invitaciones pendientes"
@@ -563,6 +605,7 @@
     "noMatches": "Ningún ajuste coincide con el filtro.",
     "numberRange": "Debe estar entre {min} y {max}.",
     "numberRequired": "Ingresa un número, o usa restablecer para volver al valor heredado.",
+    "range": "De {min} a {max}",
     "readOnlyChip": "Solo lectura · definido por entorno",
     "resetToast": "Restablecido al heredado",
     "resetToInherited": "Restablecer al heredado",
@@ -576,6 +619,16 @@
       "authRateLimitFailClosed": "Limitar autenticación en modo cerrado"
     },
     "setHere": "Definido aquí",
+    "sources": {
+      "code-default": "Usa el valor predeterminado",
+      "env": "Definido por {name} en el entorno del servidor",
+      "org": "Heredado del ajuste del espacio de trabajo",
+      "platform": "Heredado del ajuste de la plataforma",
+      "team": "Heredado del ajuste del equipo",
+      "user": "Heredado del ajuste personal"
+    },
+    "textRequired": "No puede quedar en blanco.",
+    "textTooLong": "Usa {max} caracteres como máximo.",
     "title": "Configuración de la plataforma",
     "unsetEnv": "Define {name} para cambiarlo",
     "usingDefault": "Predeterminado",
@@ -647,13 +700,13 @@
     "deleteConfirmTitle": "¿Eliminar vista?",
     "deleted": "Vista eliminada",
     "deleteFailed": "No se pudo eliminar la vista",
+    "edit": "Editar vista",
     "filtersUpdated": "Filtros de la vista actualizados",
     "notFound": "Esta vista ya no existe o fue eliminada.",
-    "rename": "Renombrar vista",
-    "renamed": "Vista renombrada",
     "resetChanges": "Restablecer",
     "saveAsNew": "Guardar como vista nueva",
     "unsavedChanges": "Cambios sin guardar",
+    "updated": "Vista actualizada",
     "updateFailed": "No se pudo actualizar la vista",
     "updateFilters": "Actualizar filtros con los actuales",
     "viewMenu": "Acciones de la vista"
@@ -661,12 +714,12 @@
   "cycles": {
     "burndown": {
       "ariaLabel": "Gráfico de burndown",
-      "empty": "Los datos de burndown aparecerán cuando comience el ciclo.",
+      "empty": "No hay incidencias en este ciclo, así que no hay nada que mostrar.",
       "title": "Burndown"
     },
     "burnup": {
       "ariaLabel": "Gráfico de burnup",
-      "empty": "Los datos de burnup aparecerán cuando comience el ciclo.",
+      "empty": "No hay incidencias en este ciclo, así que no hay nada que mostrar.",
       "title": "Burnup"
     },
     "chart": {
@@ -689,6 +742,7 @@
       "namePlaceholder": "p. ej. Sprint 12",
       "openTeamSettings": "Actívalos en la configuración del equipo.",
       "optional": "opcional",
+      "overlaps": "Estas fechas se solapan con {name} ({range}).",
       "startDate": "Fecha de inicio",
       "submit": "Crear ciclo",
       "title": "Nuevo ciclo"
@@ -744,13 +798,15 @@
       "updateDescriptionError": "No se pudo actualizar la descripción del ciclo",
       "updateNameError": "Error al actualizar el nombre del ciclo",
       "velocity": {
-        "approxIssues": "~{count} incidencias",
+        "approxIssues_one": "~{count} incidencia",
+        "approxIssues_other": "~{count} incidencias",
         "avgLabel": "Velocidad media:",
         "basedOnLast_one": "según el último {count} ciclo",
         "basedOnLast_other": "según los últimos {count} ciclos",
         "capacityLabel": "Estimación de capacidad:",
         "empty": "Aún no hay datos de velocidad.",
-        "issuesPerCycle": "{count} incidencias/ciclo",
+        "issuesPerCycle_one": "{count} incidencia/ciclo",
+        "issuesPerCycle_other": "{count} incidencias/ciclo",
         "title": "Velocidad"
       }
     },
@@ -787,18 +843,19 @@
   },
   "documents": {
     "archive": "Archivar",
-    "archiveConfirm": "¿Archivar \"{title}\"? Se oculta de la lista junto con sus subpáginas. Puedes restaurarlo desde la vista Archivados.",
+    "archiveConfirm": "¿Archivar \"{title}\"? Pasa a la vista Archivados, donde puedes restaurarlo. Sus subpáginas se conservan y pasan al nivel superior de la lista.",
     "archivedEmptyDescription": "Los documentos que archives aparecerán aquí, donde podrás restaurarlos.",
     "archivedEmptyTitle": "No hay documentos archivados",
     "archivedNotice": "Este documento está archivado y es de solo lectura.",
     "archiveFailed": "Error al archivar el documento",
     "backToDocs": "Volver a documentos",
+    "bodyLabel": "Texto del documento",
     "breadcrumb": "Ruta de navegación",
     "createFailed": "No se pudo crear el documento",
     "createFirst": "Crea tu primer documento",
     "creating": "Creando…",
     "defaultUserName": "Usuario",
-    "deleteConfirm": "¿Eliminar \"{title}\"? Esta acción no se puede deshacer.",
+    "deleteConfirm": "¿Eliminar \"{title}\"? Esta acción no se puede deshacer. Sus subpáginas se conservan y pasan al nivel superior de la lista.",
     "deleteFailed": "Error al eliminar el documento",
     "documentArchived": "Documento archivado",
     "documentDeleted": "Documento eliminado",
@@ -823,6 +880,8 @@
     "title": "Documentos",
     "titleLabel": "Título del documento",
     "untitled": "Sin título",
+    "viewOnly": "Puedes ver este documento, pero solo las personas de {team} pueden editarlo.",
+    "viewOnlyNoTeam": "Puedes ver este documento, pero no editarlo.",
     "views": {
       "active": "Activos",
       "archived": "Archivados",
@@ -830,6 +889,10 @@
     }
   },
   "editor": {
+    "collab": {
+      "alone": "La edición en vivo no está disponible en este momento. Puedes seguir escribiendo: tu texto se guarda y después se combina con los cambios de los demás.",
+      "joining": "Conectando con el documento en vivo…"
+    },
     "detailsSummary": "Resumen",
     "embed": {
       "editAriaLabel": "Editar URL incrustada",
@@ -945,6 +1008,11 @@
       "subject": "{actor} comentó en {identifier}: {title}",
       "text": "{actor} comentó en {identifier}: {title}\n{excerpt}\n{url}"
     },
+    "documentMention": {
+      "body": "{actor} te mencionó en {documentLink}:",
+      "subject": "{actor} te mencionó en {title}",
+      "text": "{actor} te mencionó en {title}\n{excerpt}\n{url}"
+    },
     "footer": "Recibes este correo porque tienes las notificaciones activadas. Para dejar de recibirlos, desactiva las notificaciones por correo en la configuración de tu cuenta.",
     "invite": {
       "body": "Te han invitado a unirte a {organization}.",
@@ -954,7 +1022,7 @@
       "expiry_other": "Esta invitación caduca en {count} días. Si no la esperabas, puedes ignorar este correo.",
       "heading": "Únete a un espacio de trabajo en {appName}",
       "subject": "Te han invitado a unirte a {organization}",
-      "textBody": "Te han invitado a unirte a {organization}.\n\nAcepta la invitación:\n{url}\n\n{expiry}"
+      "textBody": "{intro}\n\nAcepta la invitación:\n{url}\n\n{expiry}"
     },
     "magicLink": {
       "clickHere": "haz clic aquí para iniciar sesión",
@@ -976,6 +1044,7 @@
       "text": "{actor} movió {identifier}: {title} de {oldState} a {newState}.\n\n{url}"
     },
     "viewComment": "Ver comentario",
+    "viewDocument": "Ver documento",
     "viewIssue": "Ver tarea"
   },
   "errors": {
@@ -1095,12 +1164,15 @@
     "accept": "Aceptar invitación",
     "acceptFailed": "No se pudo aceptar esta invitación",
     "accepting": "Uniéndote…",
+    "alreadyAcceptedBody": "Esta invitación ya se usó y eres miembro del espacio de trabajo.",
+    "alreadyAcceptedTitle": "Ya te uniste a {organization}",
     "expiredBody": "Esta invitación ha caducado, fue revocada o ya se usó. Pide a un administrador del espacio de trabajo que envíe una nueva.",
     "expiredTitle": "La invitación ya no es válida",
     "goToSignIn": "Ir a iniciar sesión",
     "invitedAs": "Te unirás como {role}.",
     "invitedBy": "{inviter} te ha invitado a unirte a {organization}.",
     "invitedTo": "Te han invitado a unirte a {organization}.",
+    "openWorkspace": "Abrir espacio de trabajo",
     "signInCta": "Iniciar sesión",
     "signInPrompt": "Inicia sesión como {email} para aceptar esta invitación.",
     "signOutSwitch": "Cerrar sesión y cambiar de cuenta",
@@ -1179,16 +1251,21 @@
       "deleteConfirmTitle": "¿Eliminar comentario?",
       "deleted": "Comentario eliminado",
       "edited": "editado",
+      "editLabel": "Editar comentario",
+      "empty": "Aún no hay comentarios.",
       "failedToConvert": "No se pudo convertir el comentario en subtarea",
       "failedToDelete": "No se pudo eliminar el comentario",
       "failedToLoad": "No se pudieron cargar los comentarios",
       "failedToPost": "No se pudo publicar el comentario",
       "failedToUpdate": "No se pudo actualizar el comentario",
       "failedToUpdateReaction": "No se pudo actualizar la reacción",
+      "moreActions": "Más acciones",
       "openSubIssue": "Abrir {identifier}",
       "posting": "Publicando…",
+      "postOffline": "No tienes conexión, así que el comentario no se publicó. Tu texto se conserva aquí; inténtalo de nuevo cuando vuelvas a tener conexión.",
       "quoteReply": "Responder citando",
       "react": "Reaccionar",
+      "replyLabel": "Responder",
       "replyPlaceholder": "Responder…",
       "resolve": "Resolver",
       "resolved": "Resuelto",
@@ -1208,8 +1285,10 @@
       "discardConfirmBody": "Tienes cambios sin guardar que se perderán si cierras esto.",
       "discardConfirmTitle": "¿Descartar esta tarea?",
       "issueCreatedNamed": "{identifier} creada",
+      "joinTeamDescription": "Solo puedes crear incidencias en los equipos a los que perteneces. Únete a uno de estos equipos públicos para empezar.",
       "noTeamsDescription": "Las tareas pertenecen a equipos. Crea un equipo para empezar a rastrear el trabajo.",
       "noTeamsTitle": "Crea un equipo primero",
+      "notInTeam": "No puedes añadir tareas a {blocked}. Esta se creará en {team}.",
       "noWritableTeamsDescription": "Solo puedes crear incidencias en los equipos de los que eres miembro, y los invitados no pueden crearlas. Pide a un propietario del equipo o a un administrador que te añada.",
       "noWritableTeamsTitle": "Ningún equipo donde añadir una incidencia",
       "openIssue": "Abrir",
@@ -1222,9 +1301,11 @@
     "description": "Descripción",
     "descriptionPlaceholder": "Agrega una descripción…",
     "descriptionPlaceholderFull": "Agrega una descripción… escribe / para comandos",
+    "editDescription": "Editar descripción",
     "failedToSubscribe": "No se pudo suscribir",
     "failedToUnsubscribe": "No se pudo cancelar la suscripción",
     "issueNotFound": "No se encontró la tarea.",
+    "noDescription": "Sin descripción",
     "properties": {
       "assignee": "Responsable",
       "branch": "Rama",
@@ -1273,6 +1354,7 @@
       "relatedTo": "Relacionado con",
       "removeRelation": "Quitar relación",
       "title": "Relaciones",
+      "typeLabel": "Tipo de relación",
       "unknownIssue": "Tarea desconocida"
     },
     "subIssues": {
@@ -1310,7 +1392,6 @@
       "emptyState": "Aún no hay plantillas. Agrega una para ayudar a tu equipo a empezar más rápido al crear tareas.",
       "failedToCreate": "No se pudo crear la plantilla",
       "failedToDelete": "No se pudo eliminar la plantilla",
-      "failedToLoad": "No se pudieron cargar las plantillas",
       "failedToUpdate": "No se pudo actualizar la plantilla",
       "form": {
         "assignee": "Responsable",
@@ -1328,8 +1409,6 @@
       },
       "labelCount_one": "{count} etiqueta",
       "labelCount_other": "{count} etiquetas",
-      "loading": "Cargando plantillas…",
-      "noneForTeam": "No hay plantillas para este equipo.",
       "priorities": {
         "high": "Alta",
         "low": "Baja",
@@ -1353,6 +1432,7 @@
     "and": "Y",
     "archive": "Archivar",
     "archivedManyToast": "{count} incidencias archivadas",
+    "archivedNotice": "Esta tarea está archivada. No aparece en listas ni tableros.",
     "archivedToast": "Tarea archivada",
     "archiveFailed": "Error al archivar la tarea",
     "assignee": "Responsable",
@@ -1363,7 +1443,9 @@
     "bulkDeleteConfirmBody": "Se eliminarán {count} incidencias de forma permanente. Esta acción no se puede deshacer.",
     "bulkDeleteConfirmTitle": "¿Eliminar {count} incidencias?",
     "bulkMore": "Más",
+    "bulkRemoveLabel": "Quitar etiqueta",
     "bulkUpdateFailed": "Error al actualizar las tareas",
+    "changeNotSaved": "{identifier}: cambio sin guardar. {reason}",
     "clear": "Limpiar",
     "clearAll": "Limpiar todo",
     "clearFilters": "Limpiar filtros",
@@ -1380,6 +1462,7 @@
     "copyIssueId": "Copiar ID de la tarea",
     "copyIssueUrl": "Copiar URL de la tarea",
     "createFailed": "Error al crear la tarea",
+    "createFailedNamed": "No se creó «{title}». {reason}",
     "creator": "Creador",
     "csvHeaderCreated": "Creado",
     "csvHeaderId": "ID",
@@ -1394,15 +1477,28 @@
     "deletedToast": "Issue eliminado",
     "deleteFailed": "Error al eliminar la tarea",
     "display": "Vista",
+    "drag": {
+      "cancelled": "Movimiento cancelado. {issue} se queda donde estaba.",
+      "dropped": "{issue} se soltó en {place}.",
+      "instructions": "Pulsa Espacio para levantar una tarea. Usa las flechas para moverla entre columnas y posiciones, Espacio de nuevo para soltarla o Escape para cancelar.",
+      "nowhere": "ninguna columna",
+      "over": "{issue} está sobre {place}.",
+      "pickedUp": "{issue} levantada de {place}.",
+      "position": "{place}, posición {position} de {total}",
+      "several_one": "{count} tarea",
+      "several_other": "{count} tareas"
+    },
     "draggingCount_one": "Arrastrando {count} tarea",
     "draggingCount_other": "Arrastrando {count} tareas",
     "dueDate": "Fecha de entrega",
+    "editAndRetry": "Editar y reintentar",
     "editFilter": "Editar filtro",
     "estimate": "Estimación",
     "estimatePrompt": "Estimación:",
     "exportCsv": "Exportar CSV",
     "failedToLoad": "No se pudieron cargar los datos. Actualiza la página.",
     "false": "Falso",
+    "fieldNotSaved": "{identifier}: {field} sin guardar. {reason}",
     "filter": "Filtro",
     "filterMatchAll": "Cumplir todos",
     "filterMatchAny": "Cumplir alguno",
@@ -1422,6 +1518,7 @@
     "issuesCount_one": "{count} tarea",
     "issuesCount_other": "{count} tareas",
     "issuesGroupName": "Tareas",
+    "joinTeamToEdit": "Únete a {team} para editar sus incidencias",
     "label": "Etiqueta",
     "labels": "Etiquetas",
     "labelsDroppedOnBulkMove_one": "Movidas. Se quitó la etiqueta de {issues} porque no existe en el nuevo equipo: {labels}",
@@ -1470,7 +1567,7 @@
     "orderByCreated": "Más recientes",
     "orderByDueDate": "Fecha de vencimiento",
     "orderByLabel": "Ordenar por",
-    "orderByManual": "Orden manual",
+    "orderByManual": "Orden del tablero",
     "orderByPriority": "Prioridad",
     "orderByUpdated": "Última actualización",
     "pickerNoIssuesFound": "No se encontraron tareas",
@@ -1523,6 +1620,7 @@
     "teamSettings": "Configuración del equipo",
     "timelineViewShortcut": "Vista de cronograma (Alt+3)",
     "true": "Verdadero",
+    "unarchive": "Desarchivar",
     "unassigned": "Sin asignar",
     "updateFailed": "Error al actualizar la tarea",
     "valueEllipsis": "Valor…",
@@ -1579,7 +1677,7 @@
       "title": "Atajos de teclado",
       "toggleSelectIssue": "Seleccionar / deseleccionar tarea",
       "toggleSidebar": "Mostrar/ocultar barra lateral",
-      "toggleSubscription": "Suscribirse / cancelar suscripción",
+      "toggleSubscription": "Suscribirse / cancelar suscripción (tarea abierta)",
       "triageAccept": "Aceptar (mover al backlog)",
       "triageDecline": "Rechazar (cancelar)",
       "triageDuplicate": "Marcar como duplicado",
@@ -1639,6 +1737,18 @@
     "userMenu": "Cuenta y preferencias",
     "workspaceSettings": "Configuración del espacio de trabajo"
   },
+  "noAccess": {
+    "archived": "Este espacio de trabajo se cerró y ya no se puede abrir.",
+    "archivedTitle": "{name} se ha cerrado",
+    "create": "Crear un espacio de trabajo",
+    "open": "Abrir {name}",
+    "removed": "Un administrador te ha quitado de este espacio de trabajo. Tu cuenta sigue funcionando; habla con un administrador de {name} si crees que es un error.",
+    "removedTitle": "Ya no eres miembro de {name}",
+    "suspended": "Nadie puede abrir este espacio de trabajo ahora mismo. Sus datos se conservan. Contacta con soporte para restaurarlo.",
+    "suspendedTitle": "{name} está suspendido",
+    "title": "No puedes abrir este espacio de trabajo",
+    "unknown": "No hay ningún espacio de trabajo en «{workspace}» o no eres miembro. Si seguiste un enlace, pide a quien te lo envió que te invite."
+  },
   "notifications": {
     "actorDidThing": "{name} {action}",
     "allNotifications": "Todas las notificaciones",
@@ -1656,6 +1766,7 @@
     },
     "labels": {
       "default": "envió una notificación",
+      "documentMentioned": "te mencionó en un documento",
       "issueAssigned": "te asignó una tarea",
       "issueCommented": "comentó en una tarea",
       "issueMentioned": "te mencionó en una tarea",
@@ -2039,12 +2150,26 @@
         },
         "auth": {
           "login": "Inicio de sesión",
-          "login_failed": "Inicio de sesión fallido",
           "logout": "Cierre de sesión"
+        },
+        "automation": {
+          "created": "Regla de automatización creada",
+          "deleted": "Regla de automatización eliminada",
+          "disabled": "Regla de automatización desactivada",
+          "enabled": "Regla de automatización activada",
+          "updated": "Regla de automatización actualizada"
         },
         "github": {
           "webhook_secret_revealed": "Secreto del webhook de GitHub mostrado",
           "webhook_secret_rotated": "Secreto del webhook de GitHub rotado"
+        },
+        "impersonation": {
+          "action": "Cambio hecho por un administrador de la plataforma",
+          "ended": "Un administrador de la plataforma terminó la suplantación",
+          "started": "Un administrador de la plataforma inició una suplantación"
+        },
+        "import": {
+          "completed": "Incidencias importadas"
         },
         "issue": {
           "archived": "Incidencia archivada",
@@ -2060,22 +2185,27 @@
           "removed": "Miembro eliminado",
           "role_changed": "Rol de miembro cambiado"
         },
-        "project": {
-          "created": "Proyecto creado",
-          "deleted": "Proyecto eliminado"
+        "organization": {
+          "updated": "Espacio de trabajo actualizado"
         },
+        "project": {},
         "saml": {
           "configured": "SAML configurado",
           "disabled": "SAML desactivado",
           "enabled": "SAML activado"
         },
         "scim": {
+          "group_created": "Grupo creado por SCIM",
+          "group_deleted": "Grupo eliminado por SCIM",
+          "group_updated": "Grupo modificado por SCIM",
           "token_created": "Token SCIM creado",
-          "token_revoked": "Token SCIM revocado"
+          "token_revoked": "Token SCIM revocado",
+          "user_deprovisioned": "Usuario eliminado por SCIM",
+          "user_provisioned": "Usuario añadido por SCIM",
+          "user_updated": "Usuario renombrado por SCIM"
         },
         "settings": {
-          "config_changed": "Configuración cambiada",
-          "security_changed": "Seguridad modificada"
+          "config_changed": "Configuración cambiada"
         },
         "team": {
           "created": "Equipo creado",
@@ -2085,6 +2215,7 @@
           "archived": "Webhook archivado",
           "created": "Webhook creado",
           "deleted": "Webhook eliminado",
+          "redelivered": "Evento de webhook reenviado",
           "secret_rotated": "Secreto de webhook rotado",
           "tested": "Prueba de webhook enviada",
           "updated": "Webhook actualizado"
@@ -2113,13 +2244,17 @@
       "loadMore": "Cargar más",
       "noEntriesFound": "No se encontraron entradas en el registro de auditoría.",
       "resourceTypes": {
+        "ApiKey": "Clave de API",
         "AuditLog": "Registro de auditoría",
+        "AutomationRule": "Regla de automatización",
         "GitHubIntegration": "Integración de GitHub",
         "Issue": "Tarea",
+        "Organization": "Espacio de trabajo",
         "OrganizationInvite": "Invitación",
         "OrganizationMember": "Miembro",
         "Setting": "Ajuste",
         "Team": "Equipo",
+        "User": "Usuario",
         "Webhook": "Webhook"
       },
       "system": "sistema",
@@ -2143,9 +2278,11 @@
       "creatingEllipsis": "Creando…",
       "deleteError": "No se pudo eliminar la regla",
       "deleteRuleConfirm": "¿Eliminar la regla \"{name}\"?",
-      "description": "Las reglas se activan con eventos del espacio de trabajo. Cada regla tiene un disparador, condiciones opcionales y una o más acciones. Solo para propietarios y administradores.",
+      "description": "Cada regla tiene un desencadenante y una acción. Las reglas se ejecutan en el orden de la lista; si dos cambian el mismo campo, gana la última. Solo propietarios y administradores.",
       "disableRule": "Desactivar regla",
+      "editRule": "Editar regla",
       "enableRule": "Activar regla",
+      "extraConditions": "Tiene condiciones adicionales definidas mediante la API.",
       "fieldAssignee": "Asignado a establecer",
       "fieldComment": "Comentario a publicar",
       "fieldLabel": "Etiqueta a añadir",
@@ -2155,12 +2292,18 @@
       "invalidJsonError": "La configuración de la acción debe ser un JSON válido",
       "last": "última: {date}",
       "loadError": "Error al cargar las reglas de automatización",
+      "missingAssignee": "No se puede aplicar: esta persona ya no está en el espacio de trabajo.",
+      "missingLabel": "No se puede aplicar: la etiqueta se eliminó o pertenece a un equipo que no puedes ver.",
+      "missingState": "No se puede aplicar: el estado se eliminó o pertenece a un equipo que no puedes ver.",
       "noRulesYet": "Aún no hay reglas.",
+      "onlyAssigneeTeams": "Solo se aplica en los equipos a los que pertenece esta persona.",
+      "onlyTeam": "Solo se aplica a las incidencias del equipo {team}.",
       "ruleCreated": "Regla creada",
       "ruleDeleted": "Regla eliminada",
       "ruleName": "Nombre de la regla",
       "ruleNamePlaceholder": "Nombre de la regla (p. ej. Asignar automáticamente bugs urgentes)",
       "rulesCount": "Reglas ({count})",
+      "ruleUpdated": "Regla actualizada",
       "runs": "ejecuciones: {count}",
       "then": "entonces",
       "title": "Automatizaciones",
@@ -2174,10 +2317,13 @@
       "unassigned": "Sin asignar",
       "unsupportedAction": "Este tipo de acción no se puede configurar aquí",
       "updateError": "No se pudo actualizar la regla",
-      "when": "cuando"
+      "when": "cuando",
+      "workspaceLabel": "Espacio de trabajo"
     },
     "import": {
       "allTeams": "Todos los equipos",
+      "binaryFile": "No es un archivo de texto. Exporta los datos como CSV e inténtalo de nuevo.",
+      "checkFailed": "No se pudieron comprobar los valores del archivo.",
       "chooseCsv": "Elegir archivo CSV",
       "chooseTeam": "Elige un equipo",
       "columnsHint": "Columnas esperadas: Title (obligatoria), Description, Priority, Assignee (email), Status (name). Puedes asignar tus propios nombres de columna tras elegir un archivo.",
@@ -2186,8 +2332,10 @@
       "csvFile": "Archivo CSV",
       "description": "Importa issues desde un archivo CSV, o exporta tus datos como JSON.",
       "downloadTemplate": "Descargar plantilla",
-      "exportDescription": "Descarga una instantánea en JSON de los issues del equipo seleccionado (o de todos los equipos).",
+      "emptyFile": "El archivo está vacío.",
+      "exportDescription": "Descarga una copia en JSON de las incidencias, con sus etiquetas y comentarios, de un equipo o de todos.",
       "exportFailed": "Error al exportar",
+      "exportForbidden": "Solo los propietarios y administradores del espacio de trabajo pueden exportar datos.",
       "exportHeading": "Exportar",
       "exportJson": "Exportar JSON",
       "exportTeam": "Equipo",
@@ -2196,6 +2344,7 @@
       "fieldPriority": "Prioridad",
       "fieldState": "Estado (nombre)",
       "fieldTitle": "Título",
+      "firstRows": "Primeras filas del archivo",
       "github": {
         "check": "Comprobar repositorio",
         "checkFailed": "No se pudo acceder al repositorio",
@@ -2236,13 +2385,27 @@
       "importIntoTeam": "Importar al equipo",
       "importingEllipsis": "Importando…",
       "mapTitleColumn": "Asigna la columna de Título",
+      "needTeam": "Importar crea incidencias, así que necesitas ser miembro de un equipo (no invitado).",
       "noFileChosen": "Ningún archivo elegido",
       "noneOption": "— ninguno —",
+      "noRows": "El archivo tiene encabezado, pero ninguna fila que importar.",
       "noTeams": "Sin equipos",
+      "reasonFailed": "no se pudo importar",
+      "reasonMissingTitle": "no tiene título",
+      "rowSkipped": "Fila {row} omitida: {reason}",
       "rowsDetected_one": "{count} fila detectada. Asigna las columnas a los campos de la tarea:",
       "rowsDetected_other": "{count} filas detectadas. Asigna las columnas a los campos de la tarea:",
       "selectTeam": "Selecciona un equipo",
-      "title": "Importar / Exportar"
+      "title": "Importar / Exportar",
+      "unmatchedAssignee_one": "Ningún miembro tiene el correo \"{value}\" ({count} fila): quedará sin asignar.",
+      "unmatchedAssignee_other": "Ningún miembro tiene el correo \"{value}\" ({count} filas): quedarán sin asignar.",
+      "unmatchedPriority_one": "Prioridad desconocida \"{value}\" en {count} fila: quedará sin prioridad.",
+      "unmatchedPriority_other": "Prioridad desconocida \"{value}\" en {count} filas: quedarán sin prioridad.",
+      "unmatchedState_one": "Este equipo no tiene el estado \"{value}\" ({count} fila): recibirá el estado predeterminado.",
+      "unmatchedState_other": "Este equipo no tiene el estado \"{value}\" ({count} filas): recibirán el estado predeterminado.",
+      "unterminatedQuote": "Un campo entre comillas no se cierra, así que se unirían filas. Corrige el archivo y elígelo de nuevo.",
+      "willSkip_one": "{count} fila no tiene título y se omitirá.",
+      "willSkip_other": "{count} filas no tienen título y se omitirán."
     },
     "integrations": {
       "afterConnectingHint": "Después de conectar, configura tu webhook de GitHub para que apunte a:",
@@ -2324,15 +2487,22 @@
       "enableSamlSso": "Habilitar SSO SAML",
       "enableSamlSsoDescription": "Permitir que los miembros se autentiquen mediante SSO",
       "enforceSso": "Forzar SSO",
-      "enforceSsoConfirm": "Una vez guardado, todos excepto los propietarios del espacio de trabajo deberán iniciar sesión mediante tu proveedor de identidad, y quien haya entrado de otra forma perderá el acceso de inmediato. Los propietarios podrán seguir entrando con su correo por si la configuración del IdP es incorrecta. Usa antes Probar SSO para confirmar que funciona.",
-      "enforceSsoDescription": "Requerir que todos, excepto los propietarios, inicien sesión mediante SSO. Se aplica mientras el SSO de SAML esté activado.",
+      "enforceSsoConfirm": "Surte efecto al guardar. A partir de entonces, todos excepto los propietarios del espacio de trabajo deberán iniciar sesión mediante tu proveedor de identidad. Quien haya entrado de otra forma perderá el acceso en su siguiente acción; una pestaña que ya tenga abierta puede seguir recibiendo cambios hasta un minuto. Las claves de API siguen funcionando. Los propietarios podrán seguir entrando con su correo por si la configuración del IdP es incorrecta.",
+      "enforceSsoDescription": "Requerir que todos, excepto los propietarios, inicien sesión mediante SSO. Necesita que el SSO de SAML esté activado y una prueba correcta de la configuración guardada.",
+      "enforceSsoNeedsEnabled": "Activa primero el SSO de SAML.",
+      "enforceSsoNeedsTest": "Esta configuración aún no ha completado un inicio de sesión. Guarda con Forzar SSO desactivado, usa Probar SSO y luego actívalo.",
       "enforceSsoTitle": "¿Exigir inicio de sesión único?",
       "forbidden": "Solo los propietarios y administradores del espacio pueden ver y gestionar el inicio de sesión único y el aprovisionamiento.",
+      "idpCertExpired": "El certificado guardado caducó el {date}. El inicio de sesión funciona mientras tu proveedor de identidad firme con él; reemplázalo cuando cambie.",
+      "idpCertExpires": "El certificado guardado caduca el {date}.",
+      "idpCertInvalid": "No es un certificado X.509 legible. Pega el certificado de firma de tu proveedor de identidad, con las líneas BEGIN y END.",
       "idpCertificate": "Certificado del IDP (PEM)",
+      "idpCertMultiple": "Pega un solo certificado: el que tu proveedor de identidad usa para firmar.",
+      "idpCertNotRsa": "Este certificado no usa una clave RSA y solo se admiten firmas RSA.",
       "idpCertRequired": "El certificado del IDP es obligatorio",
+      "idpCertUnreadable": "No hay ningún certificado válido guardado, así que el inicio de sesión aún no puede funcionar.",
       "idpEntityId": "ID de entidad del IDP",
       "idpEntityIdRequired": "El ID de entidad del IDP es obligatorio",
-      "idpMetadataUrlOptional": "URL de metadatos del IDP (opcional)",
       "idpSsoUrl": "URL de SSO del IDP",
       "idpSsoUrlInvalid": "Introduce una URL https:// válida",
       "idpSsoUrlRequired": "La URL de SSO del IDP es obligatoria",
@@ -2346,6 +2516,7 @@
       "nameAttribute": "Atributo de nombre",
       "neverUsed": "Nunca usado",
       "noActiveTokens": "No hay tokens activos.",
+      "notWhileImpersonating": "No puedes cambiar esto mientras suplantas a alguien. Deja de suplantar primero.",
       "remove": "Eliminar",
       "removeSamlConfirm": "¿Eliminar la configuración SAML? El SSO se deshabilitará de inmediato.",
       "removingEllipsis": "Eliminando…",
@@ -2369,8 +2540,22 @@
       "serviceProviderDetails": "Detalles del proveedor de servicios",
       "spEntityIdLabel": "ID de entidad del SP / URL de metadatos",
       "testSso": "Probar SSO",
-      "testSsoHint": "Probar SSO comprueba la configuración guardada con tu proveedor de identidad en una pestaña nueva. Tu sesión actual no cambia.",
+      "testSsoFailed": {
+        "algorithm": "Prueba fallida. Tu proveedor de identidad firma con un algoritmo no admitido. Configúralo con RSA y SHA-256.",
+        "audience": "Prueba fallida. La respuesta era para otra aplicación. Configura la audiencia en tu proveedor de identidad con el ID de entidad del SP que aparece abajo.",
+        "email": "Prueba fallida. La respuesta no incluye una dirección de correo. Revisa el nombre del atributo de correo y lo que envía tu proveedor de identidad.",
+        "expired": "Prueba fallida. La respuesta ya había caducado al llegar. Revisa el reloj de tu proveedor de identidad e inténtalo de nuevo.",
+        "issuer": "Prueba fallida. La respuesta procede de un ID de entidad del IDP distinto del que está guardado abajo.",
+        "malformed": "Prueba fallida. La respuesta está incompleta o no se puede leer. El registro del servidor tiene los detalles.",
+        "notYetValid": "Prueba fallida. La respuesta aún no es válida. Revisa el reloj de tu proveedor de identidad.",
+        "signature": "Prueba fallida. La firma no corresponde al certificado guardado. Comprueba que pegaste el certificado con el que firma tu proveedor de identidad.",
+        "unsigned": "Prueba fallida. La respuesta no está firmada. Activa la firma de aserciones en tu proveedor de identidad.",
+        "used": "Ese resultado de prueba ya se usó, algo que ocurre al recargar la página. Vuelve a usar Probar SSO."
+      },
+      "testSsoHint": "Probar SSO comprueba la configuración guardada con tu proveedor de identidad en una pestaña nueva, incluso antes de activar el SSO. Tu sesión actual no cambia.",
+      "testSsoOwnerOnly": "Hasta que el SSO esté activado, solo un propietario del espacio de trabajo puede probarlo.",
       "testSsoPassed": "Prueba superada. La respuesta del proveedor de identidad es válida y corresponde a un miembro de este espacio de trabajo.",
+      "testSsoReference": "Referencia en el registro del servidor:",
       "testSsoStranger": "La respuesta del proveedor de identidad es válida, pero la cuenta no es miembro de este espacio de trabajo. Quien no es miembro necesita una invitación, o el aprovisionamiento justo a tiempo si aún no tiene cuenta.",
       "title": "Seguridad",
       "tokenLabel": "Etiqueta del token",
@@ -2420,16 +2605,20 @@
         "label": "Estado predeterminado de los issues",
         "serverDefault": "Primer estado de backlog (predeterminado)"
       },
-      "deleteAllIssues": "Eliminar todos los issues",
+      "deleteAllIssues": "Archivar todos los issues",
       "deleteAllIssuesHint": "Los issues se archivarán junto con el equipo",
       "deleteTeam": "Eliminar equipo",
-      "deleteTeamConfirmDelete": "¿Eliminar definitivamente \"{name}\" y sus {count} tareas? Esta acción no se puede deshacer.",
-      "deleteTeamConfirmMove": "¿Eliminar \"{name}\" y mover sus {count} tareas al equipo elegido? El equipo en sí no se puede recuperar.",
-      "deleteTeamDeleteIssuesConfirm": "Eliminar equipo y {count} tareas",
+      "deleteTeamConfirmDelete_one": "¿Eliminar \"{name}\" y archivar su {count} issue? El equipo no se puede recuperar.",
+      "deleteTeamConfirmDelete_other": "¿Eliminar \"{name}\" y archivar sus {count} issues? El equipo no se puede recuperar.",
+      "deleteTeamConfirmMove_one": "¿Eliminar \"{name}\" y mover su {count} issue al equipo elegido? El equipo no se puede recuperar.",
+      "deleteTeamConfirmMove_other": "¿Eliminar \"{name}\" y mover sus {count} issues al equipo elegido? El equipo no se puede recuperar.",
+      "deleteTeamDeleteIssuesConfirm_one": "Eliminar equipo y archivar {count} issue",
+      "deleteTeamDeleteIssuesConfirm_other": "Eliminar equipo y archivar {count} issues",
       "deleteTeamError": "Error al eliminar el equipo",
       "deleteTeamHint_one": "Esto archivará el equipo. Elige qué ocurre con su {count} tarea.",
       "deleteTeamHint_other": "Esto archivará el equipo. Elige qué ocurre con sus {count} tareas.",
-      "deleteTeamMoveIssuesConfirm": "Eliminar equipo y mover {count} tareas",
+      "deleteTeamMoveIssuesConfirm_one": "Eliminar equipo y mover {count} issue",
+      "deleteTeamMoveIssuesConfirm_other": "Eliminar equipo y mover {count} issues",
       "deletingEllipsis": "Eliminando…",
       "description": "Descripción",
       "descriptionPlaceholder": "¿En qué trabaja este equipo?",
@@ -2470,6 +2659,7 @@
         "add": "Añadir etiqueta",
         "archiveAria": "Archivar etiqueta {name}",
         "archiveConfirm": "¿Archivar la etiqueta \"{name}\"? Desaparecerá del selector, pero los issues la conservan.",
+        "archiveConfirmWorkspace": "¿Archivar la etiqueta \"{name}\" en todo el espacio de trabajo? Ningún equipo podrá elegirla, pero los issues la conservan.",
         "archived": "Etiqueta \"{name}\" archivada",
         "archiveFailed": "No se pudo archivar la etiqueta",
         "archiveTitle": "Archivar etiqueta",
@@ -2482,10 +2672,16 @@
         "name": "Nombre de la etiqueta",
         "namePlaceholder": "p. ej. Error",
         "saveFailed": "No se pudo guardar la etiqueta",
+        "scope": "Disponible para",
+        "scopeTeam": "Este equipo",
+        "scopeWorkspace": "Todo el espacio de trabajo",
         "title": "Etiquetas",
         "updated": "Etiqueta actualizada",
         "workspaceScope": "Espacio de trabajo"
       },
+      "leaveUnsavedConfirm": "Descartar cambios",
+      "leaveUnsavedMessage": "Los cambios en los ajustes de este equipo no se han guardado. ¿Salir sin guardarlos?",
+      "leaveUnsavedTitle": "Cambios sin guardar",
       "loadingMembers": "Cargando miembros…",
       "loadMembersError": "Error al cargar los miembros",
       "memberAdded": "{name} agregado al equipo",
@@ -2527,9 +2723,19 @@
       "workflowStates": {
         "add": "Añadir estado",
         "archiveAria": "Archivar estado {name}",
-        "archiveConfirm": "¿Archivar el estado \"{name}\"? Los issues que están en él lo conservan hasta que se muevan.",
+        "archiveConfirm": "¿Archivar el estado \"{name}\"? Dejará de ofrecerse en los issues de este equipo.",
+        "archiveCountFailed": "No se pudieron contar los issues de este estado.",
+        "archiveCounting": "Contando sus issues…",
         "archived": "Estado \"{name}\" archivado",
+        "archivedAndMoved_one": "Estado \"{name}\" archivado, {count} issue movido",
+        "archivedAndMoved_other": "Estado \"{name}\" archivado, {count} issues movidos",
         "archiveFailed": "No se pudo archivar el estado",
+        "archiveHolds_one": "Hay {count} issue en este estado y tiene que pasar a otro.",
+        "archiveHolds_other": "Hay {count} issues en este estado y tienen que pasar a otro.",
+        "archiveIncludesArchived_one": "Incluye {count} issue archivado.",
+        "archiveIncludesArchived_other": "Incluye {count} issues archivados.",
+        "archiveMoveTo": "Mover los issues a",
+        "archiveMoveToPlaceholder": "Elige un estado",
         "archiveTitle": "Archivar estado",
         "cannotArchiveDefault": "El estado predeterminado de los issues nuevos no se puede archivar.",
         "color": "Color del estado",
@@ -2641,6 +2847,9 @@
           "WEBHOOK_DISABLED": "El webhook fue deshabilitado"
         },
         "loadError": "Error al cargar las entregas",
+        "redeliver": "Reenviar",
+        "redeliverError": "No se pudo reenviar el evento",
+        "refresh": "Actualizar",
         "status": {
           "failed": "Fallida",
           "in_flight": "En curso",
@@ -2697,9 +2906,10 @@
       "adminOnlyHint": "Solo los propietarios y administradores del espacio de trabajo pueden cambiar esto.",
       "ai": "IA",
       "aiAssistant": "Asistente de IA",
-      "aiAssistantDescription": "Sugerencias de títulos, resúmenes de issues y detección de duplicados. Requiere una clave de API de Anthropic configurada en el servidor.",
+      "aiAssistantDescription": "Sugerencias de títulos, resúmenes de incidencias y detección de duplicados.",
       "aiDisabledToast": "Funciones de IA deshabilitadas",
       "aiEnabledToast": "Funciones de IA habilitadas",
+      "aiNotConfigured": "Sin configurar: el servidor no tiene clave de API de un proveedor de IA.",
       "aiUpdateError": "Error al actualizar la configuración de IA",
       "allowWrite": "Permitir escritura (mutaciones)",
       "apiTokenCreateError": "Error al crear el token de API",
@@ -2736,18 +2946,24 @@
       "inactive": "Inactivo",
       "integrations": "Integraciones",
       "integrationsDescription": "Conecta GitHub y otros servicios",
-      "inviteEmailPlaceholder": "companero@empresa.com",
+      "inviteEmailPlaceholder": "persona@empresa.com, otra@empresa.com",
       "inviteExpires": "Caduca el {date}",
       "inviteFailed": "No se pudo enviar la invitación",
+      "inviteFailedFor": "No se pudo invitar a {emails}: {reason}",
       "inviteMember": "Invitar miembro",
       "invitePending": "Invitaciones pendientes",
+      "inviteReplaced": "Nueva invitación enviada a {email}. El enlace anterior ya no funciona.",
+      "inviteResend": "Enviar de nuevo",
       "inviteRevoke": "Revocar",
       "inviteRevoked": "Invitación revocada",
       "inviteRevokeFailed": "No se pudo revocar la invitación",
       "inviteSend": "Enviar invitación",
       "inviteSending": "Enviando…",
       "inviteSent": "Invitación enviada a {email}",
+      "inviteSentMany": "{count} invitaciones enviadas",
       "invitesLoadError": "No se pudieron cargar las invitaciones pendientes.",
+      "inviteTeams": "Equipos a los que se unirán",
+      "inviteTeamsHint": "Solo se pueden crear y editar incidencias en los equipos a los que se pertenece. Los miembros también pueden unirse por su cuenta a los equipos públicos.",
       "languageDescription": "Elige tu idioma de visualización",
       "lastUsedOn": "Usado por última vez el {date}",
       "leave": "Salir del espacio",
@@ -2781,6 +2997,11 @@
       "orgLoadError": "No se pudieron cargar los detalles de la organización.",
       "orgUpdated": "Espacio de trabajo actualizado",
       "orgUpdateError": "Error al actualizar el espacio de trabajo",
+      "ownershipConfirm": "Cambiar rol",
+      "ownershipGrantConfirm": "Los propietarios pueden hacer todo en este espacio de trabajo, incluso quitar a otros propietarios. No podrás deshacerlo si te quitan a ti.",
+      "ownershipGrantTitle": "¿Convertir a {name} en propietario?",
+      "ownershipRevokeConfirm": "{name} ya no podrá gestionar a los propietarios.",
+      "ownershipRevokeTitle": "¿Quitar la propiedad a {name}?",
       "planLimits": {
         "maxCustomFieldsPerOrg": "Campos personalizados por espacio de trabajo",
         "maxCustomFieldsPerTeam": "Campos personalizados por equipo",
@@ -2818,9 +3039,10 @@
       "tokenRevokeError": "Error al revocar el token",
       "urlKey": "Clave de URL",
       "urlKeyChangeConfirm": "Cambiar URL",
-      "urlKeyChangeMessage": "Los enlaces que usan /{old} (marcadores, enlaces compartidos a incidencias, integraciones) dejarán de funcionar. Tu espacio de trabajo pasará a /{next}.",
+      "urlKeyChangeMessage": "Tu espacio de trabajo pasará a /{next}. Los enlaces que usan /{old} seguirán funcionando y redirigirán allí.",
       "urlKeyChangeTitle": "¿Cambiar la URL del espacio de trabajo?",
-      "urlKeyHint": "Minúsculas, números y guiones. Cambiarla rompe los enlaces existentes.",
+      "urlKeyHint": "Letras minúsculas, números y guiones. Los enlaces antiguos redirigen a la nueva URL.",
+      "urlKeyTooShort": "Usa al menos 3 caracteres.",
       "urlKeyUpdateError": "No se pudo cambiar la URL del espacio de trabajo.",
       "webhooks": "Webhooks",
       "webhooksDescription": "Envía eventos HTTP salientes"
@@ -2828,6 +3050,7 @@
   },
   "sync": {
     "backOnline": "De nuevo en línea — sincronizando cambios",
+    "cannotOpenOffline": "No tienes conexión. Podrás abrir esa página cuando la recuperes.",
     "changeFailed": "No se pudo guardar un cambio",
     "connectionLost": "Conexión perdida — los cambios se sincronizarán al reconectar",
     "offline": "Sin conexión",
@@ -2847,6 +3070,10 @@
     "failedToUpdateRole": "Error al actualizar el rol",
     "identifier": "Identificador",
     "identifierHint": "Se usa en los ID de los issues (p. ej. {key}-123)",
+    "joined": "Te has unido a {team}",
+    "joinFailed": "No se pudo unir al equipo",
+    "joining": "Uniéndote…",
+    "joinTeam": "Unirse al equipo",
     "leaveConfirm": "¿Salir de este equipo?",
     "leaveTeam": "Salir del equipo",
     "makeOwner": "Hacer propietario",
@@ -2860,10 +3087,11 @@
     "ownersOnlyHint": "Las acciones sobre miembros están limitadas a los propietarios del equipo.",
     "privateTeam": "Equipo privado",
     "privateTeamHint": "Solo los miembros del equipo pueden ver este equipo y sus issues",
+    "readOnlyGuestNotice": "No estás en {team}. Pide a un propietario del equipo o a un administrador que te añada.",
+    "readOnlyNotice": "Estás viendo {team} sin ser miembro. Únete para crear y editar incidencias.",
     "removeConfirm": "¿Quitar a {name} de este equipo?",
     "removeMember": "Quitar miembro",
     "removeOwnerRole": "Quitar rol de propietario",
-    "roleAdmin": "Administrador",
     "roleGuest": "Invitado",
     "roleMember": "Miembro",
     "searchMembersToAdd": "Buscar miembros para agregar…",

@@ -60,6 +60,91 @@ export function buildActionConfig(
   }
 }
 
+/** The form draft for a stored action, for editing it. */
+export function draftFromConfig(type: string, config: Record<string, unknown>): ActionDraft {
+  const text = (value: unknown) => (typeof value === 'string' ? value : '');
+  return {
+    assigneeId: type === 'set_assignee' ? text(config.assigneeId) : '',
+    body: type === 'post_comment' ? text(config.body) : '',
+    labelId: type === 'add_label' ? text(config.labelId) : '',
+    priority:
+      type === 'set_priority' && typeof config.priority === 'number'
+        ? String(config.priority)
+        : EMPTY_ACTION_DRAFT.priority,
+    stateId: type === 'set_state' ? text(config.stateId) : '',
+  };
+}
+
+export interface ActionSummary {
+  /** The action can never apply as configured. */
+  broken: boolean;
+  /** Which issues it is limited to, or why it can't apply. */
+  note: string | null;
+  value: string;
+}
+
+export interface ActionLookups {
+  isMember: (userId: string) => boolean;
+  label: (id: string) => { name: string; teamId?: string | null } | null | undefined;
+  state: (id: string) => { name: string; teamId: string } | null | undefined;
+  teamKey: (teamId: string) => string | null;
+  userName: (id: string) => string | null;
+}
+
+/** What a stored action sets, and where it can take effect. */
+export function summarizeAction(
+  t: (key: string, params?: Record<string, string | number>) => string,
+  action: { config: Record<string, unknown>; type: string },
+  lookups: ActionLookups,
+): ActionSummary {
+  const draft = draftFromConfig(action.type, action.config);
+  const missing = (key: string): ActionSummary => ({ broken: true, note: t(key), value: '?' });
+  const teamOnly = (teamId: string) =>
+    t('settings.automations.onlyTeam', { team: lookups.teamKey(teamId) ?? '?' });
+
+  switch (action.type) {
+    case 'set_priority':
+      return { broken: false, note: null, value: t(priorityLabelKey(Number(draft.priority))) };
+    case 'set_state': {
+      const state = lookups.state(draft.stateId);
+      return state
+        ? {
+            broken: false,
+            note: teamOnly(state.teamId),
+            value: `${lookups.teamKey(state.teamId) ?? '?'} · ${state.name}`,
+          }
+        : missing('settings.automations.missingState');
+    }
+    case 'add_label': {
+      const label = lookups.label(draft.labelId);
+      return label
+        ? {
+            broken: false,
+            note: label.teamId ? teamOnly(label.teamId) : null,
+            value: label.name,
+          }
+        : missing('settings.automations.missingLabel');
+    }
+    case 'set_assignee': {
+      if (!draft.assigneeId) {
+        return { broken: false, note: null, value: t('settings.automations.unassigned') };
+      }
+      const name = lookups.userName(draft.assigneeId);
+      return name && lookups.isMember(draft.assigneeId)
+        ? { broken: false, note: t('settings.automations.onlyAssigneeTeams'), value: name }
+        : missing('settings.automations.missingAssignee');
+    }
+    case 'post_comment':
+      return {
+        broken: false,
+        note: null,
+        value: draft.body.length > 60 ? `${draft.body.slice(0, 60)}…` : draft.body,
+      };
+    default:
+      return { broken: false, note: null, value: '' };
+  }
+}
+
 interface ActionFieldsProps {
   actionType: string;
   draft: ActionDraft;
@@ -96,6 +181,11 @@ export const ActionFields = observer(function ActionFields({
           onChange={stateId => onChange({ ...draft, stateId })}
           options={workflowStateStore.all
             .filter(s => teamKey.has(s.teamId))
+            .sort(
+              (a, b) =>
+                (teamKey.get(a.teamId) ?? '').localeCompare(teamKey.get(b.teamId) ?? '') ||
+                a.position - b.position,
+            )
             .map(s => ({ label: `${teamKey.get(s.teamId)} · ${s.name}`, value: s.id }))}
           placeholder={t('settings.automations.chooseState')}
           value={draft.stateId}
@@ -118,18 +208,24 @@ export const ActionFields = observer(function ActionFields({
         />
       );
     }
-    case 'add_label':
+    case 'add_label': {
+      const teamKey = new Map(teamStore.all.map(team => [team.id, team.key]));
       return (
         <SimpleSelect
           ariaLabel={t('settings.automations.fieldLabel')}
           onChange={labelId => onChange({ ...draft, labelId })}
           options={labelStore.all
             .filter(l => !l.isGroup)
-            .map(l => ({ label: l.name, value: l.id }))}
+            .map(l => ({
+              label: `${(l.teamId && teamKey.get(l.teamId)) || t('settings.automations.workspaceLabel')} · ${l.name}`,
+              value: l.id,
+            }))
+            .sort((a, b) => a.label.localeCompare(b.label))}
           placeholder={t('settings.automations.chooseLabel')}
           value={draft.labelId}
         />
       );
+    }
     case 'post_comment':
       return (
         <Textarea

@@ -1,8 +1,10 @@
 import { GraphQLError } from 'graphql';
+import { isProjectVisible } from '../../lib/entity-visibility';
 import { requireAuth, requireOrgAdmin } from '../../middleware/auth';
 import type { RoadmapUpsertInput } from '../../services/roadmap.service';
 import { RoadmapNotFoundError, RoadmapPasswordError } from '../../services/roadmap.service';
 import type { GraphQLContext } from '../context';
+import { getRequestVisibility } from '../request-visibility';
 import { mapServiceError } from '../types/errors';
 
 const ROADMAP_UPSERT_ERRORS = {
@@ -25,7 +27,11 @@ export const roadmapResolvers = {
       requireOrgAdmin(ctx);
 
       const project = await ctx.services.project.findById(id);
-      if (!project || project.organizationId !== ctx.orgId) {
+      if (
+        !project ||
+        project.organizationId !== ctx.orgId ||
+        !isProjectVisible(await getRequestVisibility(ctx), id)
+      ) {
         throw new GraphQLError('Project not found', {
           extensions: { code: 'NOT_FOUND' },
         });

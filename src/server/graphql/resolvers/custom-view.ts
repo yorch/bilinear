@@ -9,6 +9,7 @@ import {
 } from '../../services/custom-view.service';
 import type { GraphQLContext } from '../context';
 import { getRequestVisibility } from '../request-visibility';
+import { requireTeamReader } from '../team-access';
 
 /** A rejected `filters` payload is the caller's input error, not a 500. */
 function badInput(err: unknown): never {
@@ -167,7 +168,7 @@ export const customViewResolvers = {
 
       // Team-scoped views require team membership
       if (customView.teamId) {
-        await requireTeamMember(ctx.prisma, customView.teamId, ctx.userId, ctx.orgId);
+        await requireTeamReader(ctx, customView.teamId);
       }
 
       return customView;
@@ -177,7 +178,7 @@ export const customViewResolvers = {
       requireAuth(ctx);
 
       if (teamId) {
-        await requireTeamMember(ctx.prisma, teamId, ctx.userId, ctx.orgId);
+        await requireTeamReader(ctx, teamId);
       }
 
       const views = await ctx.services.customView.findByOrgId(

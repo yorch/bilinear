@@ -18,8 +18,7 @@ import { ModalDialog } from '@/components/ui/modal-dialog';
 import { SelectPopover } from '@/components/ui/select-popover';
 import { Switch } from '@/components/ui/switch';
 import { useTranslations } from '@/hooks/use-translations';
-import { gql, gqlQuery } from '@/lib/graphql';
-import { ISSUE_TEMPLATES_QUERY } from '@/lib/graphql-queries';
+import { gqlQuery } from '@/lib/graphql';
 import { toast } from '@/lib/toast';
 import { cn, getErrorMessage } from '@/lib/utils';
 import { useStore } from '@/providers/store-provider';
@@ -49,24 +48,31 @@ interface FormState {
   dueDate: string | null;
   estimate: number | null;
   labelIds: string[];
+  /** Only ever set by a draft; the modal has no control for it. */
+  parentId: string | null;
   priority: number;
   projectId: string | null;
   stateId: string;
   title: string;
 }
 
-function initialForm(defaultStateId?: string, firstStateId?: string): FormState {
+function initialForm(
+  defaultStateId?: string,
+  firstStateId?: string,
+  draft?: CreateIssueInput | null,
+): FormState {
   return {
-    assigneeId: null,
-    cycleId: null,
-    description: '',
-    dueDate: null,
-    estimate: null,
-    labelIds: [],
-    priority: 0,
-    projectId: null,
-    stateId: defaultStateId ?? firstStateId ?? '',
-    title: '',
+    assigneeId: draft?.assigneeId ?? null,
+    cycleId: draft?.cycleId ?? null,
+    description: draft?.description ?? '',
+    dueDate: draft?.dueDate ?? null,
+    estimate: draft?.estimate ?? null,
+    labelIds: draft?.labelIds ?? [],
+    parentId: draft?.parentId ?? null,
+    priority: draft?.priority ?? 0,
+    projectId: draft?.projectId ?? null,
+    stateId: draft?.stateId ?? defaultStateId ?? firstStateId ?? '',
+    title: draft?.title ?? '',
   };
 }
 
@@ -87,7 +93,11 @@ export interface CreateIssueInput {
 
 interface CreateIssueModalProps {
   defaultStateId?: string;
+  /** Start from these values instead of an empty form (and its default template). */
+  draft?: CreateIssueInput | null;
   labels: IssueLabel[];
+  /** A sentence above the title, for something to know before typing. */
+  notice?: string;
   onClose: () => void;
   onSubmit: (input: CreateIssueInput) => Promise<void>;
   /** Called when the user switches teams via the in-modal picker (only rendered when `teams` has 2+ entries). */
@@ -108,18 +118,22 @@ export const CreateIssueModal = observer(function CreateIssueModal({
   users,
   labels,
   defaultStateId,
+  draft,
+  notice,
   teamId,
   teams,
   onTeamChange,
 }: CreateIssueModalProps) {
   const t = useTranslations();
-  const { labelStore, teamStore } = useStore();
+  const { issueTemplateStore, labelStore, teamStore } = useStore();
   // Estimation is a per-team setting; the picker only appears when it is on.
   const estimationType =
     (teamId ? teamStore.findById(teamId) : null)?.issueEstimationType ?? 'notUsed';
   const titleRef = useRef<HTMLTextAreaElement>(null);
   const createMoreId = useId();
-  const [form, setForm] = useState<FormState>(() => initialForm(defaultStateId, states[0]?.id));
+  const [form, setForm] = useState<FormState>(() =>
+    initialForm(defaultStateId, states[0]?.id, draft),
+  );
   const [submitting, setSubmitting] = useState(false);
   const [templateOpen, setTemplateOpen] = useState(false);
   const [aiAvailable, setAiAvailable] = useState(false);
@@ -186,7 +200,7 @@ export const CreateIssueModal = observer(function CreateIssueModal({
 
     if (!prev.open) {
       // Freshly opened — full reset.
-      setForm(initialForm(defaultStateId, states[0]?.id));
+      setForm(initialForm(defaultStateId, states[0]?.id, draft));
       setTemplateOpen(false);
 
       // Probe AI availability once per open so the "Suggest" affordance only
@@ -195,32 +209,9 @@ export const CreateIssueModal = observer(function CreateIssueModal({
         .then(available => setAiAvailable(Boolean(available)))
         .catch(() => setAiAvailable(false));
 
-      if (teamId) {
-        gql(ISSUE_TEMPLATES_QUERY, { teamId })
-          .then(res => {
-            const templates = (
-              res.data as {
-                issueTemplates?: Array<{
-                  id: string;
-                  name: string;
-                  templateData: object;
-                  isDefault: boolean;
-                }>;
-              }
-            )?.issueTemplates;
-            const defaultTemplate = templates?.find(t => t.isDefault);
-            if (defaultTemplate) {
-              applyTemplate(defaultTemplate.templateData);
-            }
-          })
-          .catch(() => {
-            // Silently fail — template auto-apply is best-effort. Deliberately
-            // still plain `gql()`: a GraphQL-level rejection resolves rather
-            // than throws, and the `templates?.find(...)` guard below then just
-            // skips the auto-apply, which is the intended outcome. The user-
-            // facing template *picker* (TemplateSelector) surfaces its own load
-            // failure instead.
-          });
+      const template = teamId && !draft ? issueTemplateStore.getDefaultForTeam(teamId) : null;
+      if (template) {
+        applyTemplate(template.templateData);
       }
       return;
     }
@@ -302,6 +293,7 @@ export const CreateIssueModal = observer(function CreateIssueModal({
         dueDate: form.dueDate,
         estimate: form.estimate ?? undefined,
         labelIds: form.labelIds,
+        parentId: form.parentId ?? undefined,
         priority: form.priority,
         projectId: form.projectId ?? undefined,
         stateId: form.stateId || undefined,
@@ -385,6 +377,15 @@ export const CreateIssueModal = observer(function CreateIssueModal({
         }}
         onSubmit={handleSubmit}
       >
+        {notice && (
+          <p
+            className="mx-5 mt-5 rounded-md bg-warning-subtle px-3 py-2 text-xs text-warning-subtle-foreground"
+            role="note"
+          >
+            {notice}
+          </p>
+        )}
+
         {/* Title */}
         <div className="flex items-center gap-2 px-5 pt-5">
           {/* A textarea that grows with its content, so a long title wraps
@@ -527,6 +528,7 @@ export const CreateIssueModal = observer(function CreateIssueModal({
           {estimationType !== 'notUsed' && (
             <EstimatePicker
               estimationType={estimationType}
+              label={t('issues.estimate')}
               onChange={v => patchForm({ estimate: v })}
               value={form.estimate}
             />

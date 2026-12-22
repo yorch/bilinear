@@ -38,7 +38,9 @@ vi.mock('@/hooks/use-issue-create', () => ({
 const gqlQuery = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/graphql', () => ({ gql: () => new Promise(() => {}), gqlQuery }));
 vi.mock('@/components/editor/tiptap-editor.lazy', () => ({ TipTapEditor: () => null }));
-vi.mock('@/hooks/use-formatters', () => ({ useFormatters: () => ({ intlLocale: 'en-US' }) }));
+vi.mock('@/hooks/use-formatters', () => ({
+  useFormatters: () => ({ formatDate: String, intlLocale: 'en-US' }),
+}));
 
 function signInAs(role: string) {
   runInAction(() => {
@@ -209,11 +211,75 @@ describe('GlobalCreateIssueModal defaults', () => {
       { role: 'member', teamId: 'ops' },
     ]);
     render(<GlobalCreateIssueModal />);
+    // Not silently: it says the issue is going somewhere else.
+    expect(screen.getByRole('note')).toHaveTextContent('issueDetail.createModal.notInTeam');
     expect(await submit()).toMatchObject({ stateId: 'ops-backlog' });
     expect(screen.queryByText('Eng')).toBeNull();
   });
 
+  it('reopens a refused issue as it was, on its own team and without the default template', async () => {
+    route.params = { key: 'ENG' };
+    runInAction(() => {
+      storeHolder.current.issueTemplateStore.pool.set('t', {
+        id: 't',
+        isDefault: true,
+        name: 'Bug',
+        teamId: 'ops',
+        templateData: { priority: 1, title: 'From template' },
+      } as never);
+      storeHolder.current.uiStore.openCreateIssueModal({
+        assigneeId: 'left-the-workspace',
+        cycleId: 'deleted-cycle',
+        labelIds: ['global', 'deleted-label'],
+        parentId: 'never-saved',
+        priority: 3,
+        projectId: 'deleted-project',
+        stateId: 'deleted-status',
+        teamId: 'ops',
+        title: 'Typed by hand',
+      });
+    });
+    render(<GlobalCreateIssueModal />);
+    expect(screen.queryByRole('note')).toBeNull();
+    expect(screen.getByDisplayValue('Typed by hand')).toBeVisible();
+    fireEvent.click(screen.getByText('issueDetail.createModal.createIssue'));
+    await act(async () => {});
+    expect(createSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        assigneeId: undefined,
+        cycleId: undefined,
+        labelIds: ['global'],
+        parentId: undefined,
+        priority: 3,
+        projectId: undefined,
+        stateId: 'ops-backlog',
+        title: 'Typed by hand',
+      }),
+    );
+  });
+
+  it('starts from the default template of the team, read from the store', async () => {
+    route.params = { key: 'ENG' };
+    runInAction(() => {
+      storeHolder.current.issueTemplateStore.pool.set('t', {
+        id: 't',
+        isDefault: true,
+        name: 'Bug',
+        teamId: 'eng',
+        templateData: { title: 'From template' },
+      } as never);
+    });
+    render(<GlobalCreateIssueModal />);
+    expect(screen.getByDisplayValue('From template')).toBeVisible();
+    expect(screen.getByText('issueDetail.templates.applyTemplate')).toBeVisible();
+  });
+
   it('explains itself when the viewer cannot create issues in any team', async () => {
+    // The other team is private, so there is none to join either.
+    runInAction(() => {
+      const { teamStore } = storeHolder.current;
+      teamStore.upsertMany(teamStore.all.map(team => ({ ...team, private: true })));
+    });
     await loadRoles([{ role: 'guest', teamId: 'eng' }]);
     render(<GlobalCreateIssueModal />);
     expect(screen.getByText('issueDetail.createModal.noWritableTeamsDescription')).toBeVisible();

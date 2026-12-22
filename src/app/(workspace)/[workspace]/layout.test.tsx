@@ -58,12 +58,12 @@ describe('WorkspaceGuardLayout renamed workspaces', () => {
 
   it('does not reveal a rename to a non-member', async () => {
     findMembership.mockResolvedValue(null);
-    await expect(run()).rejects.toThrow('REDIRECT:/');
+    await expect(run()).rejects.toThrow('REDIRECT:/no-access?workspace=old');
   });
 
-  it('sends an unknown key home', async () => {
+  it('explains an unknown key instead of opening another workspace', async () => {
     findRetired.mockResolvedValue(null);
-    await expect(run()).rejects.toThrow('REDIRECT:/');
+    await expect(run()).rejects.toThrow('REDIRECT:/no-access?workspace=old');
   });
 });
 

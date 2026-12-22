@@ -302,7 +302,7 @@ const RoadmapSettingsPage = observer(function RoadmapSettingsPage() {
                       className="flex-1 font-mono"
                       id="roadmap-slug"
                       onChange={e => setSlug(e.target.value)}
-                      pattern="[a-z0-9-]+"
+                      pattern="[a-z0-9\-]+"
                       placeholder={t('roadmap.settings.slugPlaceholder')}
                       required
                       type="text"

@@ -31,6 +31,15 @@ export function mentionedUserIdsFromHtml(html: string): string[] {
   return [...ids];
 }
 
+/** Who `after` mentions that `before` did not. */
+export function newlyMentionedUserIds(
+  before: string | null | undefined,
+  after: string | null | undefined,
+): string[] {
+  const known = new Set(mentionedUserIdsFromHtml(before ?? ''));
+  return mentionedUserIdsFromHtml(after ?? '').filter(id => !known.has(id));
+}
+
 const ENTITIES: Record<string, string> = {
   '#39': "'",
   amp: '&',
@@ -51,4 +60,25 @@ export function htmlExcerpt(html: string, maxLength: number): string {
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, maxLength);
+}
+
+const BLOCK_OPEN = /<(?:p|li|h[1-6]|td|th|blockquote|pre)[\s>]/gi;
+
+/**
+ * Excerpt starting at the paragraph that mentions `userId`. A mention can sit
+ * anywhere in a long description, whose first words say nothing about it.
+ */
+export function mentionExcerpt(
+  html: string,
+  userId: string,
+  maxLength: number,
+): string | undefined {
+  const at = html.toLowerCase().indexOf(`data-id="${userId.toLowerCase()}"`);
+  let start = 0;
+  if (at > 0) {
+    for (const block of html.slice(0, at).matchAll(BLOCK_OPEN)) {
+      start = block.index;
+    }
+  }
+  return htmlExcerpt(html.slice(start), maxLength) || undefined;
 }

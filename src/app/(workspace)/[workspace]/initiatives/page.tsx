@@ -13,6 +13,10 @@ import {
   INITIATIVE_UNARCHIVE_MUTATION,
   INITIATIVE_UPDATE_MUTATION,
 } from '@/components/initiatives/initiative-mutations';
+import {
+  InitiativeProjects,
+  useInitiativeProjects,
+} from '@/components/initiatives/initiative-projects';
 import { InitiativeUpdatesSection } from '@/components/initiatives/initiative-updates-section';
 import { FavoriteToggle } from '@/components/layouts/favorite-toggle';
 import { ConfirmDialog } from '@/components/shared/confirm-dialog';
@@ -20,7 +24,6 @@ import { PromptDialog } from '@/components/shared/prompt-dialog';
 import { SyncErrorState } from '@/components/shared/sync-error-state';
 import { TabSwitcher, tabPanelProps } from '@/components/shared/tab-switcher';
 import { Button } from '@/components/ui/button';
-import { ColorDot } from '@/components/ui/color-dot';
 import { EmptyState } from '@/components/ui/empty-state';
 import { Input } from '@/components/ui/input';
 import { PageHeader, Toolbar } from '@/components/ui/page-header';
@@ -32,11 +35,11 @@ import { useFormatters } from '@/hooks/use-formatters';
 import { useOrgRole } from '@/hooks/use-org-role';
 import { useTranslations } from '@/hooks/use-translations';
 import type { DBInitiative } from '@/lib/db';
-import { gql, gqlMutate, gqlQuery } from '@/lib/graphql';
+import { gql, gqlMutate } from '@/lib/graphql';
 import { toIssueUsers } from '@/lib/issue-mappers';
 import { formatDateOnly } from '@/lib/project-dates';
 import { toast } from '@/lib/toast';
-import { cn, TOUCH_TARGET, TOUCH_TARGET_SQUARE } from '@/lib/utils';
+import { cn, TOUCH_TARGET_SQUARE } from '@/lib/utils';
 import { useStore } from '@/providers/store-provider';
 
 /**
@@ -60,39 +63,12 @@ const INITIATIVE_CREATE_MUTATION = `
   }
 `;
 
-const INITIATIVE_ADD_PROJECT_MUTATION = `
-  mutation InitiativeAddProject($initiativeId: ID!, $projectId: ID!) {
-    initiativeAddProject(initiativeId: $initiativeId, projectId: $projectId) {
-      success
-      lastSyncId
-    }
-  }
-`;
-
-const INITIATIVE_REMOVE_PROJECT_MUTATION = `
-  mutation InitiativeRemoveProject($initiativeId: ID!, $projectId: ID!) {
-    initiativeRemoveProject(initiativeId: $initiativeId, projectId: $projectId) {
-      success
-      lastSyncId
-    }
-  }
-`;
-
 const INITIATIVE_ARCHIVE_MUTATION = `
   mutation InitiativeArchive($id: ID!) { initiativeArchive(id: $id) { success lastSyncId } }
 `;
 
 const INITIATIVE_DELETE_MUTATION = `
   mutation InitiativeDelete($id: ID!) { initiativeDelete(id: $id) { success lastSyncId } }
-`;
-
-const INITIATIVE_PROJECT_PROGRESS_QUERY = `
-  query InitiativeProjectProgress($id: ID!) {
-    initiative(id: $id) {
-      id
-      projects { id progress }
-    }
-  }
 `;
 
 const STATUS_ORDER = ['active', 'planned', 'completed', 'canceled'];
@@ -116,58 +92,24 @@ const InitiativeRow = observer(function InitiativeRow({
 }) {
   const t = useTranslations();
   const STATUS_LABELS = useStatusLabels();
-  const { initiativeStore, projectStore, userStore } = useStore();
+  const { initiativeStore, userStore } = useStore();
   const { canWriteContent } = useOrgRole();
   const { workspace } = useParams<{ workspace: string }>();
   const router = useRouter();
   const { intlLocale } = useFormatters();
   const viewerId = userStore.currentUser?.id ?? '';
   const [expanded, setExpanded] = useState(false);
-  const [adding, setAdding] = useState(false);
   const [renaming, setRenaming] = useState(false);
   const [pendingAction, setPendingAction] = useState<'archive' | 'delete' | null>(null);
-  // Progress must come from the server. Computing it from `issueStore` divides
-  // over whatever issues this client happens to hold, and a guest's pool is
-  // scoped to issues they created or are assigned — so one owned issue in a
-  // 50-issue project renders as 100%. `Project.progress` is resolved from the
-  // full issue set server-side.
-  const [progressById, setProgressById] = useState<Record<string, number>>({});
+  const { progressById, projects } = useInitiativeProjects(initiative.id);
   const children = initiativeStore.getChildren(initiative.id);
-  const projectIds = initiativeStore.getProjectIds(initiative.id);
-  const projects = projectIds
-    .map(id => projectStore.findById(id))
-    .filter((p): p is NonNullable<typeof p> => p !== null);
-
-  const allProjects = projectStore.all.filter(p => !projectIds.includes(p.id));
-
-  const projectIdKey = projectIds.join(',');
-  // biome-ignore lint/correctness/useExhaustiveDependencies: projectIdKey is the stable stand-in for the projectIds array
-  useEffect(() => {
-    // Fetched on mount, not just on expand: the row's own percentage is the
-    // mean of these, and the stored `initiative.progress` is a cache that is
-    // stale until the next recompute (a freshly seeded initiative read 0%).
-    if (projectIds.length === 0) {
-      return;
-    }
-    gqlQuery<{ projects: Array<{ id: string; progress: number }> } | null>(
-      INITIATIVE_PROJECT_PROGRESS_QUERY,
-      { id: initiative.id },
-      'initiative',
-    )
-      .then(data => {
-        setProgressById(Object.fromEntries((data?.projects ?? []).map(p => [p.id, p.progress])));
-      })
-      .catch(() => {
-        // Leave the map empty — the row renders '—' rather than a wrong number.
-        setProgressById({});
-      });
-  }, [projectIdKey, initiative.id]);
-
-  const knownProgress = projectIds
-    .map(id => progressById[id])
+  // The mean of what the viewer can see. The stored `initiative.progress` is a
+  // cache that is stale until the next recompute.
+  const knownProgress = projects
+    .map(p => progressById[p.id])
     .filter((v): v is number => v !== undefined);
   const rolledUp =
-    knownProgress.length === projectIds.length && knownProgress.length > 0
+    knownProgress.length === projects.length && knownProgress.length > 0
       ? knownProgress.reduce((a, b) => a + b, 0) / knownProgress.length
       : initiative.progress;
   const owner = initiative.ownerId ? userStore.findById(initiative.ownerId) : null;
@@ -282,7 +224,7 @@ const InitiativeRow = observer(function InitiativeRow({
           {/* No status badge: the group header above the row already says it. */}
           <InitiativeHealthBadge className="shrink-0" compact initiativeId={initiative.id} />
           <span className="hidden shrink-0 text-xs text-muted-foreground sm:inline">
-            {t('initiatives.row.projectCount', { count: projectIds.length })}
+            {t('initiatives.row.projectCount', { count: projects.length })}
           </span>
           <span className="w-9 shrink-0 text-right text-xs tabular-nums text-muted-foreground">
             {Math.round(rolledUp * 100)}%
@@ -390,96 +332,13 @@ const InitiativeRow = observer(function InitiativeRow({
         title={pendingAction === 'archive' ? t('initiatives.row.archive') : t('common.delete')}
       />
       {expanded ? (
-        <div className="px-12 pb-3" data-testid="initiative-projects">
-          <div className="mb-2 flex items-center justify-between">
-            <span className="text-xs font-medium text-foreground-secondary">
-              {t('initiatives.row.projects', { count: projects.length })}
-            </span>
-            {canWriteContent && (
-              <Button onClick={() => setAdding(a => !a)} size="sm" type="button" variant="outline">
-                {adding ? t('common.cancel') : t('initiatives.row.addProject')}
-              </Button>
-            )}
-          </div>
-          {adding && canWriteContent ? (
-            <div className="mb-2 max-h-40 overflow-y-auto rounded border border-border">
-              {allProjects.length === 0 ? (
-                <div className="px-3 py-2 text-xs text-muted-foreground">
-                  {t('initiatives.row.noProjectsToAdd')}
-                </div>
-              ) : (
-                allProjects.map(p => (
-                  <button
-                    className={POPOVER_ITEM_CLASS}
-                    key={p.id}
-                    onClick={async () => {
-                      const res = await gql(INITIATIVE_ADD_PROJECT_MUTATION, {
-                        initiativeId: initiative.id,
-                        projectId: p.id,
-                      });
-                      if (res.errors?.length) {
-                        toast.error(t('initiatives.row.addProjectFailed'));
-                      } else {
-                        toast.success(t('initiatives.row.addedProject', { name: p.name }));
-                        setAdding(false);
-                      }
-                    }}
-                    type="button"
-                  >
-                    {p.name}
-                  </button>
-                ))
-              )}
-            </div>
-          ) : null}
-          {projects.length === 0 ? (
-            <div className="text-xs text-muted-foreground">
-              {t('initiatives.row.noProjectsYet')}
-            </div>
-          ) : (
-            <div className="space-y-1">
-              {projects.map(p => (
-                <div
-                  className="flex items-center gap-2 text-xs text-foreground-secondary"
-                  key={p.id}
-                >
-                  <ColorDot color={p.color} size="sm" />
-                  <span className="flex-1">{p.name}</span>
-                  <span className="text-muted-foreground">
-                    {progressById[p.id] === undefined
-                      ? '—'
-                      : `${Math.round(progressById[p.id] * 100)}%`}
-                  </span>
-                  {canWriteContent && (
-                    <button
-                      className={cn(
-                        'text-muted-foreground hover:text-danger-subtle-foreground',
-                        TOUCH_TARGET,
-                      )}
-                      onClick={async () => {
-                        const res = await gql(INITIATIVE_REMOVE_PROJECT_MUTATION, {
-                          initiativeId: initiative.id,
-                          projectId: p.id,
-                        });
-                        if (res.errors?.length) {
-                          toast.error(
-                            (res.errors[0] as { message?: string })?.message ??
-                              t('initiatives.row.removeProjectFailed'),
-                          );
-                        } else {
-                          toast.success(t('initiatives.row.removedProject', { name: p.name }));
-                        }
-                      }}
-                      title={t('initiatives.row.removeProjectTitle', { name: p.name })}
-                      type="button"
-                    >
-                      ×
-                    </button>
-                  )}
-                </div>
-              ))}
-            </div>
-          )}
+        <div className="px-12 pb-3">
+          <InitiativeProjects
+            initiativeId={initiative.id}
+            progressById={progressById}
+            projects={projects}
+            workspace={workspace}
+          />
           {canWriteContent && (
             <div className="mt-3 flex gap-1">
               {STATUS_ORDER.map(s => (

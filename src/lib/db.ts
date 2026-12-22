@@ -109,6 +109,8 @@ export interface DBIssue {
   number: number;
   organizationId: string;
   parentId?: string | null;
+  /** From before a team move; absent on GraphQL mutation responses. */
+  previousIdentifiers?: string[];
   priority: number;
   prioritySortOrder: number;
   projectId?: string | null;
@@ -389,6 +391,8 @@ export interface DBSyncMetadata {
 export interface DBPendingTransaction {
   createdAt: number;
   id: string;
+  /** Extra input for a write that goes out late. */
+  lateInput?: Record<string, unknown>;
   mutation: string;
   /**
    * Org and user the transaction was enqueued under. `hydrate()` filters

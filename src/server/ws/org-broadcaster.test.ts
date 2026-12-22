@@ -4,7 +4,11 @@ import type { SyncActionRow } from '@/server/services/sync.service';
 import { ConnectionManager } from './connection-manager';
 import { OrgBroadcaster, refreshScopes } from './org-broadcaster';
 
-const open: Omit<SyncVisibility, 'userId'> = { guestTeamIds: [], hiddenTeamIds: [] };
+const open: Omit<SyncVisibility, 'userId'> = {
+  guestTeamIds: [],
+  hiddenProjectIds: [],
+  hiddenTeamIds: [],
+};
 
 function action(modelName: string, data: Record<string, unknown>) {
   return { action: 'U', data, modelId: String(data.id), modelName } as unknown as SyncActionRow;
@@ -30,7 +34,9 @@ describe('OrgBroadcaster', () => {
     const connections = new ConnectionManager();
     const ws = fakeWs();
     connections.add('org-1', 'ana', ws as never, { ...open, userId: 'ana' });
-    const loadScopes = vi.fn(async () => [{ ...open, hiddenTeamIds: ['t-1'], userId: 'ana' }]);
+    const loadScopes = vi.fn(async () => [
+      { ...open, hiddenProjectIds: [], hiddenTeamIds: ['t-1'], userId: 'ana' },
+    ]);
     const broadcaster = new OrgBroadcaster(connections, loadScopes, hideTeams);
 
     await broadcaster.send('org-1', [
@@ -39,6 +45,22 @@ describe('OrgBroadcaster', () => {
     ]);
 
     expect(ws.frames.flatMap(f => f.sync?.map(a => a.modelId))).toEqual(['tm']);
+  });
+
+  it('re-reads scopes before a batch that may hide or reveal a project', async () => {
+    const connections = new ConnectionManager();
+    const ws = fakeWs();
+    connections.add('org-1', 'ana', ws as never, { ...open, userId: 'ana' });
+    const loadScopes = vi.fn(async () => [{ ...open, hiddenProjectIds: ['p-1'], userId: 'ana' }]);
+    const hideProjects = async (v: SyncVisibility, batch: SyncActionRow[]) =>
+      batch.filter(a => !v.hiddenProjectIds.includes(a.modelId));
+
+    await new OrgBroadcaster(connections, loadScopes, hideProjects).send('org-1', [
+      action('Project', { id: 'p-1' }),
+    ]);
+
+    expect(loadScopes).toHaveBeenCalledTimes(1);
+    expect(ws.frames).toEqual([]);
   });
 
   it('does not query scopes for ordinary batches', async () => {
@@ -56,6 +78,7 @@ describe('OrgBroadcaster', () => {
     const ws = fakeWs();
     connections.add('org-1', 'ana', ws as never, {
       ...open,
+      hiddenProjectIds: [],
       hiddenTeamIds: ['t-9'],
       userId: 'ana',
     });
@@ -130,7 +153,7 @@ describe('refreshScopes', () => {
     );
     await new Promise(resolve => setTimeout(resolve, 5));
     await refreshScopes(connections, [client], async () => [
-      { ...open, hiddenTeamIds: ['t-1'], userId: 'ana' },
+      { ...open, hiddenProjectIds: [], hiddenTeamIds: ['t-1'], userId: 'ana' },
     ]);
     finish([{ ...open, userId: 'ana' }]);
     await older;

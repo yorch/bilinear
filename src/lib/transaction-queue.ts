@@ -7,6 +7,8 @@ const log = createClientLogger('TransactionQueue');
 export interface Transaction {
   createdAt: number;
   id: string;
+  /** Added to `variables.input` when the write goes out late; see `isLate`. */
+  lateInput?: Record<string, unknown>;
   mutation: string;
   orgId: string;
   retryCount: number;
@@ -16,7 +18,12 @@ export interface Transaction {
 }
 
 interface Callbacks {
-  onError?: (err: Error) => void;
+  /**
+   * The server refused the write for good. `variables` are the ones it was
+   * queued with; for a create they also carry the edits made to the unsaved row
+   * since (see `dropWritesTo`).
+   */
+  onError?: (err: Error, variables: Record<string, unknown>) => void;
   onSuccess?: (result: unknown) => void;
 }
 
@@ -29,6 +36,8 @@ const MAX_RETRIES = 3;
 const RETRY_DELAYS_MS = [1_000, 3_000, 10_000];
 /** How soon to try again when a write bounced on a session we could not renew. */
 const UNAUTHENTICATED_RETRY_MS = 15_000;
+/** A write is normally sent at once. One this old was held up, or is a replay. */
+const LATE_AFTER_MS = 5_000;
 
 /**
  * Module-scoped singleton state. All `TransactionQueue` instances share the
@@ -46,7 +55,8 @@ const UNAUTHENTICATED_RETRY_MS = 15_000;
  *
  * Tabs share the table, so each row names the tab that sends it (`tabId`), and
  * `hydrate()` takes over only rows whose tab is gone. Two tabs would otherwise
- * both send the same write.
+ * both send the same write. Every tab watches every other one's lock, so the
+ * writes of a tab that closes go out from whichever is still open.
  *
  * An expired session never drops a write: the queue pauses and the persisted
  * rows replay after the user signs in again.
@@ -54,13 +64,18 @@ const UNAUTHENTICATED_RETRY_MS = 15_000;
  * Callbacks live in-memory only — they hold component-scoped closures
  * (`optimisticUpdate` rollback, toast on error) that don't survive a reload.
  * Re-hydrated transactions are processed without callbacks; on permanent
- * failure they're logged and dropped. The optimistic store mutation already
+ * failure they go to the default error handler. The optimistic store mutation already
  * persisted to IndexedDB will reconcile via the WebSocket SyncAction stream
  * when the server confirms (or be corrected on the next deltaSync if it
  * doesn't).
  */
 const queue: Transaction[] = [];
 const callbackMap = new Map<string, Callbacks>();
+/**
+ * Writes this page has finished with. `hydrate()` reads the table while the queue
+ * is being sent, so what it read may have gone out by the time it is used.
+ */
+const finished = new Set<string>();
 let processing = false;
 let hydrated = false;
 let activeSession: ActiveSession | null = null;
@@ -72,6 +87,9 @@ let authRetryTimer: ReturnType<typeof setTimeout> | null = null;
 
 const TAB_LOCK_PREFIX = 'bilinear:queue-tab:';
 const CLAIM_LOCK = 'bilinear:queue-claim';
+/** Each new tab posts its id here, once it holds its lock. */
+const TAB_CHANNEL = 'bilinear:queue-tabs';
+let tabChannel: BroadcastChannel | null = null;
 let tabId: string | undefined;
 /** Settles once this tab's own lock is held, which is what says it is alive. */
 let tabRegistered: Promise<void> | null = null;
@@ -91,11 +109,30 @@ function notifyQueueChanged(): void {
   }
 }
 
-/** Pull every string id referenced by a transaction's variables (`id` or `ids`). */
+/** The input object of a mutation, or an empty one. */
+function inputOf(variables: Record<string, unknown>): Record<string, unknown> {
+  const { input } = variables;
+  return typeof input === 'object' && input !== null ? (input as Record<string, unknown>) : {};
+}
+
+/** The id a create gives its new row; undefined for every other mutation. */
+function createdId(variables: Record<string, unknown>): string | undefined {
+  const { id } = inputOf(variables);
+  return variables.id === undefined && typeof id === 'string' ? id : undefined;
+}
+
+/**
+ * Every row a transaction writes: `id`, `ids`, or the client-generated
+ * `input.id` of a create.
+ */
 function idsFromVariables(variables: Record<string, unknown>): string[] {
   const ids: string[] = [];
   if (typeof variables.id === 'string') {
     ids.push(variables.id);
+  }
+  const created = createdId(variables);
+  if (created) {
+    ids.push(created);
   }
   if (Array.isArray(variables.ids)) {
     for (const v of variables.ids) {
@@ -110,7 +147,7 @@ function idsFromVariables(variables: Record<string, unknown>): string[] {
 // rehydrated transactions (callbacks don't survive reload) and enqueue sites
 // that omit callbacks would otherwise fail silently. Registered by
 // SyncProvider so the message can be localized.
-let defaultErrorHandler: ((err: Error) => void) | null = null;
+let defaultErrorHandler: Callbacks['onError'] | null = null;
 
 /**
  * Queues GraphQL mutations and processes them serially with IndexedDB
@@ -118,10 +155,16 @@ let defaultErrorHandler: ((err: Error) => void) | null = null;
  * optimistic changes.
  */
 export class TransactionQueue {
-  enqueue(mutation: string, variables: Record<string, unknown>, callbacks?: Callbacks): string {
+  enqueue(
+    mutation: string,
+    variables: Record<string, unknown>,
+    callbacks?: Callbacks,
+    { lateInput }: Pick<Transaction, 'lateInput'> = {},
+  ): string {
     const tx: Transaction = {
       createdAt: Date.now(),
       id: crypto.randomUUID(),
+      ...(lateInput && { lateInput }),
       mutation,
       orgId: activeSession?.orgId ?? '',
       retryCount: 0,
@@ -198,7 +241,7 @@ export class TransactionQueue {
   }
 
   /**
-   * Ids (from `variables.id` or `variables.ids`) currently in the queue —
+   * Ids (`variables.id`, `variables.ids`, a create's `input.id`) in the queue —
    * i.e. rows with an unconfirmed optimistic write. Used to render a
    * pending-write indicator; a false negative (mutation shapes that don't
    * carry `id`/`ids`) just means no dot, never a stuck one.
@@ -224,7 +267,7 @@ export class TransactionQueue {
   }
 
   /** Register the fallback surface for permanent failures without onError. */
-  static setDefaultErrorHandler(handler: ((err: Error) => void) | null): void {
+  static setDefaultErrorHandler(handler: NonNullable<Callbacks['onError']> | null): void {
     defaultErrorHandler = handler;
   }
 
@@ -267,8 +310,9 @@ export class TransactionQueue {
    * Load pending transactions from IndexedDB (carried over from a previous
    * session) and resume draining. Filters to the active session via the
    * compound `[orgId+userId]` index; other users' rows are deleted, never
-   * replayed, and rows an open tab is still sending are left to it. Idempotent on success; transient Dexie failures leave
-   * `hydrated` clear so a later boot can retry.
+   * replayed, and rows an open tab is still sending are left to it. Idempotent
+   * on success; transient Dexie failures leave `hydrated` clear so a later boot
+   * can retry.
    */
   static async hydrate(session: ActiveSession): Promise<void> {
     if (hydrated) {
@@ -298,8 +342,8 @@ export class TransactionQueue {
     const restored: Transaction[] = [];
     for (const row of mine) {
       // StrictMode double-mount can hydrate twice in quick succession; skip
-      // rows already in-memory.
-      if (queue.some(t => t.id === row.id)) {
+      // rows already in-memory, or sent since they were read.
+      if (finished.has(row.id) || queue.some(t => t.id === row.id)) {
         continue;
       }
       // Reset retry count: a reload typically means a long gap during which
@@ -326,6 +370,7 @@ export class TransactionQueue {
   static __reset() {
     queue.length = 0;
     callbackMap.clear();
+    finished.clear();
     queueListeners.clear();
     cachedPendingIds = null;
     processing = false;
@@ -336,6 +381,8 @@ export class TransactionQueue {
     tabId = undefined;
     tabRegistered = null;
     watchedTabs.clear();
+    tabChannel?.close();
+    tabChannel = null;
     if (authRetryTimer) {
       clearTimeout(authRetryTimer);
       authRetryTimer = null;
@@ -377,11 +424,30 @@ function registerTab(): Promise<void> {
     locks
       .request(name, () => {
         resolve();
+        announceTab();
         return new Promise<never>(() => {});
       })
       .catch(() => resolve());
   });
   return tabRegistered;
+}
+
+/**
+ * Tell the open tabs about this one, and hear about later ones. Only once the
+ * lock is held: a tab told earlier could take the lock first and conclude that
+ * this one is gone.
+ */
+function announceTab(): void {
+  if (tabChannel || typeof BroadcastChannel === 'undefined') {
+    return;
+  }
+  tabChannel = new BroadcastChannel(TAB_CHANNEL);
+  tabChannel.onmessage = event => {
+    if (typeof event.data === 'string') {
+      adoptWhenClosed(event.data);
+    }
+  };
+  tabChannel.postMessage(tabId);
 }
 
 /**
@@ -402,13 +468,17 @@ async function claimRows(session: ActiveSession): Promise<DBPendingTransaction[]
   await registerTab();
   const claim = async (): Promise<DBPendingTransaction[]> => {
     const { held = [] } = await locks.query();
-    const open = new Set(held.map(lock => lock.name));
+    // A tab holds its own lock exclusively; the ones watching it, shared.
+    const open = new Set(held.filter(l => l.mode === 'exclusive').map(l => l.name));
     const rows: DBPendingTransaction[] = [];
     for (const row of await read()) {
       if (!row.tabId || row.tabId === tabId || !open.has(TAB_LOCK_PREFIX + row.tabId)) {
         rows.push(row);
-      } else {
-        adoptWhenClosed(row.tabId, session);
+      }
+    }
+    for (const name of open) {
+      if (name?.startsWith(TAB_LOCK_PREFIX) && name !== TAB_LOCK_PREFIX + tabId) {
+        adoptWhenClosed(name.slice(TAB_LOCK_PREFIX.length));
       }
     }
     // `update`, not `put`: it must not bring back a row deleted meanwhile.
@@ -420,23 +490,59 @@ async function claimRows(session: ActiveSession): Promise<DBPendingTransaction[]
   return (await locks.request(CLAIM_LOCK, claim)) as DBPendingTransaction[];
 }
 
-/** Take over another tab's unsent writes if it closes before sending them. */
-function adoptWhenClosed(otherTab: string, session: ActiveSession): void {
+/** Take over whatever another tab has left unsent when it closes. */
+function adoptWhenClosed(otherTab: string): void {
   if (watchedTabs.has(otherTab)) {
     return;
   }
   watchedTabs.add(otherTab);
   webLocks()
-    ?.request(TAB_LOCK_PREFIX + otherTab, () => {
+    ?.request(TAB_LOCK_PREFIX + otherTab, { mode: 'shared' }, () => {
       watchedTabs.delete(otherTab);
     })
     .then(() => {
-      if (activeSession && belongsTo(activeSession, session)) {
+      if (activeSession) {
         hydrated = false;
-        return TransactionQueue.hydrate(session);
+        return TransactionQueue.hydrate(activeSession);
       }
     })
     .catch(err => log.warn('Taking over a closed tab failed', err));
+}
+
+/**
+ * A refused create takes the writes queued behind it along: its row never
+ * existed, so each would only fail with "not found". Field edits are folded into
+ * the create's own input first, for `onError` to hand back to the user.
+ */
+async function dropWritesTo(rejected: Transaction): Promise<void> {
+  const id = createdId(rejected.variables);
+  if (!id) {
+    return;
+  }
+  const input = inputOf(rejected.variables);
+  const settled: Promise<void>[] = [];
+  for (const tx of [...queue]) {
+    const { ids } = tx.variables;
+    const inBatch = Array.isArray(ids) && ids.includes(id);
+    if (tx.variables.id === id || inBatch) {
+      Object.assign(input, inputOf(tx.variables));
+    }
+    if (inBatch && ids.length > 1) {
+      tx.variables = { ...tx.variables, ids: ids.filter(other => other !== id) };
+      settled.push(persist(tx));
+      continue;
+    }
+    // A sub-issue of the refused row stays: it is new text of its own, and its
+    // own refusal hands it back.
+    const { parentId: _parentId, ...rest } = inputOf(tx.variables);
+    if (inBatch || [...Object.values(tx.variables), ...Object.values(rest)].includes(id)) {
+      finished.add(tx.id);
+      removeFromMemory(tx.id);
+      callbackMap.delete(tx.id);
+      settled.push(unpersist(tx.id));
+    }
+  }
+  await Promise.all(settled);
 }
 
 async function persist(tx: Transaction): Promise<void> {
@@ -527,7 +633,7 @@ async function processNext(): Promise<void> {
 
   const tx = queue[0];
   try {
-    const result = await gql(tx.mutation, tx.variables);
+    const result = await gql(tx.mutation, variablesToSend(tx));
     if (result.errors?.length) {
       const firstError = result.errors[0] as {
         message: string;
@@ -557,6 +663,7 @@ async function processNext(): Promise<void> {
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('bilinear:transaction-drained'));
     }
+    finished.add(tx.id);
     removeFromMemory(tx.id);
     notifyQueueChanged();
     await unpersist(tx.id);
@@ -617,17 +724,15 @@ async function processNext(): Promise<void> {
     const isPermanent = error.permanent || tx.retryCount >= MAX_RETRIES;
 
     if (isPermanent) {
+      finished.add(tx.id);
       removeFromMemory(tx.id);
+      await dropWritesTo(tx);
       notifyQueueChanged();
       await unpersist(tx.id);
       const cb = callbackMap.get(tx.id);
       callbackMap.delete(tx.id);
       processing = false;
-      if (cb?.onError) {
-        cb.onError(error);
-      } else {
-        defaultErrorHandler?.(error);
-      }
+      (cb?.onError ?? defaultErrorHandler)?.(error, tx.variables);
     } else {
       tx.retryCount++;
       // Persist the bumped count for same-session continuity. `hydrate()`
@@ -641,6 +746,17 @@ async function processNext(): Promise<void> {
       void processNext();
     }
   }
+}
+
+/** Others may have written in the meantime, which `lateInput` allows for. */
+function isLate(tx: Transaction): boolean {
+  return Date.now() - tx.createdAt > LATE_AFTER_MS;
+}
+
+function variablesToSend(tx: Transaction): Record<string, unknown> {
+  return tx.lateInput && isLate(tx)
+    ? { ...tx.variables, input: { ...inputOf(tx.variables), ...tx.lateInput } }
+    : tx.variables;
 }
 
 function sleep(ms: number): Promise<void> {

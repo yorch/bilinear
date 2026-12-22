@@ -11,8 +11,12 @@ vi.mock('@/server/lib/redis', () => ({ redis: { publish: vi.fn().mockResolvedVal
 import { TEST_ORG, TEST_TEAM, TEST_USER, TEST_USER_2 } from '@/test/fixtures';
 import { createMockPrisma } from '@/test/prisma-mock';
 import { mockSyncActionInserts, readSyncActionInserts } from '@/test/sync-action-mock';
+import * as unknownPath from './[...rest]/route';
 import * as group from './Groups/[id]/route';
 import * as groups from './Groups/route';
+import * as resourceTypes from './ResourceTypes/route';
+import * as schemas from './Schemas/route';
+import * as config from './ServiceProviderConfig/route';
 import * as user from './Users/[id]/route';
 import * as users from './Users/route';
 
@@ -35,6 +39,13 @@ const patch = (...Operations: unknown[]) => req('PATCH', '', { Operations });
 /** [action, model, modelId] of every SyncAction written. */
 const actions = () =>
   readSyncActionInserts(prisma).map(a => [a.action, a.modelName, a.modelId] as unknown[]);
+
+/** [action, metadata] of every audit entry written. */
+const audited = () =>
+  prisma.auditLogEntry.create.mock.calls.map(([{ data }]) => {
+    expect(data).toMatchObject({ organizationId: TEST_ORG.id, userId: null });
+    return [data.action, data.metadata] as unknown[];
+  });
 
 beforeEach(() => {
   prisma = createMockPrisma();
@@ -227,6 +238,61 @@ describe('Users', () => {
     expect(prisma.organizationMember.create).toHaveBeenCalledTimes(1);
   });
 
+  it('records who was added, renamed and removed', async () => {
+    givenMember([]);
+    prisma.user.findMany.mockResolvedValue([{ displayName: 'Ada', email: 'ada@x.io' }]);
+    const set = (path: string, value: unknown) =>
+      user.PATCH(patch({ op: 'replace', path, value }), withId(TEST_USER.id));
+    await set('active', true);
+    await set('active', true);
+    await set('displayName', 'Ada Lovelace');
+    await set('active', false);
+    await set('active', false);
+    const name = 'Ada <ada@x.io>';
+    expect(audited()).toEqual([
+      ['scim.user_provisioned', { name }],
+      ['scim.user_updated', { name }],
+      ['scim.user_deprovisioned', { name }],
+    ]);
+  });
+
+  it.each([
+    ['PUT', () => user.PUT(req('PUT', '', { displayName: 'Ada L' }), withId(TEST_USER.id))],
+    [
+      'PATCH',
+      () =>
+        user.PATCH(
+          patch({ op: 'replace', path: 'displayName', value: 'Ada L' }),
+          withId(TEST_USER.id),
+        ),
+    ],
+  ])('takes the name from displayName on %s', async (_name, call) => {
+    givenMember();
+    await call();
+    expect(prisma.user.update.mock.calls[0][0].data).toMatchObject({ name: 'Ada L' });
+  });
+
+  it('reports someone it deprovisioned as inactive, and only them', async () => {
+    givenMember([]);
+    const deactivate = { op: 'replace', path: 'active', value: false };
+    const call = async () => [
+      await user.GET(req('GET'), withId(TEST_USER.id)),
+      await user.PATCH(patch(deactivate), withId(TEST_USER.id)),
+    ];
+    prisma.auditLogEntry.findFirst.mockResolvedValue(null);
+    expect((await call()).map(r => r.status)).toEqual([404, 404]);
+
+    prisma.auditLogEntry.findFirst.mockResolvedValue({ id: 'log-1' });
+    for (const res of await call()) {
+      expect(res.status).toBe(200);
+      expect(await res.json()).toMatchObject({ active: false, id: TEST_USER.id });
+    }
+    expect(prisma.auditLogEntry.findFirst.mock.calls[0][0].where).toMatchObject({
+      organizationId: TEST_ORG.id,
+      resourceId: TEST_USER.id,
+    });
+  });
+
   it('refuses an unreadable active instead of ignoring it', async () => {
     givenMember();
     const put = await user.PUT(req('PUT', '', { active: 'nope' }), withId(TEST_USER.id));
@@ -341,6 +407,22 @@ describe('Groups', () => {
     expect(actions()).toEqual([removed(TEST_USER.id), added(TEST_USER_2.id)]);
   });
 
+  it('records which people joined and left, and nothing for a no-op', async () => {
+    givenTeam([TEST_USER.id], [{ userId: TEST_USER.id }, { userId: TEST_USER_2.id }]);
+    prisma.user.findMany.mockImplementation(async ({ where }) =>
+      where.id.in.map((id: string) => ({ displayName: id, email: 'x' })),
+    );
+    const replaceWith = (...ids: string[]) =>
+      patchTeam({ op: 'replace', path: 'members', value: ids.map(value => ({ value })) });
+    await replaceWith(TEST_USER.id);
+    expect(audited()).toEqual([]);
+    await replaceWith(TEST_USER_2.id);
+    expect(audited()).toEqual([
+      ['scim.group_updated', { removed: [`${TEST_USER.id} <x>`] }],
+      ['scim.group_updated', { added: [`${TEST_USER_2.id} <x>`] }],
+    ]);
+  });
+
   it('empties the team on remove members without a value', async () => {
     givenTeam([TEST_USER.id, TEST_USER_2.id]);
     await patchTeam({ op: 'remove', path: 'members' });
@@ -380,6 +462,7 @@ describe('Groups', () => {
       expect.objectContaining({ where: { archivedAt: null, teamId: TEST_TEAM.id } }),
     );
     expect(actions()).toEqual([['D', 'Team', TEST_TEAM.id]]);
+    expect(audited()).toEqual([['scim.group_deleted', { name: TEST_TEAM.displayName }]]);
   });
 
   it('applies a displayName filter and refuses others', async () => {
@@ -390,5 +473,27 @@ describe('Groups', () => {
     expect((await get('displayName eq "R&D \\"X\\""')).status).toBe(200);
     expect(prisma.team.findMany.mock.calls[0][0].where).toMatchObject({ displayName: 'R&D "X"' });
     expect((await get('displayName co "R"')).status).toBe(400);
+  });
+});
+
+describe('discovery', () => {
+  it('describes the service as SCIM JSON', async () => {
+    const provider = await (await config.GET(req('GET'), noId)).json();
+    expect(provider).toMatchObject({ filter: { supported: true }, patch: { supported: true } });
+    const types = await (await resourceTypes.GET(req('GET'), noId)).json();
+    const schemaList = await (await schemas.GET(req('GET'), noId)).json();
+    expect(types.Resources.map((r: { schema: string }) => r.schema)).toEqual(
+      schemaList.Resources.map((r: { id: string }) => r.id),
+    );
+  });
+
+  it('answers any other path with a SCIM 404 instead of a page', async () => {
+    const res = await unknownPath.GET(req('GET', '/Bulk'), {
+      params: Promise.resolve({ rest: ['Bulk'] }),
+    });
+    expect(res.status).toBe(404);
+    expect(await res.json()).toMatchObject({
+      schemas: ['urn:ietf:params:scim:api:messages:2.0:Error'],
+    });
   });
 });

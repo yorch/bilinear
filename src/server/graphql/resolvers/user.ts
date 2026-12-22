@@ -10,6 +10,7 @@ import {
   requireUserId,
 } from '../../middleware/auth';
 import { USER_SYNC_OMIT } from '../../services/sync.service';
+import { audit } from '../audit';
 import type { GraphQLContext } from '../context';
 
 function buildCalendarFeedUrl(token: string | null, appUrl: string): string | null {
@@ -61,6 +62,12 @@ export const userResolvers = {
           expiresInDays,
           scopes,
         });
+        // Never the key itself or its hash.
+        audit(ctx, 'api_key.created', 'ApiKey', result.token.id, {
+          expiresAt: result.token.expiresAt,
+          name: result.token.label,
+          scopes: result.token.scopes,
+        });
         return { plaintext: result.plaintext, success: true, token: result.token };
       } catch (err) {
         throw new GraphQLError((err as Error).message, {
@@ -72,7 +79,20 @@ export const userResolvers = {
     apiTokenRevoke: async (_parent: unknown, { id }: { id: string }, ctx: GraphQLContext) => {
       requireAuth(ctx);
       requireSessionAuth(ctx);
+      const key = await ctx.prisma.authToken.findFirst({
+        select: { label: true },
+        where: {
+          id,
+          organizationId: ctx.orgId,
+          revokedAt: null,
+          type: 'api_key',
+          userId: ctx.userId,
+        },
+      });
       await ctx.services.auth.revokeApiToken(ctx.userId, ctx.orgId, id);
+      if (key) {
+        audit(ctx, 'api_key.revoked', 'ApiKey', id, { name: key.label });
+      }
       return { success: true };
     },
 

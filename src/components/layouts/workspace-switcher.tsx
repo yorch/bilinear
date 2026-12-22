@@ -4,10 +4,12 @@ import { Check, ChevronsUpDown, Plus } from 'lucide-react';
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { ConfirmDialog } from '@/components/shared/confirm-dialog';
+import { WorkspaceLogo } from '@/components/shared/workspace-logo';
 import { SelectPopover } from '@/components/ui/select-popover';
 import { LoadingRegion, Skeleton } from '@/components/ui/skeleton';
 import {
   fetchViewerOrganizations,
+  ORGANIZATIONS_CHANGED_EVENT,
   pendingWriteCount,
   useOrganizationSwitch,
   type ViewerOrganization,
@@ -48,20 +50,26 @@ export function WorkspaceSwitcher({ collapsed, fallbackLabel }: WorkspaceSwitche
   const { switchTo, switching } = useOrganizationSwitch();
 
   // Fetched once per document load — the sidebar lives in the app shell, so
-  // neither client-side navigation nor collapsing the rail remounts this. A
-  // failure is non-fatal: the header falls back to the plain label rather
-  // than blocking the sidebar.
+  // neither client-side navigation nor collapsing the rail remounts this — and
+  // again when the settings page says the workspace changed. A failure is
+  // non-fatal: the header falls back to the plain label rather than blocking
+  // the sidebar.
   useEffect(() => {
     let cancelled = false;
-    fetchViewerOrganizations()
-      .then(rows => {
-        if (!cancelled) {
-          setOrgs(rows);
-        }
-      })
-      .catch(err => log.error('Failed to load workspaces', err));
+    const load = () => {
+      fetchViewerOrganizations()
+        .then(rows => {
+          if (!cancelled) {
+            setOrgs(rows);
+          }
+        })
+        .catch(err => log.error('Failed to load workspaces', err));
+    };
+    load();
+    window.addEventListener(ORGANIZATIONS_CHANGED_EVENT, load);
     return () => {
       cancelled = true;
+      window.removeEventListener(ORGANIZATIONS_CHANGED_EVENT, load);
     };
   }, []);
 
@@ -70,11 +78,9 @@ export function WorkspaceSwitcher({ collapsed, fallbackLabel }: WorkspaceSwitche
 
   async function performSwitch(org: ViewerOrganization) {
     try {
-      // Preserve the page the user is on: the destination workspace has the
-      // same route shape, so `/old-key/team/ENG` becomes `/new-key/team/ENG`.
-      // A team key that doesn't exist over there just lands on that org's
-      // own not-found handling, which is the honest outcome.
-      await switchTo(org.id, window.location.pathname);
+      // To the workspace's start page, not the same path in it: teams, issues
+      // and projects belong to one workspace, so that would be "not found".
+      await switchTo(org.id);
     } catch (err) {
       toast.error(getErrorMessage(err, t('workspaceSwitcher.switchFailed')));
     }
@@ -98,11 +104,11 @@ export function WorkspaceSwitcher({ collapsed, fallbackLabel }: WorkspaceSwitche
     return (
       <span
         aria-label={label ?? t('workspaceSwitcher.title')}
-        className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-brand-subtle text-xs font-semibold uppercase text-brand-subtle-foreground"
+        className="flex shrink-0"
         role="img"
         title={label ?? undefined}
       >
-        {label?.trim().charAt(0) ?? ''}
+        <WorkspaceLogo logoUrl={current?.logoUrl} name={label ?? ''} />
       </span>
     );
   }
@@ -130,6 +136,7 @@ export function WorkspaceSwitcher({ collapsed, fallbackLabel }: WorkspaceSwitche
         panelClassName="w-64 py-1"
         triggerChildren={
           <>
+            {current?.logoUrl && <WorkspaceLogo logoUrl={current.logoUrl} name={label} size={18} />}
             <span className="truncate">{label}</span>
             <ChevronsUpDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
           </>
@@ -158,20 +165,25 @@ export function WorkspaceSwitcher({ collapsed, fallbackLabel }: WorkspaceSwitche
                 }}
                 type="button"
               >
+                <WorkspaceLogo logoUrl={org.logoUrl} name={org.name} size={18} />
                 <span className="min-w-0 flex-1 truncate">{org.name}</span>
                 <span className="shrink-0 text-xs text-muted-foreground">{org.role}</span>
                 {org.current && <Check className="h-3.5 w-3.5 shrink-0" />}
               </button>
             ))}
-            <div className="my-1 border-t border-border" />
-            <Link
-              className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-sm text-muted-foreground hover:bg-accent hover:text-foreground"
-              href="/onboarding"
-              onClick={close}
-            >
-              <Plus className="h-3.5 w-3.5 shrink-0" />
-              {t('workspaceSwitcher.createWorkspace')}
-            </Link>
+            {!orgs.some(org => org.sessionBound) && (
+              <>
+                <div className="my-1 border-t border-border" />
+                <Link
+                  className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-sm text-muted-foreground hover:bg-accent hover:text-foreground"
+                  href="/onboarding"
+                  onClick={close}
+                >
+                  <Plus className="h-3.5 w-3.5 shrink-0" />
+                  {t('workspaceSwitcher.createWorkspace')}
+                </Link>
+              </>
+            )}
           </>
         )}
       </SelectPopover>

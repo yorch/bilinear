@@ -17,6 +17,7 @@ vi.mock('@/hooks/use-formatters', () => ({
 }));
 vi.mock('next/navigation', () => ({
   useParams: () => ({ workspace: 'acme' }),
+  useRouter: () => ({ push: vi.fn() }),
 }));
 
 const { storeHolder, snoozeSpy, unsnoozeSpy, favoriteSpy, enqueueSpy, toastSuccess, toastError } =
@@ -404,4 +405,22 @@ describe('IssueContextMenu', () => {
       }
     });
   });
+});
+
+it('offers Unarchive in place of Archive on an archived issue', () => {
+  seedIssue({ archivedAt: '2026-09-02T00:00:00Z' });
+  const onArchive = vi.fn();
+  const onUnarchive = vi.fn();
+  render(<IssueContextMenu {...baseProps} onArchive={onArchive} onUnarchive={onUnarchive} />);
+  expect(screen.queryByRole('menuitem', { name: 'issues.archive' })).toBeNull();
+  fireEvent.click(screen.getByRole('menuitem', { name: 'issues.unarchive' }));
+  expect(onUnarchive).toHaveBeenCalled();
+  expect(onArchive).not.toHaveBeenCalled();
+});
+
+it('puts the cursor in the field of a panel that is there to be typed into', () => {
+  seedIssue();
+  render(<IssueContextMenu {...baseProps} onUpdate={vi.fn()} />);
+  fireEvent.click(screen.getByRole('menuitem', { name: /createSubIssue|addSubIssue/ }));
+  expect(screen.getByRole('textbox')).toHaveFocus();
 });

@@ -3,10 +3,14 @@
 import { useRef, useState } from 'react';
 import type { MentionItem } from '@/components/editor/mention-list';
 import { TipTapEditor } from '@/components/editor/tiptap-editor.lazy';
+import { useModKey } from '@/hooks/use-mod-key';
 import { useTranslations } from '@/hooks/use-translations';
+import { isBlankComment } from '@/lib/comment-drafts';
 import { cn } from '@/lib/utils';
 
 export function CommentComposer({
+  ariaLabel,
+  autofocus,
   placeholder,
   onCancel,
   onSubmit,
@@ -18,6 +22,8 @@ export function CommentComposer({
   compact = false,
   issueId,
 }: {
+  ariaLabel: string;
+  autofocus?: boolean | 'end';
   placeholder: string;
   /** Renders a Cancel button; for composers opened on demand. */
   onCancel?: () => void;
@@ -31,7 +37,13 @@ export function CommentComposer({
   issueId?: string;
 }) {
   const t = useTranslations();
-  const isEmpty = !value || value === '<p></p>' || value.trim() === '';
+  const mod = useModKey();
+  const isEmpty = isBlankComment(value);
+  const submit = () => {
+    if (!isEmpty && !submitting) {
+      onSubmit(value);
+    }
+  };
   const containerRef = useRef<HTMLDivElement>(null);
   /**
    * The composer starts as a single line and grows on first interaction.
@@ -63,11 +75,14 @@ export function CommentComposer({
       ref={containerRef}
     >
       <TipTapEditor
+        ariaLabel={ariaLabel}
+        autofocus={autofocus}
         className={cn('text-sm', expanded ? 'min-h-[80px]' : 'min-h-[40px]')}
         content={value}
         mentionIssues={mentionIssues}
         mentionUsers={mentionUsers}
         onChange={onChange}
+        onSubmit={submit}
         placeholder={placeholder}
         showToolbar={expanded}
         uploadIssueId={issueId}
@@ -92,7 +107,8 @@ export function CommentComposer({
               'disabled:cursor-not-allowed disabled:opacity-40',
             )}
             disabled={isEmpty || submitting}
-            onClick={() => onSubmit(value)}
+            onClick={submit}
+            title={`${mod}+Enter`}
             type="button"
           >
             {submitting

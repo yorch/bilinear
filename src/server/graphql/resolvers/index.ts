@@ -200,6 +200,10 @@ export const resolvers = {
     ...organizationResolvers.Organization,
   },
 
+  OrganizationInvite: {
+    ...organizationResolvers.OrganizationInvite,
+  },
+
   Project: {
     ...projectResolvers.Project,
   },
@@ -247,6 +251,11 @@ export const resolvers = {
     ...scimResolvers.Query,
     ...triageResolvers.Query,
     ...webhookResolvers.Query,
+    ...workflowStateResolvers.Query,
+  },
+
+  SamlConfiguration: {
+    ...samlResolvers.SamlConfiguration,
   },
 
   ScimToken: {
@@ -266,6 +275,10 @@ export const resolvers = {
   },
 
   UUID: UUIDScalar,
+
+  ViewerOrganization: {
+    ...organizationResolvers.ViewerOrganization,
+  },
 
   Webhook: {
     ...webhookResolvers.Webhook,

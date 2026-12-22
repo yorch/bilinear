@@ -55,6 +55,11 @@ function enterableWhere(session: SessionScope) {
   };
 }
 
+export type WorkspaceAccess =
+  | { name: string; status: 'archived' | 'removed' | 'suspended' }
+  | { status: 'open'; urlKey: string }
+  | { status: 'unknown' };
+
 /** How long after its account a sign-up's first code may be recorded. */
 const SIGN_UP_CODE_WINDOW_MS = 60_000;
 
@@ -257,6 +262,57 @@ export class UserService {
       },
     });
     return membership?.organization ?? null;
+  }
+
+  /**
+   * Why the workspace at `urlKey` won't open for this user. Its name and state
+   * are told only to someone who is a member, or whom an admin removed; anybody
+   * else, and an SSO session asking about a workspace other than its own, gets
+   * `unknown` whether or not it exists.
+   */
+  async explainAccess(
+    userId: string,
+    urlKey: string,
+    session: SessionScope = {},
+  ): Promise<WorkspaceAccess> {
+    const org = await this.prisma.organization.findUnique({
+      select: {
+        archivedAt: true,
+        id: true,
+        members: { select: { id: true }, where: { userId } },
+        name: true,
+        suspendedAt: true,
+      },
+      where: { urlKey },
+    });
+    if (!org || (session.ssoOrgId && session.ssoOrgId !== org.id)) {
+      return { status: 'unknown' };
+    }
+    if (org.members.length > 0) {
+      if (org.archivedAt) {
+        return { name: org.name, status: 'archived' };
+      }
+      return org.suspendedAt ? { name: org.name, status: 'suspended' } : { status: 'open', urlKey };
+    }
+    const removal = await this.prisma.auditLogEntry.findFirst({
+      select: { id: true },
+      where: {
+        action: { in: ['member.removed', 'scim.user_deprovisioned'] },
+        organizationId: org.id,
+        resourceId: userId,
+      },
+    });
+    return removal ? { name: org.name, status: 'removed' } : { status: 'unknown' };
+  }
+
+  /** The url key of a suspended workspace the user belongs to, if any. */
+  async findSuspendedOrgKey(userId: string): Promise<string | null> {
+    const membership = await this.prisma.organizationMember.findFirst({
+      orderBy: { createdAt: 'asc' },
+      select: { organization: { select: { urlKey: true } } },
+      where: { organization: { archivedAt: null, suspendedAt: { not: null } }, userId },
+    });
+    return membership?.organization.urlKey ?? null;
   }
 
   /** Whether the user belongs to any org besides `orgId`. */

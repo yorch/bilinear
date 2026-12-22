@@ -93,6 +93,29 @@ describe('NotificationStore', () => {
       expect(store.findById('1')).toBeNull();
     });
 
+    it('ignores a replayed row older than the one it holds', () => {
+      const now = '2026-02-01T00:00:00.000Z';
+      store.upsertMany([makeNotification({ id: '1', read: true, updatedAt: now })]);
+      store.applySyncAction(
+        'I',
+        '1',
+        makeNotification({ id: '1', read: false, updatedAt: '2026-01-31T00:00:00.000Z' }),
+      );
+      expect(store.findById('1')?.read).toBe(true);
+      store.applySyncAction(
+        'U',
+        '1',
+        makeNotification({ id: '1', read: false, updatedAt: '2026-02-02T00:00:00.000Z' }),
+      );
+      expect(store.findById('1')?.read).toBe(false);
+    });
+
+    it('raises the badge past the server total when a new row arrives', () => {
+      store.reconcile([makeNotification({ id: 'a' })], 1, 29);
+      store.applySyncAction('I', 'b', makeNotification({ id: 'b' }));
+      expect(store.unreadCount).toBe(30);
+    });
+
     it('ignores I/U/A with null data, leaving an existing row intact', () => {
       const row = makeNotification({ id: '1' });
       store.applySyncAction('I', '1', row);

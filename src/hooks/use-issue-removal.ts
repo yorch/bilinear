@@ -2,6 +2,7 @@
 
 import { runInAction } from 'mobx';
 import { useCallback, useMemo, useState } from 'react';
+import { useIssueWriteGuard } from '@/hooks/use-issue-write-guard';
 import { useTranslations } from '@/hooks/use-translations';
 import { ISSUE_ARCHIVE_MUTATION, ISSUE_UNARCHIVE_MUTATION } from '@/lib/graphql-queries';
 import { toast } from '@/lib/toast';
@@ -34,6 +35,7 @@ interface UseIssueRemovalOptions {
 export function useIssueRemoval({ onDeleted, onRemoved }: UseIssueRemovalOptions = {}) {
   const t = useTranslations();
   const { issueStore } = useStore();
+  const mayWrite = useIssueWriteGuard();
   const txQueue = useMemo(() => new TransactionQueue(), []);
   const [pendingDelete, setPendingDelete] = useState<{ id: string; identifier: string } | null>(
     null,
@@ -58,6 +60,9 @@ export function useIssueRemoval({ onDeleted, onRemoved }: UseIssueRemovalOptions
 
   const archive = useCallback(
     (id: string) => {
+      if (!mayWrite([id])) {
+        return;
+      }
       issueStore.optimisticUpdate(id, { archivedAt: new Date().toISOString() });
       const undoToastId = toast.undo(t('issues.archivedToast'), t('common.undo'), () =>
         unarchive(id),
@@ -77,7 +82,7 @@ export function useIssueRemoval({ onDeleted, onRemoved }: UseIssueRemovalOptions
       );
       onRemoved?.(id);
     },
-    [issueStore, txQueue, t, unarchive, onRemoved],
+    [issueStore, mayWrite, txQueue, t, unarchive, onRemoved],
   );
 
   const remove = useCallback(
@@ -109,10 +114,13 @@ export function useIssueRemoval({ onDeleted, onRemoved }: UseIssueRemovalOptions
 
   const requestDelete = useCallback(
     (id: string) => {
+      if (!mayWrite([id])) {
+        return;
+      }
       const issue = issueStore.findById(id);
       setPendingDelete({ id, identifier: issue?.identifier ?? '' });
     },
-    [issueStore],
+    [issueStore, mayWrite],
   );
 
   const deleteDialogProps = {

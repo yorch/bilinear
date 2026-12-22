@@ -5,6 +5,7 @@ import { prisma } from '@/server/lib/prisma';
 import { bindRequestContext, withRequestContext } from '@/server/lib/request-context';
 import { getClientIp, isOriginAllowed, setSessionCookie } from '@/server/lib/request-security';
 import { extractAuthContext } from '@/server/middleware/auth';
+import { AuditLogService } from '@/server/services/audit-log.service';
 import {
   ImpersonationTargetError,
   PlatformAdminService,
@@ -48,7 +49,7 @@ async function handlePost(req: NextRequest) {
   }
 
   const admin = await prisma.user.findUnique({
-    select: { isPlatformAdmin: true },
+    select: { displayName: true, isPlatformAdmin: true },
     where: { id: auth.userId },
   });
   if (!admin?.isPlatformAdmin) {
@@ -95,6 +96,16 @@ async function handlePost(req: NextRequest) {
     metadata: { orgId: target.org.id, orgUrlKey: target.org.urlKey },
     targetId: target.user.id,
     targetType: 'User',
+  });
+
+  void new AuditLogService(prisma).log({
+    action: 'impersonation.started',
+    ipAddress: getClientIp(req),
+    metadata: { impersonatorId: auth.userId, impersonatorName: admin.displayName },
+    orgId: target.org.id,
+    resourceId: target.user.id,
+    resourceType: 'User',
+    userId: target.user.id,
   });
 
   const res = NextResponse.json({ success: true, urlKey: target.org.urlKey });

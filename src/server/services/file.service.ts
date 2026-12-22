@@ -1,6 +1,12 @@
+import { unlink } from 'node:fs/promises';
+import { join } from 'node:path';
 import type { PrismaClient, File as PrismaFile } from '../../generated/prisma';
-import { isIssueVisible } from '../lib/entity-visibility';
+import { isIssueVisible, isProjectVisible } from '../lib/entity-visibility';
+import { childLogger } from '../lib/logger';
 import { getSyncVisibility } from '../lib/sync-visibility';
+import { getUploadDir } from '../lib/upload-dir';
+
+const log = childLogger({ module: 'file' });
 
 export interface FileCreateInput {
   issueId?: string;
@@ -20,6 +26,13 @@ export interface FileCreateInput {
 export const AVATAR_KEY_PREFIX = 'avatar-';
 export const AVATAR_EXTENSIONS = ['png', 'jpg', 'jpeg', 'gif', 'webp'] as const;
 export const MAX_AVATAR_SIZE = 2 * 1024 * 1024; // 2 MB
+
+/**
+ * A workspace logo has no issue/project parent either. It is readable only
+ * while a workspace names it as its logo, and by that workspace's members.
+ * Same types and size cap as an avatar.
+ */
+export const LOGO_KEY_PREFIX = 'logo-';
 
 const AVATAR_KEY_PATTERN = new RegExp(
   `^${AVATAR_KEY_PREFIX}[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\.(${AVATAR_EXTENSIONS.join('|')})$`,
@@ -104,16 +117,41 @@ export class FileService {
   }
 
   /**
-   * Write gate for `/api/upload`: the issue exists in `orgId` AND is visible to
-   * `userId` (not in a private team they are outside of; as a guest, only their
-   * own work). A hidden and a missing issue are indistinguishable to the caller.
+   * Write gate for `/api/upload`: the issue exists in `orgId`, `userId` is on its
+   * team, and, as a guest, it is their own work. Reading a public team's issue
+   * from outside does not let you attach to it. A refused and a missing issue
+   * are indistinguishable to the caller.
    */
   async canAttachToIssue(issueId: string, orgId: string, userId: string): Promise<boolean> {
     const issue = await this.prisma.issue.findFirst({
       select: { assigneeId: true, creatorId: true, teamId: true },
-      where: { id: issueId, organizationId: orgId },
+      where: {
+        id: issueId,
+        organizationId: orgId,
+        team: { memberships: { some: { userId } } },
+      },
     });
     return !!issue && (await this.canReadIssue(issue, orgId, userId));
+  }
+
+  /**
+   * Whether `userId` may read the project, and so its files, and attach to it:
+   * it is in `orgId` and not hidden behind private teams.
+   */
+  async canReadProject(
+    projectId: string,
+    orgId: string,
+    userId: string | undefined,
+  ): Promise<boolean> {
+    const project = await this.prisma.project.findFirst({
+      select: { id: true },
+      where: { id: projectId, organizationId: orgId },
+    });
+    return (
+      !!project &&
+      !!userId &&
+      isProjectVisible(await getSyncVisibility(this.prisma, userId, orgId), projectId)
+    );
   }
 
   async getIssueFiles(issueId: string, orgId: string, userId?: string): Promise<PrismaFile[]> {
@@ -169,6 +207,42 @@ export class FileService {
   }
 
   /**
+   * Whether `userId` may set `url` as a workspace logo. An external address is
+   * allowed; one served by this app must be their own logo upload.
+   */
+  async canUseAsLogo(url: string, userId: string): Promise<boolean> {
+    if (!url.includes('/api/uploads/')) {
+      return true;
+    }
+    const file = await this.prisma.file.findFirst({
+      select: { key: true },
+      where: { issueId: null, projectId: null, uploaderId: userId, url },
+    });
+    return !!file?.key.startsWith(LOGO_KEY_PREFIX);
+  }
+
+  /** Delete a replaced logo, row and bytes, unless a workspace still uses it. Best-effort. */
+  async discardLogo(url: string): Promise<void> {
+    try {
+      const file = await this.prisma.file.findFirst({
+        where: { issueId: null, projectId: null, url },
+      });
+      if (!file?.key.startsWith(LOGO_KEY_PREFIX)) {
+        return;
+      }
+      if (
+        await this.prisma.organization.findFirst({ select: { id: true }, where: { logoUrl: url } })
+      ) {
+        return;
+      }
+      await this.prisma.file.delete({ where: { id: file.id } });
+      await unlink(join(getUploadDir(), file.key));
+    } catch (err) {
+      log.warn({ err }, 'could not discard a replaced logo');
+    }
+  }
+
+  /**
    * Fetches a file by its storage key and verifies it belongs to the caller's
    * org via the attached issue or project. Returns null when the file is not
    * found or is cross-org.
@@ -192,11 +266,19 @@ export class FileService {
       return issue && (await this.canReadIssue(issue, orgId, userId)) ? file : null;
     }
     if (file.projectId) {
-      const ok = await this.prisma.project.findFirst({
+      return (await this.canReadProject(file.projectId, orgId, userId)) ? file : null;
+    }
+    // A logo is shown in the switcher, so it is readable by its workspace's
+    // members whichever workspace their session is in.
+    if (file.key.startsWith(LOGO_KEY_PREFIX)) {
+      if (!userId) {
+        return null;
+      }
+      const org = await this.prisma.organization.findFirst({
         select: { id: true },
-        where: { id: file.projectId, organizationId: orgId },
+        where: { logoUrl: file.url, members: { some: { userId } } },
       });
-      return ok ? file : null;
+      return org ? file : null;
     }
     // An avatar is shown to everyone the uploader works with, so it is readable
     // from any org the uploader belongs to — and from no other.

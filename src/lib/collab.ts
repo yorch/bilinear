@@ -33,3 +33,23 @@ export const DISABLED_COLLAB_CONFIG: CollabConfig = Object.freeze({
   enabled: false,
   serverUrl: null,
 });
+
+// ─── Room protocol ──────────────────────────────────────────────────────────
+// Shared by the editor and `src/server/yjs/server.ts`.
+
+/** Yjs map for what a room knows about itself, next to the editor's `default` fragment. */
+export const COLLAB_META = 'meta';
+/**
+ * `COLLAB_META` key naming the history a room's document belongs to. A client
+ * coming back with another history holds the same text under other Yjs ids, and
+ * merging the two would write everything twice.
+ */
+export const COLLAB_LINEAGE = 'lineage';
+/** Joins the lineage a client holds to its ws_ticket. */
+export const COLLAB_TOKEN_SEPARATOR = ' ';
+/** Close reason for a client whose lineage is not the room's: start afresh. */
+export const COLLAB_STALE_REASON = 'stale-document';
+/** Stateless message: the room is empty, may I put the stored text in? */
+export const COLLAB_SEED_REQUEST = 'seed?';
+/** Prefix of the answer, which goes to one client; the stored HTML follows. */
+export const COLLAB_SEED_ANSWER = 'seed:';

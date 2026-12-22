@@ -12,6 +12,7 @@ import { RowsSkeleton } from '@/components/ui/skeleton';
 import { useArchivedLoad } from '@/hooks/use-archived-load';
 import { useFormatters } from '@/hooks/use-formatters';
 import { useTranslations } from '@/hooks/use-translations';
+import { lastCycleDay } from '@/lib/cycle-utils';
 import type { DBCycle } from '@/lib/db';
 import { gqlQuery } from '@/lib/graphql';
 import { useStore } from '@/providers/store-provider';
@@ -84,7 +85,11 @@ export const CycleArchivedView = observer(function CycleArchivedView({
             <span className="text-xs text-muted-foreground">
               {formatDate(cycle.startsAt, { day: 'numeric', month: 'short', year: 'numeric' })}
               {' – '}
-              {formatDate(cycle.endsAt, { day: 'numeric', month: 'short', year: 'numeric' })}
+              {formatDate(lastCycleDay(cycle.endsAt), {
+                day: 'numeric',
+                month: 'short',
+                year: 'numeric',
+              })}
             </span>
           </div>
           <Button

@@ -6,7 +6,7 @@ import type { ClientInfo, ConnectionManager, VisibilityFilter } from './connecti
 const log = childLogger({ module: 'ws' });
 
 /** Rows whose arrival may change who is allowed to see the rest of the batch. */
-const SCOPE_MODELS: ReadonlySet<string> = new Set(['Team', 'TeamMembership']);
+const SCOPE_MODELS: ReadonlySet<string> = new Set(['Project', 'Team', 'TeamMembership']);
 
 /**
  * A lookup slower than this stops holding up the org. The batch may still go out

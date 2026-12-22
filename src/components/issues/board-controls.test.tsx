@@ -16,10 +16,10 @@ describe('BoardControls', () => {
         swimlaneBy="none"
       />,
     );
-    expect(screen.getByRole('button', { name: 'issues.groupByLabel' })).toHaveTextContent(
+    expect(screen.getByRole('button', { name: /^issues.groupByLabel:/ })).toHaveTextContent(
       'issues.groupByAssignee',
     );
-    expect(screen.getByRole('button', { name: 'issues.swimlaneByLabel' })).toHaveTextContent(
+    expect(screen.getByRole('button', { name: /^issues.swimlaneByLabel:/ })).toHaveTextContent(
       'issues.noSwimlanes',
     );
   });
@@ -35,12 +35,12 @@ describe('BoardControls', () => {
         swimlaneBy="none"
       />,
     );
-    fireEvent.click(screen.getByRole('button', { name: 'issues.groupByLabel' }));
+    fireEvent.click(screen.getByRole('button', { name: /^issues.groupByLabel:/ }));
     fireEvent.click(screen.getByRole('option', { name: 'issues.groupByPriority' }));
     expect(onGroupBy).toHaveBeenCalledWith('priority');
     expect(onSwimlaneBy).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByRole('button', { name: 'issues.swimlaneByLabel' }));
+    fireEvent.click(screen.getByRole('button', { name: /^issues.swimlaneByLabel:/ }));
     fireEvent.click(screen.getByRole('option', { name: 'issues.swimlaneByAssignee' }));
     expect(onSwimlaneBy).toHaveBeenCalledWith('assignee');
   });

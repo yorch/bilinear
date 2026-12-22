@@ -384,8 +384,10 @@ export function IssueRow({
         // apart); the trigger clips at the track, and its title lists them all.
         // Only the FIRST label's name fits the track without truncating to
         // "Fea…", so the rest collapse to a "+N" chip whose tooltip lists them.
+        // Here and below, `[aria-haspopup]` keeps the cell's trimming to the
+        // trigger: the open panel sits inside the cell and has buttons too.
         <div className="flex min-w-0 items-center gap-1 max-lg:hidden" data-property-cell="label">
-          <div className="min-w-0 [&_button>span:not(:first-child)]:hidden [&_button]:max-w-full [&_button]:flex-nowrap [&_button]:overflow-hidden [&_button]:whitespace-nowrap">
+          <div className="min-w-0 [&_[aria-haspopup]>span:not(:first-child)]:hidden [&_[aria-haspopup]]:max-w-full [&_[aria-haspopup]]:flex-nowrap [&_[aria-haspopup]]:overflow-hidden [&_[aria-haspopup]]:whitespace-nowrap">
             <LabelSelect
               forceOpen={openProperty === 'label'}
               labels={allLabels}
@@ -440,10 +442,10 @@ export function IssueRow({
         // the track and let its label shrink/truncate.
         <div
           className={cn(
-            '[&_button>span]:min-w-0 [&_button]:max-w-full max-lg:hidden',
+            '[&_[aria-haspopup]>span]:min-w-0 [&_[aria-haspopup]]:max-w-full max-lg:hidden',
             // A number-only chip ("C2") instead of a name clipped to "Sprin…":
             // the name stays on the button for assistive tech and as the tooltip.
-            cycle?.number !== undefined && 'relative [&_button>span]:sr-only',
+            cycle?.number !== undefined && 'relative [&_[aria-haspopup]>span]:sr-only',
           )}
           data-property-cell="cycle"
           title={cycle?.label}
@@ -494,7 +496,7 @@ export function IssueRow({
       ))}
 
       {/* Status */}
-      <div className="max-lg:[&_button_span.text-muted-foreground]:sr-only">
+      <div className="max-lg:[&_[aria-haspopup]_span.text-muted-foreground]:sr-only">
         <StatusSelect
           forceOpen={openProperty === 'status'}
           onChange={stateId => onUpdate(issue.id, { stateId })}

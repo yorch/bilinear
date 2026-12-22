@@ -124,7 +124,8 @@ export default async function RootLayout({
                 <CollabProvider config={collabConfig}>
                   {children}
                   <ServiceWorkerRegistrar />
-                  <Toaster closeButton position="bottom-right" richColors />
+                  {/* Bottom left: Save buttons, the issue panel and its comment box sit on the right. */}
+                  <Toaster closeButton position="bottom-left" richColors />
                 </CollabProvider>
               </BrandingProvider>
             </LocaleProvider>

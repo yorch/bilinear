@@ -1,3 +1,5 @@
+import { GraphQLError } from 'graphql';
+import type { SamlConfiguration } from '../../../generated/prisma';
 import {
   refuseImpersonation,
   requireAuth,
@@ -5,17 +7,16 @@ import {
   requireOrgRole,
   requireSessionAuth,
 } from '../../middleware/auth';
-import type { SamlConfigInput } from '../../services/saml.service';
+import {
+  idpCertificateExpiry,
+  type SamlConfigInput,
+  SamlInvalidConfigError,
+} from '../../services/saml.service';
 import type { GraphQLContext } from '../context';
 import { mapServiceError } from '../types/errors';
 
 const SAML_ERROR_MAP = {
-  BAD_USER_INPUT: [
-    'SamlInvalidConfigError',
-    'SamlParseError',
-    'SamlNotConfiguredError',
-    'SamlNotEnabledError',
-  ],
+  BAD_USER_INPUT: ['SamlParseError', 'SamlNotConfiguredError', 'SamlNotEnabledError'],
 } as const;
 
 /**
@@ -65,6 +66,11 @@ export const samlResolvers = {
         });
         return { configuration, success: true };
       } catch (err) {
+        if (err instanceof SamlInvalidConfigError) {
+          throw new GraphQLError(err.message, {
+            extensions: { code: 'BAD_USER_INPUT', reason: err.reason },
+          });
+        }
         mapServiceError(err, SAML_ERROR_MAP);
       }
     },
@@ -75,5 +81,9 @@ export const samlResolvers = {
       requireOrgAdmin(ctx);
       return ctx.services.saml.getConfig(ctx.orgId);
     },
+  },
+
+  SamlConfiguration: {
+    idpCertExpiresAt: (config: SamlConfiguration) => idpCertificateExpiry(config.idpCert),
   },
 };

@@ -2,9 +2,10 @@ import { GraphQLError } from 'graphql';
 import type { IssueActivity } from '../../../generated/prisma';
 import { MAX_LIST_LIMIT } from '../../lib/limits';
 import { clampLimit } from '../../lib/pagination';
-import { requireAuth, requireIssueAccessNotGuestOrOwn } from '../../middleware/auth';
+import { requireAuth } from '../../middleware/auth';
 import type { GraphQLContext } from '../context';
 import { getRequestVisibility } from '../request-visibility';
+import { requireIssueReader } from '../team-access';
 
 export const issueActivityResolvers = {
   IssueActivity: {
@@ -33,7 +34,7 @@ export const issueActivityResolvers = {
 
       // Org membership is not access: a private team's issue (and a guest's
       // view of someone else's) must not leak its history by id.
-      await requireIssueAccessNotGuestOrOwn(ctx.prisma, issue, ctx.userId, ctx.orgId);
+      await requireIssueReader(ctx, issue);
 
       const activities = await ctx.services.issueActivity.findByIssueId(
         issueId,

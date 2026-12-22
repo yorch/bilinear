@@ -41,6 +41,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { useDocumentTitle } from '@/hooks/use-document-title';
 import { useRetryableFetch } from '@/hooks/use-retryable-fetch';
 import { useTranslations } from '@/hooks/use-translations';
+import { useUnsavedChangesGuard } from '@/hooks/use-unsaved-changes-guard';
 import { gql, gqlMutate } from '@/lib/graphql';
 import { toast } from '@/lib/toast';
 import { getErrorMessage, gqlError } from '@/lib/utils';
@@ -325,17 +326,7 @@ const TeamSettingsPage = observer(function TeamSettingsPage() {
   }, [team]);
   const dirty = !!team && draftSnapshot !== savedSnapshot;
 
-  // A browser-level guard for the one thing the page can lose: an unsaved draft.
-  useEffect(() => {
-    if (!dirty) {
-      return;
-    }
-    const onBeforeUnload = (e: BeforeUnloadEvent) => {
-      e.preventDefault();
-    };
-    window.addEventListener('beforeunload', onBeforeUnload);
-    return () => window.removeEventListener('beforeunload', onBeforeUnload);
-  }, [dirty]);
+  const { leave, leaving, stay } = useUnsavedChangesGuard(dirty);
 
   // Load team members
   const teamId = team?.id;
@@ -587,7 +578,8 @@ const TeamSettingsPage = observer(function TeamSettingsPage() {
   }, [team, deleting, issueAction, moveToTeamId, teamStore, router, workspace, t]);
 
   // ── Permissions (mirrors the server) ─────────────────────────────────────
-  // teamUpdate: org owner/admin, or a non-guest team owner. teamDelete: org
+  // teamUpdate: org owner/admin, or a team owner who is a guest neither of the
+  // team nor of the workspace (each level keeps its own role). teamDelete: org
   // owner/admin only. Until the roster and roles resolve we assume editable so
   // the page doesn't flash read-only for people who can edit.
   const viewerOrgRole = currentUserId
@@ -598,7 +590,8 @@ const TeamSettingsPage = observer(function TeamSettingsPage() {
   const myMembership = members.find(m => m.userId === currentUserId);
   const rolesResolved = hydrated && !membersLoading && !membersError;
   const canEdit =
-    !rolesResolved || isOrgAdmin || (!!myMembership?.isOwner && myMembership.role !== 'guest');
+    viewerOrgRole !== 'guest' &&
+    (!rolesResolved || isOrgAdmin || (!!myMembership?.isOwner && myMembership.role !== 'guest'));
   const canDelete = isOrgAdmin;
 
   // ── Render ────────────────────────────────────────────────────────────────
@@ -939,7 +932,6 @@ const TeamSettingsPage = observer(function TeamSettingsPage() {
                           value: ot.id,
                         }))}
                         placeholder={t('settings.team.selectATeam')}
-                        placement="top"
                         value={moveToTeamId}
                       />
                     )}
@@ -1054,6 +1046,14 @@ const TeamSettingsPage = observer(function TeamSettingsPage() {
         open={confirmingDelete}
         requireText={team.key}
         title={t('settings.team.deleteTeam')}
+      />
+      <ConfirmDialog
+        confirmLabel={t('settings.team.leaveUnsavedConfirm')}
+        message={t('settings.team.leaveUnsavedMessage')}
+        onCancel={stay}
+        onConfirm={leave}
+        open={leaving}
+        title={t('settings.team.leaveUnsavedTitle')}
       />
     </div>
   );

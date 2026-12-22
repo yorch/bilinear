@@ -132,3 +132,19 @@ describe('CommandPalette', () => {
     opener.remove();
   });
 });
+
+it('offers admin-only settings pages to admins alone', () => {
+  const { unmount } = render(<CommandPalette />);
+  expect(screen.queryByText('commandPalette.actions.goToAuditLog')).toBeNull();
+  expect(screen.queryByText('commandPalette.actions.goToWebhooks')).toBeNull();
+  expect(screen.getByText('commandPalette.actions.goToSettings')).toBeInTheDocument();
+  unmount();
+  stores.organizationMemberStore.rolesByUserId.me = 'admin';
+  try {
+    render(<CommandPalette />);
+    expect(screen.getByText('commandPalette.actions.goToAuditLog')).toBeInTheDocument();
+    expect(screen.getByText('commandPalette.actions.goToMembers')).toBeInTheDocument();
+  } finally {
+    stores.organizationMemberStore.rolesByUserId.me = 'member';
+  }
+});

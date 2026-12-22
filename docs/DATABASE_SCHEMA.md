@@ -827,7 +827,8 @@ CREATE INDEX idx_comment_reactions_user ON comment_reactions(user_id);
 
 ### 2.16 Notifications ⚠️
 
-Notifications today are issue-scoped only. The `data` JSONB column holds any
+Notifications are about an issue, except a mention in a document: that one has
+no `issue_id` and names the document in `data.documentId`. The `data` JSONB column holds any
 denormalized payload the UI needs (comment excerpt, old/new state name, etc.),
 so no polymorphic FKs are required.
 
@@ -1644,8 +1645,12 @@ treats `state.type` in (`completed`, `canceled`) as done; project progress uses
 remaining work, but it never gets a `completedAt` stamp. Don't "unify" these
 without deciding which rule each surface actually wants.
 
-`cycles.carryover_count` is **not** in this category — `CycleService.rollover()`
-genuinely writes it on the destination cycle.
+`cycles.carryover_count`, `carried_issue_ids` and `completion_snapshot` are
+**not** in this category — `CycleService.rollover()` genuinely writes them, and
+they hold what cannot be computed once the unfinished issues have moved on. The
+first two go on the destination cycle; the last is the completed cycle's
+`CycleStats`, which its progress, burndown, velocity and scope are then read
+from. The ids and the record are not synced to clients.
 
 **Do not generalise from `Initiative`.** `initiatives.progress` looks identical
 and *is* a genuine cached rollup: `InitiativeService` writes it and the
@@ -1959,7 +1964,8 @@ CREATE TABLE saml_configurations (
 
 Key properties:
 - UNIQUE on `organization_id` — one config per org.
-- `enabled` controls whether SSO is active. `sso_enforced` (future) would require SSO-only login.
+- `enabled` controls whether SSO is active; `sso_enforced` makes it the only way in (PATTERNS.md §62).
+- `idp_metadata_url` and `idp_metadata_xml` are unused: nothing writes or reads them. Drop them with the next change to this table.
 - Service: `SamlService` in `src/server/services/saml.service.ts`.
 - Routes: `GET /api/auth/saml/metadata`, `GET /api/auth/saml/initiate`, `POST /api/auth/saml/callback`.
 
@@ -2066,6 +2072,7 @@ CREATE TABLE organization_invites (
     organization_id UUID NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
     email           VARCHAR(255) NOT NULL,   -- lowercased at write time
     role            organization_role NOT NULL DEFAULT 'member',  -- enum: owner, admin, member, guest
+    team_ids        UUID[] NOT NULL DEFAULT '{}',  -- joined on acceptance; no FK, so deleted teams are skipped then
     token_hash      VARCHAR(64) NOT NULL UNIQUE,  -- SHA-256(raw token)
     invited_by_id   UUID REFERENCES users(id) ON DELETE SET NULL,
     expires_at      TIMESTAMPTZ NOT NULL,

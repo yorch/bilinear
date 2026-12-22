@@ -23,6 +23,9 @@ vi.mock('@/lib/toast', () => ({
   toast: { error: toastErrorMock, info: toastInfoMock },
 }));
 
+const offTeams = vi.hoisted(() => new Set<string>());
+vi.mock('@/lib/viewer-team-roles', () => ({ isOffTeam: (id: string) => offTeams.has(id) }));
+
 const findByIdMock = vi.fn();
 const optimisticUpdateMock = vi.fn();
 const applySyncActionMock = vi.fn();
@@ -42,6 +45,7 @@ vi.mock('@/providers/store-provider', () => ({
       findById: findByIdMock,
       optimisticUpdate: optimisticUpdateMock,
     },
+    teamStore: { findById: () => ({ name: 'Eng' }) },
     workflowStateStore: { findById: stateFindByIdMock },
   }),
 }));
@@ -134,6 +138,25 @@ describe('useIssueUpdate', () => {
       expect(canceled.completedAt).toBeNull();
     });
 
+    it('sends the merge base but does not put it on the issue', () => {
+      findByIdMock.mockReturnValue({ id: '1' });
+      const { result } = renderHook(() => useIssueUpdate());
+      const patch = { description: 'new', descriptionBase: 'old' };
+      act(() => result.current('1', patch));
+      expect(optimisticUpdateMock).toHaveBeenCalledWith('1', { description: 'new' });
+      expect(enqueueMock.mock.calls[0][1]).toEqual({ id: '1', input: patch });
+    });
+
+    it('keeps the base of a live save for a late delivery', () => {
+      findByIdMock.mockReturnValue({ id: '1' });
+      const { result } = renderHook(() => useIssueUpdate());
+      act(() => result.current('1', { description: 'new', descriptionLateBase: 'old' }));
+      expect(optimisticUpdateMock).toHaveBeenCalledWith('1', { description: 'new' });
+      const [, variables, , options] = enqueueMock.mock.calls[0];
+      expect(variables).toEqual({ id: '1', input: { description: 'new' } });
+      expect(options).toEqual({ lateInput: { descriptionBase: 'old' } });
+    });
+
     it('does not touch close timestamps for patches without a state change', () => {
       findByIdMock.mockReturnValue({ id: '1' });
       const { result } = renderHook(() => useIssueUpdate());
@@ -211,7 +234,29 @@ describe('useIssueUpdate', () => {
       expect(toastErrorMock).toHaveBeenCalledTimes(1);
       // Called once for the optimistic apply, once more for the rollback.
       expect(optimisticUpdateMock).toHaveBeenCalledTimes(2);
-      expect(optimisticUpdateMock).toHaveBeenNthCalledWith(2, '1', { id: '1', title: 'Old' });
+      expect(optimisticUpdateMock).toHaveBeenNthCalledWith(2, '1', { title: 'Old' });
+    });
+
+    it('undoes only its own change, and names the issue and the field', () => {
+      findByIdMock.mockReturnValue({ id: '1', identifier: 'ENG-…', stateId: 'st_todo' });
+      const { result } = renderHook(() => useIssueUpdate());
+      act(() => result.current('1', { stateId: 'st_done' }));
+
+      // The create queued before it has been answered since.
+      findByIdMock.mockReturnValue({ id: '1', identifier: 'ENG-7', stateId: 'st_done' });
+      const [, , callbacks] = enqueueMock.mock.calls[0];
+      callbacks.onError(new Error('boom'));
+
+      const restored = optimisticUpdateMock.mock.lastCall?.[1];
+      expect(restored).toMatchObject({ stateId: 'st_todo' });
+      expect(restored).not.toHaveProperty('identifier');
+      expect(toastErrorMock).toHaveBeenCalledWith(
+        `issues.fieldNotSaved:${JSON.stringify({
+          field: 'issueDetail.properties.status',
+          identifier: 'ENG-7',
+          reason: 'boom',
+        })}`,
+      );
     });
 
     it('skips rollback when there was no pre-update snapshot', () => {
@@ -243,7 +288,6 @@ describe('useIssueUpdate', () => {
 
       expect(snapshot).toHaveBeenCalledWith('1');
       expect(apply).toHaveBeenCalledWith('1', { title: 'New (local)' });
-      expect(findByIdMock).not.toHaveBeenCalled();
       expect(optimisticUpdateMock).not.toHaveBeenCalled();
 
       const [, , callbacks] = enqueueMock.mock.calls[0];
@@ -253,7 +297,7 @@ describe('useIssueUpdate', () => {
       expect(applySyncActionMock).not.toHaveBeenCalled();
 
       callbacks.onError(new Error('boom'));
-      expect(apply).toHaveBeenLastCalledWith('1', { id: '1', title: 'Old (local)' });
+      expect(apply).toHaveBeenLastCalledWith('1', { title: 'Old (local)' });
       expect(toastErrorMock).toHaveBeenCalledTimes(1);
       expect(optimisticUpdateMock).not.toHaveBeenCalled();
     });
@@ -274,5 +318,21 @@ describe('useIssueUpdate', () => {
       expect(findByIdMock).toHaveBeenCalledWith('1');
       expect(optimisticUpdateMock).not.toHaveBeenCalled();
     });
+  });
+});
+
+describe('useIssueUpdate outside the team', () => {
+  it('says why instead of showing a change that would snap back', () => {
+    enqueueMock.mockClear();
+    optimisticUpdateMock.mockClear();
+    toastErrorMock.mockClear();
+    offTeams.add('team-off');
+    findByIdMock.mockReturnValue({ id: 'i1', teamId: 'team-off' });
+    const { result } = renderHook(() => useIssueUpdate());
+    act(() => result.current('i1', { priority: 1 }));
+    expect(optimisticUpdateMock).not.toHaveBeenCalled();
+    expect(enqueueMock).not.toHaveBeenCalled();
+    expect(toastErrorMock).toHaveBeenCalledWith('issues.joinTeamToEdit:{"team":"Eng"}');
+    offTeams.clear();
   });
 });

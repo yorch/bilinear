@@ -82,6 +82,37 @@ describe('CycleDetailView', () => {
     }
   });
 
+  it('offers a workspace guest nothing that changes the cycle', async () => {
+    cleanup();
+    const store = holder.current as RootStore;
+    store.userStore.pool.set('me', { displayName: 'Me', id: 'me' } as never);
+    store.userStore.setCurrentUserId('me');
+    store.organizationMemberStore.applySyncAction('I', 'om', {
+      id: 'om',
+      role: 'guest',
+      userId: 'me',
+    } as never);
+    render(<CycleDetailView cycleId="c1" teamKey="ENG" workspaceKey="acme" />);
+    await act(async () => {});
+
+    expect(screen.queryByRole('button', { name: 'cycles.detail.rollOver' })).toBeNull();
+    expect(screen.queryByTitle('cycles.detail.moreActions')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Sprint' })).toBeDisabled();
+    // Their own issues are still theirs to plan.
+    expect(screen.getByTitle('cycles.detail.removeFromCycle')).toBeInTheDocument();
+  });
+
+  it('offers to roll a completed cycle over again only while it holds unfinished work', async () => {
+    cleanup();
+    const store = holder.current as RootStore;
+    store.cycleStore.optimisticUpdate('c1', { completedAt: new Date().toISOString() });
+    render(<CycleDetailView cycleId="c1" teamKey="ENG" workspaceKey="acme" />);
+    await act(async () => {});
+    expect(screen.getByRole('button', { name: 'cycles.detail.rollOver' })).toBeInTheDocument();
+    await act(async () => store.issueStore.optimisticUpdate('i1', { cycleId: null }));
+    expect(screen.queryByRole('button', { name: 'cycles.detail.rollOver' })).toBeNull();
+  });
+
   it('asks before rolling over', () => {
     fireEvent.click(screen.getByRole('button', { name: 'cycles.detail.rollOver' }));
     expect(gql).not.toHaveBeenCalled();

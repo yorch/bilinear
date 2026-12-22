@@ -1,12 +1,16 @@
 import type { PrismaClient, Team } from '../../generated/prisma';
 import { Prisma } from '../../generated/prisma';
+import { childLogger } from '../lib/logger';
 import { broadcastMembership, joinOrganization } from '../lib/membership-sync';
+import type { AuditLogService } from './audit-log.service';
 import { MemberNotFoundError, OrganizationService } from './organization.service';
 import { type SyncActionRow, type SyncService, USER_SYNC_OMIT } from './sync.service';
 import { TeamService } from './team.service';
 import { deriveInitials, isFirstUser, UserService } from './user.service';
 
 type ProvisioningSync = Pick<SyncService, 'createSyncAction' | 'publish' | 'recordSyncAction'>;
+
+const log = childLogger({ module: 'scim-provisioning' });
 
 const MAX_TEAM_KEY_LENGTH = 10;
 const MAX_KEY_ATTEMPTS = 3;
@@ -18,6 +22,9 @@ const MAX_KEY_ATTEMPTS = 3;
  * Every write goes through the service the app itself uses for that write and
  * is announced with the same SyncActions as the matching GraphQL mutation.
  * `orgId` comes from the SCIM token; callers resolve teams within it first.
+ * What actually changed is written to the workspace's audit log, with no user:
+ * the directory acted. Names go in the metadata because the person or team may
+ * be gone by the time someone reads it.
  */
 export class ScimProvisioningService {
   private readonly organization: OrganizationService;
@@ -27,6 +34,7 @@ export class ScimProvisioningService {
   constructor(
     private prisma: PrismaClient,
     private sync: ProvisioningSync,
+    private auditLog: Pick<AuditLogService, 'log'>,
   ) {
     this.organization = new OrganizationService(prisma);
     this.team = new TeamService(prisma);
@@ -58,7 +66,14 @@ export class ScimProvisioningService {
   }
 
   async addUser(orgId: string, userId: string): Promise<void> {
+    const alreadyMember = await this.prisma.organizationMember.findUnique({
+      select: { id: true },
+      where: { organizationId_userId: { organizationId: orgId, userId } },
+    });
     await joinOrganization(this.prisma, this.sync, orgId, userId, 'member');
+    if (!alreadyMember) {
+      await this.logUser('scim.user_provisioned', orgId, userId);
+    }
   }
 
   /**
@@ -71,11 +86,29 @@ export class ScimProvisioningService {
     try {
       const removed = await this.organization.removeMember(orgId, userId, null);
       await broadcastMembership(this.sync, orgId, 'D', removed);
+      await this.logUser('scim.user_deprovisioned', orgId, userId);
     } catch (err) {
       if (!(err instanceof MemberNotFoundError)) {
         throw err;
       }
     }
+  }
+
+  /**
+   * Whether this org's directory has managed the person before. Someone it
+   * deprovisioned has no membership row left, so the audit trail is what tells
+   * them apart from a stranger in another workspace.
+   */
+  async hasManagedUser(orgId: string, userId: string): Promise<boolean> {
+    const entry = await this.prisma.auditLogEntry.findFirst({
+      select: { id: true },
+      where: {
+        action: { in: ['scim.user_deprovisioned', 'scim.user_provisioned'] },
+        organizationId: orgId,
+        resourceId: userId,
+      },
+    });
+    return entry !== null;
   }
 
   /**
@@ -103,6 +136,7 @@ export class ScimProvisioningService {
     );
     if (recorded) {
       this.sync.publish(recorded);
+      await this.logUser('scim.user_updated', orgId, userId);
     }
   }
 
@@ -118,6 +152,7 @@ export class ScimProvisioningService {
           await this.sync.createSyncAction(orgId, 'I', 'WorkflowState', state.id, state);
         }
         await this.sync.createSyncAction(orgId, 'I', 'Team', team.id, team);
+        this.logGroup('scim.group_created', orgId, team.id, { name });
         return team;
       } catch (err) {
         // Another create took the key between the read and the insert.
@@ -134,12 +169,14 @@ export class ScimProvisioningService {
     }
     const { team: updated } = await this.team.update(team.id, { name });
     await this.sync.createSyncAction(orgId, 'U', 'Team', updated.id, updated);
+    this.logGroup('scim.group_updated', orgId, team.id, { name, previousName: team.displayName });
   }
 
   /** Archive the team together with its issues, as deleting it in the app does. */
-  async deleteGroup(orgId: string, teamId: string): Promise<void> {
-    await this.team.delete(teamId, { issueAction: 'DELETE' });
-    await this.sync.createSyncAction(orgId, 'D', 'Team', teamId, null);
+  async deleteGroup(orgId: string, team: Pick<Team, 'displayName' | 'id'>): Promise<void> {
+    await this.team.delete(team.id, { issueAction: 'DELETE' });
+    await this.sync.createSyncAction(orgId, 'D', 'Team', team.id, null);
+    this.logGroup('scim.group_deleted', orgId, team.id, { name: team.displayName });
   }
 
   /** Add users to a team. Ids that are not members of this org are skipped. */
@@ -164,6 +201,7 @@ export class ScimProvisioningService {
     const already = new Set(existing.map(m => m.userId));
     // The role row outlives a membership. Keep it, or a directory that removes
     // and re-adds a guest would promote them.
+    const added: string[] = [];
     const roleByUser = new Map(roles.map(r => [r.userId, r.role]));
     for (const { role: orgRole, userId } of orgMembers) {
       if (already.has(userId)) {
@@ -173,6 +211,7 @@ export class ScimProvisioningService {
       try {
         const membership = await this.team.addMember(teamId, userId, false, role);
         await this.sync.createSyncAction(orgId, 'I', 'TeamMembership', membership.id, membership);
+        added.push(userId);
       } catch (err) {
         // Added concurrently: the other writer announces it.
         if (!hasPrismaCode(err, 'P2002')) {
@@ -180,6 +219,7 @@ export class ScimProvisioningService {
         }
       }
     }
+    await this.logRoster(orgId, teamId, 'added', added);
   }
 
   /** Remove users from a team; `'all'` empties it. */
@@ -206,6 +246,7 @@ export class ScimProvisioningService {
       select: { id: true, userId: true },
       where: { teamId, userId },
     });
+    const removed: string[] = [];
     for (const membership of memberships) {
       try {
         await this.team.removeMember(membership.id);
@@ -222,6 +263,67 @@ export class ScimProvisioningService {
         teamId,
         userId: membership.userId,
       });
+      removed.push(membership.userId);
+    }
+    await this.logRoster(orgId, teamId, 'removed', removed);
+  }
+
+  // ── Audit ─────────────────────────────────────────────────────────────────
+
+  private async logUser(
+    action: 'scim.user_deprovisioned' | 'scim.user_provisioned' | 'scim.user_updated',
+    orgId: string,
+    userId: string,
+  ): Promise<void> {
+    const [user] = await this.describeUsers([userId]);
+    void this.auditLog.log({
+      action,
+      metadata: { name: user ?? null },
+      orgId,
+      resourceId: userId,
+      resourceType: 'OrganizationMember',
+    });
+  }
+
+  private logGroup(
+    action: 'scim.group_created' | 'scim.group_deleted' | 'scim.group_updated',
+    orgId: string,
+    teamId: string,
+    metadata: Record<string, unknown>,
+  ): void {
+    void this.auditLog.log({
+      action,
+      metadata,
+      orgId,
+      resourceId: teamId,
+      resourceType: 'Team',
+    });
+  }
+
+  private async logRoster(
+    orgId: string,
+    teamId: string,
+    change: 'added' | 'removed',
+    userIds: string[],
+  ): Promise<void> {
+    if (userIds.length > 0) {
+      this.logGroup('scim.group_updated', orgId, teamId, {
+        [change]: await this.describeUsers(userIds),
+      });
+    }
+  }
+
+  /** `Name <email>` for each id. A failed lookup must not fail the write it describes. */
+  private async describeUsers(userIds: string[]): Promise<string[]> {
+    try {
+      const users = await this.prisma.user.findMany({
+        select: { displayName: true, email: true },
+        where: { id: { in: userIds } },
+      });
+      return users.map(u => `${u.displayName} <${u.email}>`);
+    } catch (err) {
+      log.error({ err }, 'could not name users for the audit log');
+      return userIds;
     }
   }
 

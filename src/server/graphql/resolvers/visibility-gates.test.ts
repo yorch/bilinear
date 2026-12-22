@@ -46,7 +46,7 @@ function makeCtx(): Ctx {
 /** The caller is a member of every team EXCEPT the private one, which they cannot see. */
 function outsideThePrivateTeam(ctx: Ctx) {
   ctx.prisma.team.findMany.mockResolvedValue([
-    { id: PRIVATE_TEAM, memberships: [], organizationId: TEST_ORG.id },
+    { id: PRIVATE_TEAM, memberships: [], organizationId: TEST_ORG.id, private: true },
   ]);
   ctx.prisma.teamMembership.findUnique.mockImplementation(
     async ({ where }: { where: { teamId_userId: { teamId: string } } }) =>

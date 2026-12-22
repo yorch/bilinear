@@ -14,6 +14,13 @@ import {
 } from '../lib/status-timestamps';
 import { UUID_RE } from '../lib/uuid';
 
+export interface ProgressHistory {
+  completedIssueCountHistory: ProgressHistoryEntry[];
+  completedScopeHistory: ProgressHistoryEntry[];
+  issueCountHistory: ProgressHistoryEntry[];
+  scopeHistory: ProgressHistoryEntry[];
+}
+
 export interface ProgressHistoryEntry {
   /** UTC date in YYYY-MM-DD form */
   t: string;
@@ -240,6 +247,8 @@ export class ProjectService {
     filter?: { statusType?: ProjectStatusType; health?: string; leadId?: string },
     /** Only archived rows, most recently archived first — the Archived view's feed. */
     archivedOnly = false,
+    /** Projects the caller may not know about — see `SyncVisibility`. */
+    hiddenProjectIds: string[] = [],
   ): Promise<Project[]> {
     return this.prisma.project.findMany({
       orderBy: archivedOnly
@@ -248,6 +257,7 @@ export class ProjectService {
       where: {
         organizationId: orgId,
         trashed: false,
+        ...(hiddenProjectIds.length > 0 ? { id: { notIn: hiddenProjectIds } } : {}),
         ...(archivedOnly
           ? { archivedAt: { not: null } }
           : includeArchived
@@ -470,9 +480,13 @@ export class ProjectService {
    * either `groupBy` result) are given an explicit `{ progress: 0, scope: 0
    * }` entry so every requested id has an entry in the returned map —
    * matching `getProgress`'s own "total === 0 → progress 0" behavior.
+   *
+   * `scope` narrows which issues count. A number shown to a person must count
+   * only the issues they can see (`issueVisibilityWhere`).
    */
   async getProgressBatch(
     projectIds: string[],
+    scope: Prisma.IssueWhereInput = {},
   ): Promise<Map<string, { progress: number; scope: number }>> {
     const result = new Map<string, { progress: number; scope: number }>();
     if (projectIds.length === 0) {
@@ -483,12 +497,13 @@ export class ProjectService {
       this.prisma.issue.groupBy({
         _count: true,
         by: ['projectId'],
-        where: { archivedAt: null, projectId: { in: projectIds }, trashed: false },
+        where: { ...scope, archivedAt: null, projectId: { in: projectIds }, trashed: false },
       }),
       this.prisma.issue.groupBy({
         _count: true,
         by: ['projectId'],
         where: {
+          ...scope,
           archivedAt: null,
           completedAt: { not: null },
           projectId: { in: projectIds },
@@ -530,12 +545,7 @@ export class ProjectService {
    * deltas are not captured by design — the sparkline shows day-resolution
    * trend. Returns the (possibly freshly-stamped) arrays.
    */
-  async recordProgressSnapshotIfStale(projectId: string): Promise<{
-    completedIssueCountHistory: ProgressHistoryEntry[];
-    issueCountHistory: ProgressHistoryEntry[];
-    completedScopeHistory: ProgressHistoryEntry[];
-    scopeHistory: ProgressHistoryEntry[];
-  }> {
+  async recordProgressSnapshotIfStale(projectId: string): Promise<ProgressHistory> {
     const project = await this.prisma.project.findUnique({
       select: {
         completedIssueCountHistory: true,
@@ -612,6 +622,44 @@ export class ProjectService {
       where: { id: projectId },
     });
     return next;
+  }
+
+  /**
+   * The progress history of `projectId` on `days`, counted over the issues in
+   * `scope` only. Rebuilt from the issues' own dates, so it reads "as of the end
+   * of that day" and never stores anything.
+   */
+  async recountProgressHistory(
+    projectId: string,
+    days: string[],
+    scope: Prisma.IssueWhereInput,
+  ): Promise<ProgressHistory> {
+    const issues = await this.prisma.issue.findMany({
+      select: { addedToProjectAt: true, completedAt: true, createdAt: true, estimate: true },
+      where: { ...scope, archivedAt: null, projectId, trashed: false },
+    });
+    const byDay = (at: Date | null) => at?.toISOString().slice(0, 10);
+    const rows = issues.map(i => ({
+      added: byDay(i.addedToProjectAt ?? i.createdAt) as string,
+      completed: byDay(i.completedAt),
+      estimate: i.estimate ?? 0,
+    }));
+    const history: ProgressHistory = {
+      completedIssueCountHistory: [],
+      completedScopeHistory: [],
+      issueCountHistory: [],
+      scopeHistory: [],
+    };
+    for (const t of days) {
+      const present = rows.filter(r => r.added <= t);
+      const done = present.filter(r => r.completed !== undefined && r.completed <= t);
+      const sum = (list: typeof rows) => list.reduce((n, r) => n + r.estimate, 0);
+      history.completedIssueCountHistory.push({ t, v: done.length });
+      history.completedScopeHistory.push({ t, v: sum(done) });
+      history.issueCountHistory.push({ t, v: present.length });
+      history.scopeHistory.push({ t, v: sum(present) });
+    }
+    return history;
   }
 
   // ─── Milestones ──────────────────────────────────────────────────────────────

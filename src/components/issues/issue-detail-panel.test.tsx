@@ -6,6 +6,7 @@ import { IssueDetailPanel } from './issue-detail-panel';
 
 vi.mock('@/hooks/use-translations', () => ({ useTranslations: () => (key: string) => key }));
 vi.mock('@/lib/graphql', () => ({ gql: () => new Promise(() => {}) }));
+vi.mock('./archived-issue-banner', () => ({ ArchivedIssueBanner: () => null }));
 vi.mock('./issue-actions-menu', () => ({ IssueActionsMenu: () => null }));
 vi.mock('./issue-detail-content', () => ({
   IssueDetailContent: function Content({ openProperty }: { openProperty?: string | null }) {

@@ -38,6 +38,13 @@ vi.mock('./issue-row', () => ({
     </div>
   ),
 }));
+const openCreate = vi.hoisted(() => vi.fn());
+vi.mock('@/providers/store-provider', () => ({
+  useStore: () => ({
+    teamStore: { all: [{ id: 't1' }] },
+    uiStore: { openCreateIssueModal: openCreate },
+  }),
+}));
 vi.mock('./issue-context-menu', () => ({ IssueContextMenu: () => null }));
 vi.mock('./bulk-action-bar', () => ({
   BulkActionBar: (props: Record<string, unknown>) => {
@@ -94,6 +101,9 @@ describe('IssueListView', () => {
   it('keeps the create-an-issue copy when nothing is filtered', () => {
     renderList({ issues: [] });
     expect(screen.getByText('issues.noIssues')).toBeTruthy();
+    // A touch screen has no C key to press.
+    fireEvent.click(screen.getByRole('button', { name: 'issues.newIssue' }));
+    expect(openCreate).toHaveBeenCalled();
   });
 
   it('groups by priority with Urgent first and No priority last', () => {

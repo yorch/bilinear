@@ -76,7 +76,7 @@ export const ProjectListView = observer(function ProjectListView({
   // request. Dividing over `issueStore` divides over whatever issues this
   // client happens to hold, and a guest's pool is scoped to issues they created
   // or are assigned — so one owned issue in a 50-issue project renders as 100%.
-  // `Project.progress`/`Project.scope` are resolved from the full issue set
+  // `Project.progress`/`Project.scope` count every issue the viewer may see,
   // server-side, behind the `projectProgress` DataLoader, so this is two queries
   // for the whole list rather than one per row.
   const {

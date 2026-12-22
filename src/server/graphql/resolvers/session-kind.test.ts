@@ -135,6 +135,11 @@ describe('limited sessions', () => {
     // An SSO session can mint a key, so the key must not see more than it could.
     expect((await list({ apiKeyScopes: ['read'] })).map(o => o.id)).toEqual([TEST_ORG.id]);
     expect(await list({})).toHaveLength(2);
+
+    // What hides "Create workspace" from someone who would be refused.
+    const { sessionBound } = organizationResolvers.ViewerOrganization;
+    expect(sessionBound({}, {}, { ...ctx, ssoOrgId: TEST_ORG.id } as never)).toBe(true);
+    expect(sessionBound({}, {}, ctx as never)).toBe(false);
   });
 
   describe('account-wide state', () => {

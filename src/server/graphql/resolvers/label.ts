@@ -1,19 +1,19 @@
 import { GraphQLError } from 'graphql';
 import type { IssueLabel } from '../../../generated/prisma';
 import { isTeamVisible } from '../../lib/entity-visibility';
-import {
-  isOrgAdmin,
-  requireAuth,
-  requireOrgRole,
-  requireTeamMemberNotGuest,
-} from '../../middleware/auth';
+import { isOrgAdmin, requireAuth, requireOrgRole } from '../../middleware/auth';
 import type { LabelCreateInput, LabelUpdateInput } from '../../services/label.service';
 import type { GraphQLContext } from '../context';
 import { getRequestVisibility } from '../request-visibility';
+import { requireTeamConfigAccess } from '../team-access';
 
 function handleLabelError(err: unknown): never {
   const error = err as Error;
-  if (error.name === 'LabelGroupDepthError' || error.name === 'LabelGroupCapacityError') {
+  if (
+    error.name === 'LabelGroupDepthError' ||
+    error.name === 'LabelGroupCapacityError' ||
+    error.name === 'LabelNameTakenError'
+  ) {
     throw new GraphQLError(error.message, { extensions: { code: 'BAD_USER_INPUT' } });
   }
   if (error.name === 'LabelParentNotFoundError' || error.name === 'LabelNotFoundError') {
@@ -40,7 +40,7 @@ async function requireLabelWriteAccess(
   teamId: string | null | undefined,
 ): Promise<void> {
   if (teamId) {
-    await requireTeamMemberNotGuest(ctx.prisma, teamId, ctx.userId, ctx.orgId);
+    await requireTeamConfigAccess(ctx, teamId);
   } else {
     requireOrgRole(ctx, ['owner', 'admin']);
   }

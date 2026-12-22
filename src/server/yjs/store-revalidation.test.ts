@@ -18,7 +18,11 @@ const ISSUE_ID = '00000000-0000-0000-0000-00000000a0a1';
 
 const state = vi.hoisted(() => ({
   active: new Set<string>(),
+  /** Set: the document hangs off this project instead of a team. */
+  documentProjectId: null as string | null,
   issue: { assigneeId: null as string | null, creatorId: null as string | null },
+  /** Members of the project, whose only team is the private one. */
+  projectMembers: new Set<string>(),
   roles: {} as Record<string, string>,
   // Decoded text of every persisted state, to assert WHAT was stored.
   stored: [] as Uint8Array[],
@@ -39,7 +43,8 @@ vi.mock('@/server/lib/prisma', () => ({
       findFirst: async () => ({
         contentState: null,
         id: '00000000-0000-0000-0000-00000000d0c1',
-        teamId: '00000000-0000-0000-0000-0000000000aa',
+        projectId: state.documentProjectId,
+        teamId: state.documentProjectId ? null : '00000000-0000-0000-0000-0000000000aa',
       }),
       findUnique: async () => ({ content: null }),
       update: async ({ data }: { data: { contentState: Uint8Array } }) => {
@@ -61,7 +66,28 @@ vi.mock('@/server/lib/prisma', () => ({
     },
     organization: { findUnique: async () => ({ archivedAt: null, suspendedAt: null }) },
     organizationMember: { findUnique: async () => ({ role: 'member' }) },
+    project: {
+      findMany: async () => [
+        {
+          id: 'p-1',
+          leadId: null,
+          members: [...state.projectMembers].map(userId => ({ userId })),
+          organizationId: '00000000-0000-0000-0000-0000000000f0',
+          teams: [{ teamId: '00000000-0000-0000-0000-0000000000aa' }],
+        },
+      ],
+    },
+    team: {
+      findMany: async () => [
+        {
+          id: '00000000-0000-0000-0000-0000000000aa',
+          memberships: [...state.teamMembers].map(userId => ({ userId })),
+          organizationId: '00000000-0000-0000-0000-0000000000f0',
+        },
+      ],
+    },
     teamMemberRole: {
+      findMany: async () => [],
       findUnique: async ({ where }: { where: { teamId_userId: { userId: string } } }) => {
         const role = state.roles[where.teamId_userId.userId];
         return role ? { role } : null;
@@ -151,6 +177,8 @@ describe('yjs store-time access revalidation', () => {
     state.teamMembers = new Set(['member', 'guest']);
     state.roles = { guest: 'guest', member: 'member' };
     state.issue = { assigneeId: null, creatorId: 'member' };
+    state.documentProjectId = null;
+    state.projectMembers = new Set();
     // Let the previous test's rooms unload.
     await sleep(200);
   });
@@ -206,6 +234,27 @@ describe('yjs store-time access revalidation', () => {
     o.doc.getText('t').insert(0, 'x');
     await editAndFlush(o, 'x');
     expect(state.writes).toEqual([]);
+    o.close();
+  });
+
+  it('rejects someone who cannot see the project the document hangs off', async () => {
+    state.documentProjectId = 'p-1';
+    const o = connect(`document:${DOC_ID}`, 'outsider');
+    await sleep(800);
+    expect(o.authFailed()).toBe(true);
+    o.close();
+  });
+
+  it('stops persisting for a project member once they are taken off the project', async () => {
+    state.documentProjectId = 'p-1';
+    state.projectMembers = new Set(['outsider']);
+    const o = connect(`document:${DOC_ID}`, 'outsider');
+    await o.synced;
+    await editAndFlush(o, 'as a member');
+    expect(state.writes).toEqual(['document']);
+    state.projectMembers.clear();
+    await editAndFlush(o, 'late edit');
+    expect(state.writes).toEqual(['document']);
     o.close();
   });
 

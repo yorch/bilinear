@@ -812,11 +812,19 @@ model Cycle {
   /// No `progress`/`scope` columns, and no `*_history` columns: nothing ever
   /// wrote any of them. `Cycle.progress`/`scope` are computed GraphQL fields
   /// resolved through the `cycleProgress` DataLoader — see DATABASE_SCHEMA.md
-  /// §2.9-pre. `carryoverCount` below is genuinely written, by rollover().
+  /// §2.9-pre. The three columns below are genuinely written, by rollover(),
+  /// and hold what cannot be derived once the issues have moved on.
 
-  /// Count of issues rolled over INTO this cycle from a previous cycle.
-  /// Populated by CycleService.rollover() on the DESTINATION cycle.
+  /// Issues rolled over INTO this cycle so far, written on the DESTINATION.
+  /// Never shown as is: some of them may have left since (`lib/cycle-stats`).
   carryoverCount Int @default(0) @map("carryover_count")
+  /// The ids behind `carryoverCount`. Not foreign keys: one that has been
+  /// deleted or has left the cycle simply no longer counts.
+  carriedIssueIds    String[] @default([]) @map("carried_issue_ids") @db.Uuid
+  /// `CycleStats` at the moment the cycle was completed, before its unfinished
+  /// issues moved out. Null while open, and for cycles completed before the
+  /// column existed.
+  completionSnapshot Json?    @map("completion_snapshot")
 
   createdAt  DateTime  @default(now()) @map("created_at") @db.Timestamptz
   updatedAt  DateTime  @updatedAt @map("updated_at") @db.Timestamptz
@@ -1764,6 +1772,9 @@ model OrganizationInvite {
   email String @db.VarChar(255)
   /// Org role granted on acceptance.
   role  OrganizationRole @default(member)
+  /// Teams joined on acceptance. Not foreign keys: a team deleted or archived
+  /// in the meantime is skipped when the invitation is claimed.
+  teamIds String[] @default([]) @map("team_ids") @db.Uuid
 
   /// SHA-256(plaintext_token) — 64 hex chars
   tokenHash   String  @unique @map("token_hash") @db.VarChar(64)

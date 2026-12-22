@@ -6,6 +6,7 @@ import { titleMetadata } from '@/lib/page-metadata';
 import { ssoLoginPath } from '@/lib/sso-login';
 import { prisma } from '@/server/lib/prisma';
 import { readSessionClaim } from '@/server/lib/session-claim';
+import { OrganizationInviteService } from '@/server/services/organization-invite.service';
 import { UserService } from '@/server/services/user.service';
 
 export async function generateMetadata() {
@@ -38,8 +39,12 @@ export default async function OnboardingPage({
   const host = requestHeaders.get('x-forwarded-host') ?? requestHeaders.get('host') ?? 'localhost';
 
   const userService = new UserService(prisma);
-  const [user, membership] = await Promise.all([
-    userService.findById(claim.userId),
+  const user = await userService.findById(claim.userId);
+  const [invites, membership] = await Promise.all([
+    // Someone who was invited but came in through the front door.
+    user && !claim.impersonatorId
+      ? new OrganizationInviteService(prisma).listForEmail(user.email)
+      : [],
     // Someone creating a *second* workspace has somewhere to go back to.
     claim.orgId ? userService.findUsableMembership(claim.userId, claim.orgId, claim) : null,
   ]);
@@ -69,7 +74,12 @@ export default async function OnboardingPage({
           : null
       }
       defaultName={user?.name ?? ''}
+      email={user?.email ?? null}
       host={host}
+      invites={invites.map(invite => ({
+        id: invite.id,
+        organizationName: invite.organization.name,
+      }))}
       resume={
         owned && resumeStep
           ? { name: owned.organization.name, step: resumeStep, urlKey: owned.organization.urlKey }

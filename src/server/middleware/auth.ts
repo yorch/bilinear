@@ -424,7 +424,7 @@ function forbidden(message: string, reason?: string): GraphQLError {
  */
 export function refuseImpersonation(ctx: AuthContext): void {
   if (ctx.impersonatorId) {
-    throw forbidden('This action is not allowed while impersonating');
+    throw forbidden('This action is not allowed while impersonating', 'IMPERSONATING');
   }
 }
 

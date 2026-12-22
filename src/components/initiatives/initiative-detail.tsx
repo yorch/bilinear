@@ -4,6 +4,10 @@ import { ArrowLeft, Flag } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
 import Link from 'next/link';
 import { InitiativeHealthBadge } from '@/components/initiatives/initiative-health-badge';
+import {
+  InitiativeProjects,
+  useInitiativeProjects,
+} from '@/components/initiatives/initiative-projects';
 import { InitiativeUpdatesSection } from '@/components/initiatives/initiative-updates-section';
 import { useInitiativeUpdate } from '@/components/initiatives/use-initiative-update';
 import { useSeededField } from '@/components/initiatives/use-seeded-field';
@@ -44,6 +48,7 @@ export const InitiativeDetail = observer(function InitiativeDetail({
   const update = useInitiativeUpdate();
   const { canWriteContent } = useOrgRole();
   const initiative = initiativeStore.findById(initiativeId);
+  const initiativeProjects = useInitiativeProjects(initiativeId);
   useDocumentTitle(initiative?.name);
 
   // Follows the stored value, but never overwrites a focused or dirty field.
@@ -191,6 +196,13 @@ export const InitiativeDetail = observer(function InitiativeDetail({
               </div>
             </SectionCard>
           </fieldset>
+          <div className="mt-6">
+            <InitiativeProjects
+              {...initiativeProjects}
+              initiativeId={initiative.id}
+              workspace={workspace}
+            />
+          </div>
           <div className="mt-6">
             <InitiativeUpdatesSection
               initiativeId={initiative.id}

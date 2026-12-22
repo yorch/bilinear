@@ -18,6 +18,8 @@ const ROADMAP = {
 
 function makeCtx(orgRole: string | null = 'owner') {
   const base = createMockContext({ orgRole });
+  base.prisma.team.findMany.mockResolvedValue([]);
+  base.prisma.teamMemberRole.findMany.mockResolvedValue([]);
   return {
     ...base,
     services: {
@@ -47,6 +49,25 @@ describe('publishing a project to the public roadmap', () => {
     const emit = vi.spyOn(ctx.services.sync, 'createSyncAction');
     await toggle(null, { id: 'p1', visible: true }, ctx as never);
     expect(emit).toHaveBeenCalledTimes(1);
+  });
+
+  it('is NOT_FOUND to an admin for a project behind a private team they are outside of', async () => {
+    const ctx = makeCtx('admin');
+    ctx.prisma.team.findMany.mockResolvedValue([
+      { id: 'secret', memberships: [], organizationId: TEST_ORG.id },
+    ]);
+    ctx.prisma.project.findMany.mockResolvedValue([
+      {
+        id: 'p1',
+        leadId: null,
+        members: [],
+        organizationId: TEST_ORG.id,
+        teams: [{ teamId: 'secret' }],
+      },
+    ]);
+    ctx.prisma.project.findUnique.mockResolvedValue(PROJECT);
+    await testAuthGuard(toggle, { id: 'p1', visible: true }, ctx, 'NOT_FOUND');
+    expect(ctx.prisma.project.update).not.toHaveBeenCalled();
   });
 });
 

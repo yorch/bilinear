@@ -1,15 +1,15 @@
 import { GraphQLError } from 'graphql';
 import { InvalidCursorError } from '../../lib/created-at-cursor';
+import { announceRevocation } from '../../lib/session-revocation';
 import { requirePlatformAdmin } from '../../middleware/auth';
 import {
   ImpersonationTargetError,
-  InvalidTenantLimitsError,
   LastPlatformAdminError,
   type PlatformAuditAction,
   PlatformUserNotFoundError,
   SelfTargetError,
-  type TenantLimits,
   TenantNotFoundError,
+  TenantNotLockedError,
 } from '../../services/platform-admin.service';
 import type { GraphQLContext } from '../context';
 
@@ -27,7 +27,7 @@ function mapPlatformError(err: unknown): never {
     err instanceof LastPlatformAdminError ||
     err instanceof SelfTargetError ||
     err instanceof ImpersonationTargetError ||
-    err instanceof InvalidTenantLimitsError ||
+    err instanceof TenantNotLockedError ||
     err instanceof InvalidCursorError
   ) {
     throw new GraphQLError(err.message, { extensions: { code: 'BAD_USER_INPUT' } });
@@ -68,6 +68,7 @@ export const platformAdminResolvers = {
     platformTenantDelete: async (_parent: unknown, { id }: { id: string }, ctx: GraphQLContext) => {
       const actorId = await requirePlatformAdmin(ctx.prisma, ctx);
       await mapped(() => ctx.services.platformAdmin.deleteTenant(id));
+      announceRevocation({ orgId: id });
       audit(ctx, actorId, 'tenant.deleted', 'Organization', id);
       return ctx.services.platformAdmin.getTenant(id);
     },
@@ -78,8 +79,8 @@ export const platformAdminResolvers = {
       ctx: GraphQLContext,
     ) => {
       const actorId = await requirePlatformAdmin(ctx.prisma, ctx);
-      await mapped(() => ctx.services.platformAdmin.restoreTenant(id));
-      audit(ctx, actorId, 'tenant.restored', 'Organization', id);
+      const { from } = await mapped(() => ctx.services.platformAdmin.restoreTenant(id));
+      audit(ctx, actorId, 'tenant.restored', 'Organization', id, { from });
       return ctx.services.platformAdmin.getTenant(id);
     },
 
@@ -90,32 +91,8 @@ export const platformAdminResolvers = {
     ) => {
       const actorId = await requirePlatformAdmin(ctx.prisma, ctx);
       await mapped(() => ctx.services.platformAdmin.suspendTenant(id, reason ?? null));
+      announceRevocation({ orgId: id });
       audit(ctx, actorId, 'tenant.suspended', 'Organization', id, { reason: reason ?? null });
-      return ctx.services.platformAdmin.getTenant(id);
-    },
-
-    platformTenantUpdateLimits: async (
-      _parent: unknown,
-      { id, limits }: { id: string; limits: TenantLimits },
-      ctx: GraphQLContext,
-    ) => {
-      const actorId = await requirePlatformAdmin(ctx.prisma, ctx);
-      const { previous } = await mapped(() =>
-        ctx.services.platformAdmin.updateTenantLimits(id, limits, {
-          actorId,
-          // `requirePlatformAdmin` has already run and returned this actor's
-          // id; stating the role here is what lets `assertWritable` verify it
-          // rather than trust the caller.
-          role: 'platform-admin',
-        }),
-      );
-      // `previous` is what makes this rollback-able: the audit row records
-      // both sides of the change, so restoring a mis-set cap is a lookup
-      // rather than a guess at what it used to be.
-      audit(ctx, actorId, 'tenant.limits_updated', 'Organization', id, {
-        limits: { ...limits },
-        previous,
-      });
       return ctx.services.platformAdmin.getTenant(id);
     },
 
@@ -150,6 +127,7 @@ export const platformAdminResolvers = {
     platformUserSuspend: async (_parent: unknown, { id }: { id: string }, ctx: GraphQLContext) => {
       const actorId = await requirePlatformAdmin(ctx.prisma, ctx);
       await mapped(() => ctx.services.platformAdmin.setUserActive(id, false, actorId));
+      announceRevocation({ userId: id });
       audit(ctx, actorId, 'user.suspended', 'User', id);
       return ctx.services.platformAdmin.getUser(id);
     },
@@ -174,7 +152,7 @@ export const platformAdminResolvers = {
       ctx: GraphQLContext,
     ) => {
       await requirePlatformAdmin(ctx.prisma, ctx);
-      return ctx.services.platformAdmin.listAuditLog({ cursor, limit });
+      return mapped(() => ctx.services.platformAdmin.listAuditLog({ cursor, limit }));
     },
 
     platformMetrics: async (_parent: unknown, _args: unknown, ctx: GraphQLContext) => {

@@ -368,7 +368,10 @@ describe('organizationInviteAccept', () => {
       organization: OTHER_ORG,
       organizationId: OTHER_ORG.id,
       role: 'member',
+      teamIds: ['team-1'],
     });
+    ctx.prisma.team.findMany.mockResolvedValue([{ id: 'team-1' }]);
+    ctx.prisma.teamMembership.createManyAndReturn.mockResolvedValue([{ id: 'tm-1' }]);
     ctx.prisma.organizationInvite.updateMany.mockResolvedValue({ count: 1 });
     ctx.prisma.organizationMember.findUnique.mockResolvedValue(null);
     ctx.prisma.organizationMember.create.mockResolvedValue({
@@ -397,6 +400,7 @@ describe('organizationInviteAccept', () => {
     expect(createSyncAction.mock.calls.map(c => [c[1], c[2]])).toEqual([
       ['I', 'User'],
       ['I', 'OrganizationMember'],
+      ['I', 'TeamMembership'],
     ]);
   });
 
@@ -411,6 +415,7 @@ describe('organizationInviteAccept', () => {
       organization: OTHER_ORG,
       organizationId: OTHER_ORG.id,
       role: 'member',
+      teamIds: [],
     });
     ctx.prisma.organizationInvite.updateMany.mockResolvedValue({ count: 1 });
     ctx.prisma.organizationMember.findUnique.mockResolvedValue({

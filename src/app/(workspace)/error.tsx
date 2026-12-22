@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button';
 import { EmptyState } from '@/components/ui/empty-state';
 import { useReportRenderError } from '@/hooks/use-report-render-error';
 import { useTranslations } from '@/hooks/use-translations';
+import { PageHydrated } from '@/providers/page-hydrated';
 
 /**
  * Workspace-segment error boundary. Catches errors thrown inside the
@@ -26,6 +27,7 @@ export default function WorkspaceError({
 
   return (
     <div className="flex h-full flex-1 items-center justify-center">
+      <PageHydrated />
       <EmptyState
         action={
           <div className="flex gap-2">

@@ -29,7 +29,7 @@ vi.mock('@/server/lib/prisma', () => ({
       },
     },
     issue: { findFirst: async () => db.issue },
-    project: { findUnique: async () => null },
+    project: { findFirst: async () => null, findMany: async () => [] },
     team: { findMany: async () => db.privateTeams },
     teamMemberRole: { findMany: async () => db.guestRoles },
   },
