@@ -17,6 +17,7 @@ import { GroupSection } from './group-section';
 import { IssueContextMenu } from './issue-context-menu';
 import type { IssueRowData, OpenProperty } from './issue-row';
 import { IssueRow } from './issue-row';
+import { NewIssueButton } from './new-issue-button';
 import { NoMatchingIssues } from './no-matching-issues';
 import { drawnIdsOf, getVisualOrder, setVisualOrder } from './visual-order';
 
@@ -266,15 +267,16 @@ export function IssueListView({
     }
     return (
       <EmptyState
+        action={<NewIssueButton teamId={teamId} />}
         className="flex-1"
         description={
-          <>
+          <span className="pointer-coarse:hidden">
             {t('issues.noIssuesFoundPrefix')}{' '}
             <kbd className="mx-0.5 rounded border border-border bg-surface-sunken px-1 font-mono text-[11px]">
               C
             </kbd>{' '}
             {t('issues.noIssuesFoundSuffix')}
-          </>
+          </span>
         }
         icon={<ListChecks className="h-5 w-5" />}
         testId="empty-state"

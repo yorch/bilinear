@@ -22,7 +22,7 @@ describe('RoleSelect', () => {
   it('shows the current label and reports a pick', () => {
     const onChange = vi.fn();
     render(<RoleSelect ariaLabel="Role" onChange={onChange} options={OPTIONS} value="admin" />);
-    const trigger = screen.getByRole('button', { name: 'Role' });
+    const trigger = screen.getByRole('button', { name: 'Role: Admin' });
     expect(trigger).toHaveTextContent('Admin');
     fireEvent.click(trigger);
     fireEvent.click(screen.getByRole('option', { name: 'Member' }));
@@ -33,6 +33,6 @@ describe('RoleSelect', () => {
     render(
       <RoleSelect ariaLabel="Role" disabled onChange={() => {}} options={OPTIONS} value="admin" />,
     );
-    expect(screen.getByRole('button', { name: 'Role' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Role: Admin' })).toBeDisabled();
   });
 });

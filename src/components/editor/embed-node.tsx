@@ -1,7 +1,5 @@
 'use client';
 
-import type { CommandProps } from '@tiptap/core';
-import { mergeAttributes, Node } from '@tiptap/core';
 import type { NodeViewProps } from '@tiptap/react';
 import { NodeViewWrapper, ReactNodeViewRenderer } from '@tiptap/react';
 import { Pencil } from 'lucide-react';
@@ -10,6 +8,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { useTranslations } from '@/hooks/use-translations';
 import { cn, TOUCH_TARGET_SQUARE } from '@/lib/utils';
+import { EmbedSchema } from './embed-schema';
 
 const YOUTUBE_RE = /(?:youtube\.com\/(?:watch\?v=|embed\/)|youtu\.be\/)([a-zA-Z0-9_-]{11})/;
 const LOOM_RE = /loom\.com\/(?:share|embed)\/([a-zA-Z0-9]+)/;
@@ -115,57 +114,9 @@ function EmbedView({ editor, node, updateAttributes, selected }: NodeViewProps) 
   );
 }
 
-declare module '@tiptap/core' {
-  interface Commands<ReturnType> {
-    embed: {
-      /** Insert an embed block for `url`. */
-      insertEmbed: (options: { url: string }) => ReturnType;
-    };
-  }
-}
-
-export const EmbedNode = Node.create({
-  addAttributes() {
-    return {
-      url: {
-        default: '',
-        parseHTML: el => el.getAttribute('data-url') ?? '',
-        // Single source: without this TipTap also emitted a bare `url="…"`.
-        renderHTML: attrs => ({ 'data-url': attrs.url as string }),
-      },
-    };
-  },
-
-  addCommands() {
-    return {
-      insertEmbed:
-        (options: { url: string }) =>
-        ({ commands }: CommandProps) =>
-          commands.insertContent({
-            attrs: { url: options.url },
-            type: this.name,
-          }),
-    };
-  },
-
+/** The embed block of `embed-schema.ts` with its interactive view. */
+export const EmbedNode = EmbedSchema.extend({
   addNodeView() {
     return ReactNodeViewRenderer(EmbedView);
-  },
-  atom: true,
-  group: 'block',
-  name: 'embed',
-
-  parseHTML() {
-    return [{ tag: 'div[data-type="embed"]' }];
-  },
-
-  renderHTML({ node, HTMLAttributes }) {
-    return [
-      'div',
-      mergeAttributes(HTMLAttributes, {
-        'data-type': 'embed',
-        'data-url': node.attrs.url,
-      }),
-    ];
   },
 });

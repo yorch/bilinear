@@ -1,6 +1,12 @@
 'use client';
 
-import { useState } from 'react';
+import { ChevronRight } from 'lucide-react';
+import { Fragment, useState } from 'react';
+import {
+  platformAuditAction,
+  platformAuditDetail,
+  platformAuditTargetType,
+} from '@/components/admin/platform-audit';
 import { InlineRetry } from '@/components/shared/inline-retry';
 import { Button } from '@/components/ui/button';
 import { EmptyState } from '@/components/ui/empty-state';
@@ -10,7 +16,7 @@ import { useFormatters } from '@/hooks/use-formatters';
 import { useRetryableFetch } from '@/hooks/use-retryable-fetch';
 import { useTranslations } from '@/hooks/use-translations';
 import { fetchAuditLog, type PlatformAuditEntry } from '@/lib/admin-api';
-import { getErrorMessage } from '@/lib/utils';
+import { cn, getErrorMessage } from '@/lib/utils';
 
 interface AuditPage {
   entries: PlatformAuditEntry[];
@@ -22,6 +28,7 @@ export default function AdminAuditPage() {
   const t = useTranslations();
   useDocumentTitle(t('admin.audit.title'));
   const { formatDateTime } = useFormatters();
+  const [expandedId, setExpandedId] = useState<string | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
   const [pageError, setPageError] = useState<string | null>(null);
 
@@ -100,44 +107,87 @@ export default function AdminAuditPage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-border">
-              {entries.map(entry => (
-                <tr className="bg-background" key={entry.id}>
-                  <td className="px-4 py-2">
-                    <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-foreground-secondary">
-                      {entry.action}
-                    </span>
-                  </td>
-                  <td className="px-4 py-2">
-                    {entry.actor ? (
-                      <div>
-                        <p className="text-xs font-medium text-foreground">
-                          {entry.actor.displayName}
-                        </p>
-                        <p className="text-xs text-muted-foreground">{entry.actor.email}</p>
-                      </div>
-                    ) : (
-                      <span className="text-xs text-muted-foreground">—</span>
+              {entries.map(entry => {
+                const open = expandedId === entry.id;
+                const detail = platformAuditDetail(t, entry);
+                const hasMetadata = Object.keys(entry.metadata ?? {}).length > 0;
+                return (
+                  <Fragment key={entry.id}>
+                    <tr className="bg-background">
+                      <td className="px-4 py-2 text-xs">
+                        <div className="flex items-start gap-1.5">
+                          {hasMetadata ? (
+                            <button
+                              aria-expanded={open}
+                              aria-label={t('admin.audit.toggleDetails')}
+                              className="mt-0.5 shrink-0 text-muted-foreground hover:text-foreground"
+                              onClick={() => setExpandedId(open ? null : entry.id)}
+                              type="button"
+                            >
+                              <ChevronRight
+                                className={cn(
+                                  'h-3.5 w-3.5 transition-transform',
+                                  open && 'rotate-90',
+                                )}
+                              />
+                            </button>
+                          ) : (
+                            <span className="w-3.5 shrink-0" />
+                          )}
+                          <div className="min-w-0">
+                            <p className="font-medium text-foreground" title={entry.action}>
+                              {platformAuditAction(t, entry.action)}
+                            </p>
+                            {detail && (
+                              // Not `break-words`: that leaves the cell's minimum width at the
+                              // longest word, which pushes the other columns out of view.
+                              <p className="wrap-anywhere text-muted-foreground">{detail}</p>
+                            )}
+                          </div>
+                        </div>
+                      </td>
+                      <td className="px-4 py-2">
+                        {entry.actor ? (
+                          <div>
+                            <p className="text-xs font-medium text-foreground">
+                              {entry.actor.displayName}
+                            </p>
+                            <p className="text-xs text-muted-foreground">{entry.actor.email}</p>
+                          </div>
+                        ) : (
+                          <span className="text-xs text-muted-foreground">—</span>
+                        )}
+                      </td>
+                      <td className="px-4 py-2 text-xs text-muted-foreground">
+                        {entry.targetType ? (
+                          <>
+                            {platformAuditTargetType(t, entry.targetType)}
+                            {entry.targetId ? (
+                              <span className="ml-1 text-foreground" title={entry.targetId}>
+                                {entry.targetName ?? entry.targetId.slice(0, 8)}
+                              </span>
+                            ) : null}
+                          </>
+                        ) : (
+                          <span className="text-foreground-faint">—</span>
+                        )}
+                      </td>
+                      <td className="whitespace-nowrap px-4 py-2 text-xs text-muted-foreground">
+                        {formatDateTime(entry.createdAt)}
+                      </td>
+                    </tr>
+                    {open && (
+                      <tr className="bg-muted/40">
+                        <td className="px-4 py-2" colSpan={4}>
+                          <pre className="overflow-x-auto whitespace-pre-wrap break-all font-mono text-xs text-foreground-secondary">
+                            {JSON.stringify(entry.metadata, null, 2)}
+                          </pre>
+                        </td>
+                      </tr>
                     )}
-                  </td>
-                  <td className="px-4 py-2">
-                    {entry.targetType ? (
-                      <span className="text-xs text-muted-foreground">
-                        {entry.targetType}
-                        {entry.targetId ? (
-                          <span className="ml-1 font-mono text-muted-foreground">
-                            {entry.targetId.slice(0, 8)}
-                          </span>
-                        ) : null}
-                      </span>
-                    ) : (
-                      <span className="text-xs text-foreground-faint">—</span>
-                    )}
-                  </td>
-                  <td className="whitespace-nowrap px-4 py-2 text-xs text-muted-foreground">
-                    {formatDateTime(entry.createdAt)}
-                  </td>
-                </tr>
-              ))}
+                  </Fragment>
+                );
+              })}
             </tbody>
           </table>
         </div>

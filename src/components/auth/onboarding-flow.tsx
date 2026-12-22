@@ -3,9 +3,10 @@
 import { ArrowLeft } from 'lucide-react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { AuthField } from '@/components/auth/auth-field';
 import { AuthHeader } from '@/components/auth/auth-header';
+import { InviteTeamsField } from '@/components/auth/invite-teams-field';
 import { OnboardingForm } from '@/components/auth/onboarding-form';
 import {
   deriveTeamKey,
@@ -14,10 +15,18 @@ import {
   type ResumeStep,
   sanitizeTeamKey,
 } from '@/components/auth/onboarding-steps';
+import { type PendingInvite, PendingInvites } from '@/components/auth/pending-invites';
 import { Button } from '@/components/ui/button';
 import { useTranslations } from '@/hooks/use-translations';
-import { gql } from '@/lib/graphql';
+import { gql, gqlQuery } from '@/lib/graphql';
 import { ORGANIZATION_INVITE_CREATE_MUTATION, TEAM_CREATE_MUTATION } from '@/lib/graphql-queries';
+
+const INVITE_TEAMS_QUERY = 'query InviteTeams { teams { id name } }';
+
+interface InviteTeam {
+  id: string;
+  name: string;
+}
 
 type Step = 'invite' | 'team' | 'workspace';
 
@@ -34,13 +43,18 @@ interface Created {
 export function OnboardingFlow({
   backTo,
   defaultName,
+  email,
   host,
+  invites,
   resume = null,
 }: {
   /** Set when the visitor already has a workspace to return to. */
   backTo: { name: string; urlKey: string } | null;
   defaultName: string;
+  email: string | null;
   host: string;
+  /** Workspaces waiting for this person to accept an invitation. */
+  invites: PendingInvite[];
   /** A validated step 2/3 position restored from the URL after a reload. */
   resume?: { name: string; step: ResumeStep; urlKey: string } | null;
 }) {
@@ -83,6 +97,7 @@ export function OnboardingFlow({
           {t('auth.backToWorkspace', { workspace: backTo.name })}
         </Link>
       )}
+      {step === 'workspace' && invites.length > 0 && <PendingInvites invites={invites} />}
       <div className="flex flex-col gap-2">
         <p className="font-mono text-xs tabular-nums text-muted-foreground">
           {t('auth.setup.stepOf', { current: stepNumber, total: 3 })}
@@ -92,6 +107,7 @@ export function OnboardingFlow({
       {step === 'workspace' && (
         <OnboardingForm
           defaultName={defaultName}
+          email={email}
           host={host}
           onCreated={org => {
             setCreated(org);
@@ -187,8 +203,22 @@ function TeamStep({ onDone, workspaceName }: { onDone: () => void; workspaceName
 function InviteStep({ onDone }: { onDone: () => void }) {
   const t = useTranslations();
   const [text, setText] = useState('');
+  // Undefined until loaded. Read back rather than handed over by the team step,
+  // so a reload on this step offers them too.
+  const [teams, setTeams] = useState<InviteTeam[]>();
+  const [teamIds, setTeamIds] = useState<string[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    gqlQuery<InviteTeam[]>(INVITE_TEAMS_QUERY, {}, 'teams')
+      .then(rows => {
+        setTeams(rows);
+        setTeamIds(rows.slice(0, 1).map(team => team.id));
+      })
+      // The invitations still work; people can join public teams themselves.
+      .catch(() => setTeams([]));
+  }, []);
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -205,7 +235,9 @@ function InviteStep({ onDone }: { onDone: () => void }) {
     setError(null);
     try {
       const results = await Promise.all(
-        valid.map(email => gql(ORGANIZATION_INVITE_CREATE_MUTATION, { email, role: 'member' })),
+        valid.map(email =>
+          gql(ORGANIZATION_INVITE_CREATE_MUTATION, { email, role: 'member', teamIds }),
+        ),
       );
       const failed = valid.filter((_, i) => results[i].errors?.length);
       if (failed.length > 0) {
@@ -240,7 +272,13 @@ function InviteStep({ onDone }: { onDone: () => void }) {
         spellCheck={false}
         value={text}
       />
-      <Button className="w-full" disabled={loading} type="submit">
+      <InviteTeamsField
+        label={t('auth.setup.inviteTeams')}
+        onChange={setTeamIds}
+        teams={teams ?? []}
+        value={teamIds}
+      />
+      <Button className="w-full" disabled={loading || !teams} type="submit">
         {loading
           ? t('auth.setup.sendingInvites')
           : text.trim()

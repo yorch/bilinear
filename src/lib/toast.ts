@@ -9,7 +9,11 @@ import { Toaster as SonnerToaster, toast as sonnerToast, type ToasterProps } fro
 export const toast = {
   /** Dismiss a toast by id (or all toasts when no id is given). */
   dismiss: (id?: string | number) => sonnerToast.dismiss(id),
-  error: (message: string) => sonnerToast.error(message),
+  /** With an action it stays until dismissed: the action is the only way back. */
+  error: (message: string, action?: { label: string; onClick: () => void }) =>
+    action
+      ? sonnerToast.error(message, { action, duration: Number.POSITIVE_INFINITY })
+      : sonnerToast.error(message),
   info: (message: string) => sonnerToast.info(message),
   /** Persistent spinner toast for long-running work; dismiss via `dismiss(id)`. */
   loading: (message: string) => sonnerToast.loading(message),

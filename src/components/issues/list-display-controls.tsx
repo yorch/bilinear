@@ -170,7 +170,7 @@ export function ListDisplayControls({
       <div className="md:hidden" data-testid="display-menu">
         <SelectPopover
           align="left"
-          panelClassName="max-h-[70vh] w-60 overflow-y-auto pb-1"
+          panelClassName="w-60 pb-1"
           triggerChildren={
             <>
               <SlidersHorizontal className="h-3.5 w-3.5" />

@@ -26,6 +26,10 @@ const securityHeaders = [
 ];
 
 const nextConfig: NextConfig = {
+  // CI starts the dev server once, from nothing, so this cache can't save it any
+  // work, and restoring from it has crashed Turbopack in the middle of the e2e
+  // run ("Restore of All for task … failed"), which fails every later spec.
+  experimental: { turbopackFileSystemCacheForDev: !process.env.CI },
   headers: async () => [{ headers: securityHeaders, source: '/:path*' }],
   output: 'standalone',
   // Keep pino and its pretty-print transport out of the webpack/turbopack

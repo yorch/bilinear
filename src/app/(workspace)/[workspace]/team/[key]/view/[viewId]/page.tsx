@@ -14,7 +14,6 @@ import { ViewToggle } from '@/components/issues/view-toggle';
 import { FavoriteToggle } from '@/components/layouts/favorite-toggle';
 import { type GanttItem, GanttView } from '@/components/roadmap/gantt-view';
 import { ConfirmDialog } from '@/components/shared/confirm-dialog';
-import { PromptDialog } from '@/components/shared/prompt-dialog';
 import { SyncErrorState } from '@/components/shared/sync-error-state';
 import { Button } from '@/components/ui/button';
 import { PageHeader, Toolbar } from '@/components/ui/page-header';
@@ -36,20 +35,24 @@ import { useIssueListPage } from '@/hooks/use-issue-list-page';
 import { useIssueUpdate } from '@/hooks/use-issue-update';
 import { useIssuesBulkUpdate } from '@/hooks/use-issues-bulk-update';
 import { useTranslations } from '@/hooks/use-translations';
-import type { DBCustomView } from '@/lib/db';
+import type { DBCustomView, DBIssue } from '@/lib/db';
 import {
   applyFilters,
   applySorting,
   coerceFilterSet,
   coerceSortFields,
   createEmptyFilterSet,
+  type FilterCondition,
   type FilterSet,
 } from '@/lib/filter-engine';
 import { gqlMutate } from '@/lib/graphql';
+import { excludeTriageIssues, stateIdsOfType } from '@/lib/issue-list-visibility';
 import { toIssueDetail, toIssueLabels, toIssueUsers } from '@/lib/issue-mappers';
 import { buildIssueHref } from '@/lib/issue-nav';
+import { compareManualOrder } from '@/lib/issue-order';
 import { toast } from '@/lib/toast';
 import { cn, getErrorMessage, TOUCH_TARGET_SQUARE } from '@/lib/utils';
+import { canWriteToTeam } from '@/lib/viewer-team-roles';
 import { useStore } from '@/providers/store-provider';
 import type { IssueDetail, IssueLabel, IssueUser } from '@/types/issues';
 
@@ -79,7 +82,17 @@ const CUSTOM_VIEW_DELETE_MUTATION = `
   }
 `;
 
-type ViewMenuAction = 'rename' | 'updateFilters' | 'delete';
+/** Whether a filter asks for one of `stateIds` by name ("Status is Triage"). */
+function includesStatus(conditions: FilterCondition[], stateIds: ReadonlySet<string>): boolean {
+  return conditions.some(
+    c =>
+      c.field === 'status' &&
+      (c.operator === 'eq' || c.operator === 'in') &&
+      [c.value].flat().some(id => typeof id === 'string' && stateIds.has(id)),
+  );
+}
+
+type ViewMenuAction = 'edit' | 'updateFilters' | 'delete';
 
 /**
  * Saved custom view: the issue list filtered by the view's stored FilterSet.
@@ -117,7 +130,8 @@ const CustomViewPage = observer(function CustomViewPage() {
 
   useDocumentTitle(view?.name);
 
-  const states = teamId ? workflowStateStore.findByTeamId(teamId) : [];
+  const teamIssues = teamId ? issueStore.findByTeamId(teamId) : [];
+  const states = teamId ? workflowStateStore.forIssues(teamId, teamIssues) : [];
   const lookups = useFilterLookups(teamId);
   const customFieldDefs = teamId ? customFieldStore.findDefinitionsByTeamId(teamId) : [];
 
@@ -141,11 +155,23 @@ const CustomViewPage = observer(function CustomViewPage() {
   const orderBy = orderOverride ?? sortToOrderBy(storedSort);
   const storedFilters = coerceFilterSet(view?.filters);
 
+  const triageStateIds = stateIdsOfType(states, ['triage']);
+  const hidesTriage =
+    Boolean(team?.triageEnabled) && !includesStatus(filterSet.conditions, triageStateIds);
+  const visibleStates = hidesTriage ? states.filter(s => s.type !== 'triage') : states;
+
   const allIssues: IssueDetail[] = (() => {
     if (!teamId) {
       return [];
     }
-    return issueStore.findByTeamId(teamId).map(i => toIssueDetail(i, labelStore));
+    // As the team list does: what is still in triage waits in the triage queue,
+    // unless this view asks for a triage status by name. The base order is the
+    // team's manual one, which a view with no stored sort is shown in.
+    const positions = new Map(states.map(s => [s.id, s.position]));
+    const position = (i: DBIssue) => positions.get(i.stateId) ?? 0;
+    return excludeTriageIssues(teamIssues, hidesTriage, triageStateIds)
+      .sort((a, b) => position(a) - position(b) || compareManualOrder(a, b))
+      .map(i => toIssueDetail(i, labelStore));
   })();
 
   // Filter, then sort as the view stored it — `sort` used to be persisted and
@@ -234,48 +260,36 @@ const CustomViewPage = observer(function CustomViewPage() {
 
   // ── View actions ────────────────────────────────────────────────────────────
 
-  const [renaming, setRenaming] = useState(false);
+  const [editing, setEditing] = useState(false);
   const [savingAsNew, setSavingAsNew] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
 
   const updateView = useCallback(
-    async (input: Record<string, unknown>, successMessage: string) => {
-      try {
-        const data = await gqlMutate(CUSTOM_VIEW_UPDATE_MUTATION, { id: viewId, input });
-        const updated = (data as { customViewUpdate?: { customView?: DBCustomView | null } })
-          .customViewUpdate?.customView;
-        if (updated) {
-          customViewStore.applySyncAction('U', updated.id, updated);
-        }
-        toast.success(successMessage);
-      } catch (err) {
-        toast.error(getErrorMessage(err, t('customViews.updateFailed')));
+    async (input: Record<string, unknown>) => {
+      const data = await gqlMutate(CUSTOM_VIEW_UPDATE_MUTATION, { id: viewId, input });
+      const updated = (data as { customViewUpdate?: { customView?: DBCustomView | null } })
+        .customViewUpdate?.customView;
+      if (updated) {
+        customViewStore.applySyncAction('U', updated.id, updated);
       }
     },
-    [customViewStore, viewId, t],
+    [customViewStore, viewId],
   );
 
-  const handleRename = (name: string) => {
-    setRenaming(false);
-    const trimmed = name.trim();
-    if (!trimmed || trimmed === view?.name) {
-      return;
-    }
-    void updateView({ name: trimmed }, t('customViews.renamed'));
-  };
-
-  const handleUpdateFilters = () => {
-    void updateView(
-      {
+  const handleUpdateFilters = async () => {
+    try {
+      await updateView({
         filters: filterSet,
         groupBy:
           viewMode === 'board' ? boardGroupBy : viewMode === 'list' ? listGroupBy : undefined,
         layout: viewMode,
         ...(orderOverride === null ? {} : { sort: orderByToSort(orderOverride) }),
-      },
-      t('customViews.filtersUpdated'),
-    );
-    setOrderOverride(null);
+      });
+      setOrderOverride(null);
+      toast.success(t('customViews.filtersUpdated'));
+    } catch (err) {
+      toast.error(getErrorMessage(err, t('customViews.updateFailed')));
+    }
   };
 
   const handleResetChanges = () => {
@@ -299,16 +313,16 @@ const CustomViewPage = observer(function CustomViewPage() {
   };
 
   const menuActions: Array<{ danger?: boolean; key: ViewMenuAction; label: string }> = [
-    { key: 'rename', label: t('customViews.rename') },
+    { key: 'edit', label: t('customViews.edit') },
     { key: 'updateFilters', label: t('customViews.updateFilters') },
     { danger: true, key: 'delete', label: t('customViews.delete') },
   ];
 
   const runMenuAction = (action: ViewMenuAction) => {
-    if (action === 'rename') {
-      setRenaming(true);
+    if (action === 'edit') {
+      setEditing(true);
     } else if (action === 'updateFilters') {
-      handleUpdateFilters();
+      void handleUpdateFilters();
     } else {
       setConfirmingDelete(true);
     }
@@ -393,10 +407,12 @@ const CustomViewPage = observer(function CustomViewPage() {
                 )}
               </SelectPopover>
             )}
-            <Button onClick={() => uiStore.openCreateIssueModal()} size="sm" type="button">
-              <Plus className="h-3.5 w-3.5" />
-              {t('issues.newIssue')}
-            </Button>
+            {canWriteToTeam(team.id) && (
+              <Button onClick={() => uiStore.openCreateIssueModal()} size="sm" type="button">
+                <Plus className="h-3.5 w-3.5" />
+                {t('issues.newIssue')}
+              </Button>
+            )}
           </>
         }
         count={issues.length}
@@ -425,7 +441,7 @@ const CustomViewPage = observer(function CustomViewPage() {
               {t('customViews.resetChanges')}
             </Button>
             {isCreator ? (
-              <Button onClick={handleUpdateFilters} size="sm" type="button">
+              <Button onClick={() => void handleUpdateFilters()} size="sm" type="button">
                 {t('common.save')}
               </Button>
             ) : (
@@ -464,7 +480,7 @@ const CustomViewPage = observer(function CustomViewPage() {
             openProperty={openProperty}
             projects={lookups.projects}
             selectedId={selectedId}
-            states={states}
+            states={visibleStates}
             teamId={teamId ?? undefined}
             users={users}
           />
@@ -496,7 +512,7 @@ const CustomViewPage = observer(function CustomViewPage() {
             onSelect={setSelectedId}
             onUpdate={handleUpdate}
             selectedId={selectedId}
-            states={states}
+            states={visibleStates}
             swimlaneBy={swimlaneBy}
             users={users}
           />
@@ -518,14 +534,16 @@ const CustomViewPage = observer(function CustomViewPage() {
       {/* Issue delete confirmation (context menu) */}
       <ConfirmDialog {...deleteDialogProps} />
 
-      {/* Rename */}
-      <PromptDialog
-        initialValue={view.name}
-        label={t('properties.saveView.name')}
-        onCancel={() => setRenaming(false)}
-        onSubmit={handleRename}
-        open={renaming}
-        title={t('customViews.rename')}
+      {/* Name, description and sharing. Filters and layout are saved from the
+          filter bar, so unsaved changes there are left alone. */}
+      <SaveViewModal
+        editing={view}
+        onClose={() => setEditing(false)}
+        onSubmit={async ({ description, name, shared }) => {
+          await updateView({ description: description ?? '', name, shared });
+          toast.success(t('customViews.updated'));
+        }}
+        open={editing}
       />
 
       <SaveViewModal

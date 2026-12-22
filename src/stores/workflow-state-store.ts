@@ -28,6 +28,26 @@ export class WorkflowStateStore {
       .sort((a, b) => a.position - b.position);
   }
 
+  /**
+   * The states to lay a team's issues out by: the active ones, plus any archived
+   * one that still holds one of `issues`, so that no issue is left out of the
+   * list or board. An archived state is not a valid choice in a picker.
+   */
+  forIssues(teamId: string, issues: ReadonlyArray<{ stateId: string }>): DBWorkflowState[] {
+    const states = this.findByTeamId(teamId);
+    const stranded = new Set(issues.map(i => i.stateId));
+    for (const state of states) {
+      stranded.delete(state.id);
+    }
+    for (const id of stranded) {
+      const state = this.pool.get(id);
+      if (state?.archivedAt && state.teamId === teamId) {
+        states.push(state);
+      }
+    }
+    return states.sort((a, b) => a.position - b.position);
+  }
+
   upsertMany(states: DBWorkflowState[]) {
     for (const state of states) {
       this.pool.set(state.id, state);

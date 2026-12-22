@@ -6,6 +6,7 @@ import { useTranslations } from '@/hooks/use-translations';
 import { cn, TOUCH_TARGET } from '@/lib/utils';
 
 interface WorkflowState {
+  archivedAt?: string | null;
   color: string;
   id: string;
   name: string;
@@ -43,7 +44,7 @@ export function StatusSelect({
       forceOpen={forceOpen}
       getKey={state => state.id}
       isSelected={state => state.id === value}
-      items={states}
+      items={states.filter(s => !s.archivedAt)}
       matchesSearch={(state, search) => state.name.toLowerCase().includes(search.toLowerCase())}
       onClose={onClose}
       onSelect={state => onChange(state.id)}

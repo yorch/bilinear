@@ -8,10 +8,15 @@ vi.mock('@/providers/store-provider', () => ({
     issueStore: { findById: (id: string) => pool.rows[id] ?? null },
     labelStore: {},
     teamStore: { findById: () => ({ issueEstimationType: estimation.type }) },
+    userStore: { currentUser: { id: 'me' } },
   }),
 }));
 const estimation = vi.hoisted(() => ({ type: 'notUsed' }));
 const archive = vi.hoisted(() => vi.fn());
+const update = vi.hoisted(() => vi.fn());
+const copy = vi.hoisted(() => vi.fn());
+vi.mock('@/hooks/use-issue-update', () => ({ useIssueUpdate: () => update }));
+vi.mock('@/hooks/use-issue-shortcuts', () => ({ copyIdentifier: copy }));
 vi.mock('@/hooks/use-issue-removal', () => ({
   ISSUE_DELETE_MUTATION: '',
   useIssueRemoval: () => ({
@@ -171,5 +176,111 @@ describe('useIssueListPage detail panel', () => {
     act(() => result.current.setViewMode('board'));
     fireEvent.keyDown(window, { key: 'p' });
     expect(result.current.detailOpenProperty).toBe('priority');
+  });
+});
+
+describe('useIssueListPage and browser history', () => {
+  const go = async (move: () => void) => {
+    await act(async () => {
+      const moved = new Promise(resolve =>
+        window.addEventListener('popstate', resolve, { once: true }),
+      );
+      move();
+      await moved;
+    });
+  };
+  beforeEach(() => {
+    setLarge(true);
+    pool.rows = { a: { id: 'a' }, b: { id: 'b' } };
+    window.history.pushState(null, '', '/x');
+  });
+  afterEach(() => {
+    pool.rows = {};
+    window.history.replaceState(null, '', '/');
+  });
+
+  it('Back closes the panel and stays on the list; Forward reopens it', async () => {
+    const { result } = setup();
+    act(() => result.current.handleOpen('a'));
+    act(() => result.current.handleOpen('b'));
+    expect(window.location.pathname).toBe('/x/b');
+
+    await go(() => window.history.back());
+    expect(window.location.pathname).toBe('/x');
+    expect(result.current.detailIssueId).toBeNull();
+
+    await go(() => window.history.forward());
+    expect(window.location.pathname).toBe('/x/b');
+    expect(result.current.detailIssueId).toBe('b');
+  });
+
+  it('listens for Back once: one added while the router handles it would miss it', () => {
+    const added = vi.spyOn(window, 'addEventListener');
+    let prefix = '/x';
+    const { rerender } = renderHook(() => {
+      const base = prefix;
+      return useIssueListPage({
+        basePath: '/x',
+        buildHref: id => `${base}/${id}`,
+        issues: [{ id: 'a' }] as never,
+      });
+    });
+    prefix = '/y';
+    rerender();
+    expect(added.mock.calls.filter(([type]) => type === 'popstate')).toHaveLength(1);
+    added.mockRestore();
+  });
+
+  it('closing leaves no entry behind, however often an issue is opened', async () => {
+    const { result } = setup();
+    const before = window.history.length;
+    for (const id of ['a', 'b', 'a']) {
+      act(() => result.current.handleOpen(id));
+      await go(() => result.current.closeDetail());
+      expect(window.location.pathname).toBe('/x');
+    }
+    expect(window.history.length).toBe(before + 1);
+  });
+
+  it('opening another issue right after closing one ends up on that issue', async () => {
+    const { result } = setup();
+    act(() => result.current.handleOpen('a'));
+    await go(() => {
+      result.current.closeDetail();
+      result.current.handleOpen('b');
+    });
+    expect(window.location.pathname).toBe('/x/b');
+    expect(result.current.detailIssueId).toBe('b');
+  });
+
+  it('reopens the issue when Back returns to the list from another page', () => {
+    const first = setup();
+    act(() => first.result.current.handleOpen('a'));
+    first.unmount();
+    const second = setup();
+    expect(second.result.current.detailIssueId).toBe('a');
+  });
+});
+
+describe('useIssueListPage immediate hotkeys', () => {
+  beforeEach(() => {
+    window.history.replaceState(null, '', '/');
+    pool.rows = { a: { id: 'a', identifier: 'ENG-1' } as never };
+    update.mockReset();
+    copy.mockReset();
+  });
+  afterEach(() => {
+    pool.rows = {};
+  });
+
+  it('I assigns the selected row to the viewer; Ctrl+. copies its ID', () => {
+    const { result } = setup();
+    fireEvent.keyDown(window, { key: 'i' });
+    expect(update).not.toHaveBeenCalled();
+    act(() => result.current.setSelectedId('a'));
+    fireEvent.keyDown(window, { key: 'i' });
+    expect(update).toHaveBeenCalledWith('a', { assigneeId: 'me' });
+    fireEvent.keyDown(window, { ctrlKey: true, key: '.' });
+    expect(copy.mock.calls[0]?.[0]).toBe('ENG-1');
   });
 });

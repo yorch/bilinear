@@ -10,13 +10,21 @@ vi.mock('@/hooks/use-translations', () => ({
     params?.name ? `${key}:${params.name}` : key,
 }));
 
-const { storeHolder, gqlMutate, toast } = vi.hoisted(() => ({
+HTMLDialogElement.prototype.showModal = vi.fn(function (this: HTMLDialogElement) {
+  this.setAttribute('open', '');
+});
+HTMLDialogElement.prototype.close = vi.fn(function (this: HTMLDialogElement) {
+  this.removeAttribute('open');
+});
+
+const { storeHolder, gqlMutate, gqlQuery, toast } = vi.hoisted(() => ({
   gqlMutate: vi.fn(),
+  gqlQuery: vi.fn(),
   storeHolder: {} as { current: RootStore },
   toast: { error: vi.fn(), success: vi.fn() },
 }));
 vi.mock('@/providers/store-provider', () => ({ useStore: () => storeHolder.current }));
-vi.mock('@/lib/graphql', () => ({ gqlMutate }));
+vi.mock('@/lib/graphql', () => ({ gqlMutate, gqlQuery, isPermissionError: () => false }));
 vi.mock('@/lib/toast', () => ({ toast }));
 
 function state(overrides: Partial<DBWorkflowState>): DBWorkflowState {
@@ -64,6 +72,53 @@ describe('TeamWorkflowSection', () => {
     expect(
       screen.getByRole('button', { name: 'settings.team.workflowStates.archiveAria:Todo' }),
     ).toBeEnabled();
+  });
+
+  it('asks where the issues go before archiving a state that holds some', async () => {
+    gqlQuery.mockResolvedValue({ archivedIssues: 1, issues: 2 });
+    gqlMutate.mockResolvedValue({ workflowStateArchive: {} });
+    render(<TeamWorkflowSection defaultStateId={null} teamId="team-1" />);
+    fireEvent.click(
+      screen.getByRole('button', { name: 'settings.team.workflowStates.archiveAria:Todo' }),
+    );
+    const confirm = screen.getByRole('button', { name: 'customFields.archive' });
+    expect(confirm).toBeDisabled();
+
+    // No other state of the same kind, so nothing is preselected.
+    const select = await screen.findByLabelText('settings.team.workflowStates.archiveMoveTo');
+    expect(
+      screen.getByText(/workflowStates.archiveHolds.*archiveIncludesArchived/),
+    ).toBeInTheDocument();
+    expect(confirm).toBeDisabled();
+    fireEvent.click(select);
+    fireEvent.click(screen.getByRole('option', { name: 'Backlog' }));
+    fireEvent.click(confirm);
+
+    await waitFor(() =>
+      expect(gqlMutate).toHaveBeenCalledWith(expect.any(String), {
+        id: 'todo',
+        moveToStateId: 'backlog',
+      }),
+    );
+  });
+
+  it('archives an empty state without asking', async () => {
+    gqlQuery.mockResolvedValue({ archivedIssues: 0, issues: 0 });
+    gqlMutate.mockResolvedValue({ workflowStateArchive: {} });
+    render(<TeamWorkflowSection defaultStateId={null} teamId="team-1" />);
+    fireEvent.click(
+      screen.getByRole('button', { name: 'settings.team.workflowStates.archiveAria:Todo' }),
+    );
+    const confirm = screen.getByRole('button', { name: 'customFields.archive' });
+    await waitFor(() => expect(confirm).toBeEnabled());
+    expect(screen.queryByText('settings.team.workflowStates.archiveMoveTo')).toBeNull();
+    fireEvent.click(confirm);
+    await waitFor(() =>
+      expect(gqlMutate).toHaveBeenCalledWith(expect.any(String), {
+        id: 'todo',
+        moveToStateId: null,
+      }),
+    );
   });
 
   it('moving a state down swaps positions with its neighbour', async () => {

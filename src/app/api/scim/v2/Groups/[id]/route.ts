@@ -98,9 +98,10 @@ export const PATCH = withScim<Params>('Groups/:id', async (req, orgId, { id }) =
 });
 
 export const DELETE = withScim<Params>('Groups/:id', async (_req, orgId, { id }) => {
-  if (!(await findGroup(orgId, id))) {
+  const team = await findGroup(orgId, id);
+  if (!team) {
     return scimError(404, 'Group not found');
   }
-  await provisioning.deleteGroup(orgId, id);
+  await provisioning.deleteGroup(orgId, team);
   return new Response(null, { status: 204 });
 });

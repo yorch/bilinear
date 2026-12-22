@@ -49,6 +49,17 @@ test.describe('Issue Detail Panel', () => {
     await expect(panel).not.toBeVisible();
   });
 
+  test('browser Back closes the panel and returns to the list', async ({ page }) => {
+    const list = page.url();
+    await titleButton(page, SEED_TITLE).click();
+    const panel = page.getByTestId('issue-detail-panel');
+    // The description editor too: the first one after a load once crashed the view.
+    await expect(panel.locator('.ProseMirror').first()).toBeVisible();
+    await page.goBack();
+    await expect(panel).not.toBeVisible();
+    expect(page.url()).toBe(list);
+  });
+
   test('inline title edit persists the change', async ({ page }) => {
     // Create a throwaway issue we are willing to mutate so we don't pollute
     // seeded data shared with other parallel tests.
@@ -58,11 +69,8 @@ test.describe('Issue Detail Panel', () => {
     await page.getByRole('button', { name: /^create issue$/i }).click();
     await expect(page.getByText(original)).toBeVisible({ timeout: 5_000 });
 
-    // Wait for the optimistic temp-id identifier ("ENG-…") to settle to the
-    // server-issued numeric id ("ENG-N") before navigating. Clicking the
-    // title button while still optimistic routes to /issue/temp-…, and the
-    // server lookup races with the store-dedup that replaces the temp entry
-    // — landing on "Issue not found" if dedup wins.
+    // Wait for the placeholder identifier ("ENG-…") to become the one the server
+    // assigned ("ENG-N"), so the panel's own requests find the issue.
     const row = page.locator('[data-testid="issue-row"]', { hasText: original });
     await expect(row.getByText(/ENG-\d+/)).toBeVisible({ timeout: 10_000 });
 

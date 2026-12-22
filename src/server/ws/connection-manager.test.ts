@@ -49,7 +49,12 @@ describe('ConnectionManager.broadcastToOrgAll', () => {
 });
 
 describe('ConnectionManager.broadcastActions', () => {
-  const restricted = { guestTeamIds: [], hiddenTeamIds: ['t-hidden'], userId: 'guest' };
+  const restricted = {
+    guestTeamIds: [],
+    hiddenProjectIds: [],
+    hiddenTeamIds: ['t-hidden'],
+    userId: 'guest',
+  };
 
   it('sends the full frame to unrestricted sockets and a filtered one to restricted sockets', async () => {
     const cm = new ConnectionManager();
@@ -80,6 +85,7 @@ describe('ConnectionManager.broadcastActions', () => {
     cm.add('org-1', 'other', theirs);
     cm.add('org-1', 'locked', lockedMine, {
       guestTeamIds: [],
+      hiddenProjectIds: [],
       hiddenTeamIds: ['t-hidden'],
       userId: 'locked',
     });
@@ -137,6 +143,7 @@ describe('ConnectionManager.broadcastActions', () => {
       cm.add('org-1', 'other', theirs);
       cm.add('org-1', 'locked', lockedTheirs, {
         guestTeamIds: [],
+        hiddenProjectIds: [],
         hiddenTeamIds: ['t-hidden'],
         userId: 'locked',
       });
@@ -180,6 +187,7 @@ describe('ConnectionManager.broadcastActions', () => {
     const cm = new ConnectionManager();
     const info = cm.add('org-1', 'u', fakeWs(), {
       guestTeamIds: [],
+      hiddenProjectIds: [],
       hiddenTeamIds: [],
       userId: 'u',
     });
@@ -189,7 +197,12 @@ describe('ConnectionManager.broadcastActions', () => {
     expect(cm.countForUser('org-1', 'u')).toBe(2);
     cm.setVisibility(info, restricted);
     expect(info.visibility).toEqual(restricted);
-    cm.setVisibility(info, { guestTeamIds: [], hiddenTeamIds: [], userId: 'u' });
+    cm.setVisibility(info, {
+      guestTeamIds: [],
+      hiddenProjectIds: [],
+      hiddenTeamIds: [],
+      userId: 'u',
+    });
     expect(info.visibility).toBeNull();
   });
 });

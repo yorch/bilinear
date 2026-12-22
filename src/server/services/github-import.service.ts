@@ -630,7 +630,9 @@ export class GithubImportService {
         }
       } catch (err) {
         log.warn({ err, number: gh.number }, 'github import: issue failed');
-        chunk.errors.push(`#${gh.number}: ${importRowErrorMessage(err)}`);
+        chunk.errors.push(
+          `#${gh.number}: ${importRowErrorMessage(err) ?? 'could not be imported'}`,
+        );
       }
     }
     return chunk;

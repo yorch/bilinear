@@ -1,14 +1,18 @@
-import { getSetting, validateSettingValue } from '@/lib/config';
 import { type Organization, Prisma, type PrismaClient, type User } from '../../generated/prisma';
-import { ConfigService, type SettingWriter } from '../config/config.service';
 import {
   afterCreatedAtCursor,
   decodeCreatedAtCursor,
   encodeCreatedAtCursor,
   InvalidCursorError,
 } from '../lib/created-at-cursor';
-import { DEFAULT_LIST_LIMIT, MAX_LIST_LIMIT } from '../lib/limits';
+import {
+  assertMaxLength,
+  DEFAULT_LIST_LIMIT,
+  MAX_LIST_LIMIT,
+  MAX_SUSPENSION_REASON_LENGTH,
+} from '../lib/limits';
 import { childLogger } from '../lib/logger';
+import { UUID_RE } from '../lib/uuid';
 
 const log = childLogger({ module: 'platform-admin' });
 
@@ -27,14 +31,14 @@ export type PlatformAuditAction =
   | 'tenant.suspended'
   | 'tenant.restored'
   | 'tenant.deleted'
-  | 'tenant.limits_updated'
   | 'setting.changed'
   | 'user.suspended'
   | 'user.reactivated'
   | 'user.platform_admin_granted'
   | 'user.platform_admin_revoked'
   | 'user.impersonated'
-  | 'user.impersonation_ended';
+  | 'user.impersonation_ended'
+  | 'impersonation.action';
 
 export interface TenantSummary {
   archivedAt: Date | null;
@@ -56,36 +60,7 @@ export interface TenantOwner {
   id: string;
 }
 
-/**
- * Per-org plan-tier caps (the `Organization.max*` columns). These default to
- * the old hard-coded constants, so an org's behavior is unchanged until a
- * platform admin edits them here. `Team.upcomingCycleCount` is deliberately
- * excluded — it's a per-team knob, not an org-wide plan limit.
- */
-export interface TenantLimits {
-  maxCustomFieldsPerOrg: number;
-  maxCustomFieldsPerTeam: number;
-  maxExportRows: number;
-  maxInitiativeDepth: number;
-  maxLabelGroupChildren: number;
-}
-
-/**
- * The registry key backing each cap. The bounds that used to live here as
- * `TENANT_LIMIT_BOUNDS` are now declared on the settings themselves, so the
- * admin console and every enforcing service read one number rather than two
- * that can drift.
- */
-const TENANT_LIMIT_KEYS: Record<keyof TenantLimits, string> = {
-  maxCustomFieldsPerOrg: 'limits.maxCustomFieldsPerOrg',
-  maxCustomFieldsPerTeam: 'limits.maxCustomFieldsPerTeam',
-  maxExportRows: 'limits.maxExportRows',
-  maxInitiativeDepth: 'limits.maxInitiativeDepth',
-  maxLabelGroupChildren: 'limits.maxLabelGroupChildren',
-};
-
 export interface TenantDetail extends TenantSummary {
-  limits: TenantLimits;
   owners: TenantOwner[];
   projectCount: number;
   teamCount: number;
@@ -112,6 +87,7 @@ export interface PlatformUserSummary {
 export interface PlatformMetrics {
   activeOrgs: number;
   activeUsers: number;
+  archivedOrgs: number;
   newOrgs7d: number;
   newOrgs30d: number;
   newUsers7d: number;
@@ -143,6 +119,20 @@ export class TenantNotFoundError extends Error {
   }
 }
 
+export class SuspensionReasonTooLongError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'SuspensionReasonTooLongError';
+  }
+}
+
+export class TenantNotLockedError extends Error {
+  constructor() {
+    super('This workspace is neither suspended nor archived, so there is nothing to restore');
+    this.name = 'TenantNotLockedError';
+  }
+}
+
 export class PlatformUserNotFoundError extends Error {
   constructor() {
     super('User not found');
@@ -161,13 +151,6 @@ export class SelfTargetError extends Error {
   constructor() {
     super('You cannot suspend or revoke your own platform-admin account');
     this.name = 'SelfTargetError';
-  }
-}
-
-export class InvalidTenantLimitsError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = 'InvalidTenantLimitsError';
   }
 }
 
@@ -202,13 +185,7 @@ function daysAgo(days: number): Date {
 }
 
 export class PlatformAdminService {
-  constructor(
-    private prisma: PrismaClient,
-    // Needs the full ConfigService rather than a `ConfigReader`: the plan-limit
-    // editor writes as well as reads. Defaults to one over the same client so
-    // standalone construction (tests, scripts) still works.
-    private config: ConfigService = new ConfigService(prisma),
-  ) {}
+  constructor(private prisma: PrismaClient) {}
 
   async listTenants(params: {
     query?: string | null;
@@ -278,9 +255,19 @@ export class PlatformAdminService {
   }
 
   async getTenant(id: string): Promise<TenantDetail | null> {
+    if (!UUID_RE.test(id)) {
+      return null;
+    }
     const row = await this.prisma.organization.findUnique({
       include: {
-        _count: { select: { issues: true, members: true, projects: true, teams: true } },
+        _count: {
+          select: {
+            issues: true,
+            members: true,
+            projects: true,
+            teams: { where: { archivedAt: null } },
+          },
+        },
         members: {
           include: { user: { select: { displayName: true, email: true, id: true } } },
           where: { role: 'owner' },
@@ -293,7 +280,6 @@ export class PlatformAdminService {
     }
     return {
       ...this.toTenantSummary(row),
-      limits: await this.readLimits(id),
       owners: row.members.map(m => ({
         displayName: m.user.displayName,
         email: m.user.email,
@@ -304,73 +290,13 @@ export class PlatformAdminService {
     };
   }
 
-  /** Resolve the five caps for one org through the config chain. */
-  private async readLimits(orgId: string): Promise<TenantLimits> {
-    const entries = await Promise.all(
-      (Object.keys(TENANT_LIMIT_KEYS) as Array<keyof TenantLimits>).map(
-        async field =>
-          [field, await this.config.getInt(TENANT_LIMIT_KEYS[field], { orgId })] as const,
-      ),
-    );
-    return Object.fromEntries(entries) as unknown as TenantLimits;
-  }
-
-  /**
-   * Overwrite an org's per-org plan-tier caps.
-   *
-   * Every field is required (the admin form submits the full set) and every
-   * one is validated by the registry before anything is written, so an
-   * out-of-range value rejects the whole update rather than leaving a tenant
-   * partially applied. That all-or-nothing property is why validation runs as
-   * a separate pass first: `ConfigService.set` writes one row at a time.
-   *
-   * Returns the previous values so the caller can put them in the audit
-   * record — that is what makes a rollback mechanical instead of a guess.
-   * Audit logging itself is the resolver's job.
-   */
-  async updateTenantLimits(
-    id: string,
-    limits: TenantLimits,
-    // Takes the caller's authority rather than asserting one. Hardcoding
-    // `role: 'platform-admin'` here was sound — the sole caller runs
-    // `requirePlatformAdmin` first — but it is the shape `SettingWriter` exists
-    // to remove: a method one level above the primitive claiming an authority
-    // it does not verify, which any future script or route would inherit by
-    // calling it.
-    writer: SettingWriter,
-  ): Promise<{ limits: TenantLimits; previous: TenantLimits }> {
-    await this.assertTenantExists(id);
-
-    const fields = Object.keys(TENANT_LIMIT_KEYS) as Array<keyof TenantLimits>;
-    for (const field of fields) {
-      const definition = getSetting(TENANT_LIMIT_KEYS[field]);
-      if (!definition) {
-        throw new InvalidTenantLimitsError(`Unknown limit: ${field}`);
-      }
-      try {
-        validateSettingValue(definition, limits[field]);
-      } catch (err) {
-        throw new InvalidTenantLimitsError(
-          err instanceof Error ? err.message : `${field} is invalid`,
-        );
-      }
-    }
-
-    const previous = await this.readLimits(id);
-    // Concurrently: five independent rows, no write conflict between them.
-    // Sequentially this was ten round trips (each `set` reads the previous
-    // value, then upserts) plus five identical `config:invalidate` publishes
-    // every other process had to parse — on the one admin action this system
-    // exists to make cheap.
-    await Promise.all(
-      fields.map(field =>
-        this.config.set(TENANT_LIMIT_KEYS[field], 'org', id, limits[field], writer),
-      ),
-    );
-    return { limits: await this.readLimits(id), previous };
-  }
-
   async suspendTenant(id: string, reason: string | null): Promise<Organization> {
+    assertMaxLength(
+      reason,
+      MAX_SUSPENSION_REASON_LENGTH,
+      message => new SuspensionReasonTooLongError(message),
+      'The reason',
+    );
     await this.assertTenantExists(id);
     return this.prisma.organization.update({
       data: { suspendedAt: new Date(), suspendedReason: reason?.trim() || null },
@@ -378,12 +304,21 @@ export class PlatformAdminService {
     });
   }
 
-  async restoreTenant(id: string): Promise<Organization> {
-    await this.assertTenantExists(id);
-    return this.prisma.organization.update({
-      data: { suspendedAt: null, suspendedReason: null },
+  /**
+   * Undo the outermost lock: un-archive an archived workspace, otherwise lift
+   * its suspension. One at a time, so un-archiving a workspace that was
+   * suspended first never quietly lets its members back in.
+   */
+  async restoreTenant(id: string): Promise<{ from: 'archived' | 'suspended' }> {
+    const org = await this.assertTenantExists(id);
+    if (!org.archivedAt && !org.suspendedAt) {
+      throw new TenantNotLockedError();
+    }
+    await this.prisma.organization.update({
+      data: org.archivedAt ? { archivedAt: null } : { suspendedAt: null, suspendedReason: null },
       where: { id },
     });
+    return { from: org.archivedAt ? 'archived' : 'suspended' };
   }
 
   /** Soft-delete: sets archivedAt. Data is retained and members lose access. */
@@ -465,6 +400,9 @@ export class PlatformAdminService {
   }
 
   async getUser(id: string): Promise<PlatformUserSummary | null> {
+    if (!UUID_RE.test(id)) {
+      return null;
+    }
     const row = await this.prisma.user.findUnique({
       include: {
         orgMemberships: {
@@ -530,6 +468,7 @@ export class PlatformAdminService {
     const [
       totalOrgs,
       suspendedOrgs,
+      archivedOrgs,
       activeOrgs,
       totalUsers,
       activeUsers,
@@ -542,10 +481,11 @@ export class PlatformAdminService {
       topOrgRows,
     ] = await Promise.all([
       this.prisma.organization.count(),
-      this.prisma.organization.count({ where: { suspendedAt: { not: null } } }),
-      // Count active orgs directly rather than subtracting suspended+archived:
-      // an org can be BOTH suspended and archived (delete doesn't clear the
-      // suspend flag), so subtraction would double-count it.
+      // Archiving keeps an earlier suspension, so an org can be both. It counts
+      // as archived here, the way the tenant list shows it, which is what makes
+      // active + suspended + archived add up to the total.
+      this.prisma.organization.count({ where: { archivedAt: null, suspendedAt: { not: null } } }),
+      this.prisma.organization.count({ where: { archivedAt: { not: null } } }),
       this.prisma.organization.count({ where: { archivedAt: null, suspendedAt: null } }),
       this.prisma.user.count(),
       this.prisma.user.count({ where: { active: true } }),
@@ -566,6 +506,7 @@ export class PlatformAdminService {
     return {
       activeOrgs,
       activeUsers,
+      archivedOrgs,
       newOrgs7d,
       newOrgs30d,
       newUsers7d,
@@ -596,6 +537,9 @@ export class PlatformAdminService {
     targetUserId: string,
     orgId?: string | null,
   ): Promise<ImpersonationTarget> {
+    if (!UUID_RE.test(targetUserId) || (orgId && !UUID_RE.test(orgId))) {
+      throw new ImpersonationTargetError('User not found');
+    }
     const user = await this.prisma.user.findUnique({ where: { id: targetUserId } });
     if (!user) {
       throw new ImpersonationTargetError('User not found');
@@ -665,36 +609,78 @@ export class PlatformAdminService {
   async listAuditLog(params: { limit?: number | null; cursor?: string | null }) {
     const limit = clampLimit(params.limit);
     const where: Prisma.PlatformAuditLogWhereInput = {};
-    if (params.cursor) {
-      where.createdAt = { lt: new Date(params.cursor) };
+    const after = afterCursor(params.cursor);
+    if (after) {
+      where.AND = [after];
     }
     const rows = await this.prisma.platformAuditLog.findMany({
       include: { actor: { select: { displayName: true, email: true, id: true } } },
-      orderBy: { createdAt: 'desc' },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       take: limit + 1,
       where,
     });
     const hasMore = rows.length > limit;
-    const entries = hasMore ? rows.slice(0, limit) : rows;
-    const nextCursor =
-      hasMore && entries.length > 0
-        ? (entries[entries.length - 1]?.createdAt.toISOString() ?? null)
-        : null;
-    return { entries, hasMore, nextCursor };
+    const page = hasMore ? rows.slice(0, limit) : rows;
+    const last = page[page.length - 1];
+    const names = await this.auditTargetNames(page);
+    return {
+      entries: page.map(row => ({
+        ...row,
+        targetName: row.targetId ? (names.get(row.targetId) ?? null) : null,
+      })),
+      hasMore,
+      nextCursor: hasMore && last ? encodeCreatedAtCursor(last) : null,
+    };
   }
 
-  private async assertTenantExists(id: string): Promise<void> {
-    const org = await this.prisma.organization.findUnique({
-      select: { id: true },
-      where: { id },
-    });
+  /** Current names of the workspaces and people a page of audit rows refers to. */
+  private async auditTargetNames(
+    rows: Array<{ targetId: string | null; targetType: string | null }>,
+  ): Promise<Map<string, string>> {
+    const idsOf = (type: string) => [
+      ...new Set(rows.flatMap(r => (r.targetType === type && r.targetId ? [r.targetId] : []))),
+    ];
+    const orgIds = idsOf('Organization');
+    const userIds = idsOf('User');
+    const [orgs, users] = await Promise.all([
+      orgIds.length
+        ? this.prisma.organization.findMany({
+            select: { id: true, name: true },
+            where: { id: { in: orgIds } },
+          })
+        : [],
+      userIds.length
+        ? this.prisma.user.findMany({
+            select: { displayName: true, email: true, id: true },
+            where: { id: { in: userIds } },
+          })
+        : [],
+    ]);
+    return new Map([
+      ...orgs.map(o => [o.id, o.name] as const),
+      ...users.map(u => [u.id, u.displayName || u.email] as const),
+    ]);
+  }
+
+  private async assertTenantExists(
+    id: string,
+  ): Promise<{ archivedAt: Date | null; suspendedAt: Date | null }> {
+    const org = UUID_RE.test(id)
+      ? await this.prisma.organization.findUnique({
+          select: { archivedAt: true, suspendedAt: true },
+          where: { id },
+        })
+      : null;
     if (!org) {
       throw new TenantNotFoundError();
     }
+    return org;
   }
 
   private async assertUserExists(id: string): Promise<void> {
-    const user = await this.prisma.user.findUnique({ select: { id: true }, where: { id } });
+    const user = UUID_RE.test(id)
+      ? await this.prisma.user.findUnique({ select: { id: true }, where: { id } })
+      : null;
     if (!user) {
       throw new PlatformUserNotFoundError();
     }

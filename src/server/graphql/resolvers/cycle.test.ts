@@ -116,7 +116,12 @@ describe('cycleResolvers Mutation.cycleUnarchive', () => {
       endsAt: new Date('2031-01-15T00:00:00Z'),
       startsAt: new Date('2031-01-01T00:00:00Z'),
     });
-    ctx.prisma.cycle.findFirst.mockResolvedValue({ id: 'cycle-b' });
+    ctx.prisma.cycle.findFirst.mockResolvedValue({
+      endsAt: new Date('2031-01-15T00:00:00Z'),
+      id: 'cycle-b',
+      number: 2,
+      startsAt: new Date('2031-01-01T00:00:00Z'),
+    });
     memberOf(ctx);
     const syncSpy = vi.spyOn(ctx.services.sync, 'createSyncAction');
 

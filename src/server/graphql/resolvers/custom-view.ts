@@ -1,6 +1,7 @@
 import { GraphQLError } from 'graphql';
 import type { CustomView } from '../../../generated/prisma';
 import { isCustomViewVisible } from '../../lib/entity-visibility';
+import { UUID_RE } from '../../lib/uuid';
 import { requireAuth, requireTeamMember } from '../../middleware/auth';
 import {
   type CustomViewCreateInput,
@@ -9,6 +10,7 @@ import {
 } from '../../services/custom-view.service';
 import type { GraphQLContext } from '../context';
 import { getRequestVisibility } from '../request-visibility';
+import { requireTeamReader } from '../team-access';
 
 /** A rejected `filters` payload is the caller's input error, not a 500. */
 function badInput(err: unknown): never {
@@ -151,7 +153,7 @@ export const customViewResolvers = {
     customView: async (_parent: unknown, { id }: { id: string }, ctx: GraphQLContext) => {
       requireAuth(ctx);
 
-      const customView = await ctx.services.customView.findById(id);
+      const customView = UUID_RE.test(id) ? await ctx.services.customView.findById(id) : null;
       if (!customView || customView.organizationId !== ctx.orgId) {
         throw new GraphQLError('Custom view not found', {
           extensions: { code: 'NOT_FOUND' },
@@ -167,7 +169,7 @@ export const customViewResolvers = {
 
       // Team-scoped views require team membership
       if (customView.teamId) {
-        await requireTeamMember(ctx.prisma, customView.teamId, ctx.userId, ctx.orgId);
+        await requireTeamReader(ctx, customView.teamId);
       }
 
       return customView;
@@ -177,7 +179,7 @@ export const customViewResolvers = {
       requireAuth(ctx);
 
       if (teamId) {
-        await requireTeamMember(ctx.prisma, teamId, ctx.userId, ctx.orgId);
+        await requireTeamReader(ctx, teamId);
       }
 
       const views = await ctx.services.customView.findByOrgId(

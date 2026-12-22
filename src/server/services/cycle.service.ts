@@ -1,5 +1,11 @@
-import type { Cycle, PrismaClient } from '../../generated/prisma';
+import type { Cycle, Prisma, PrismaClient } from '../../generated/prisma';
 import { type ConfigReader, DEFAULTS_ONLY_CONFIG } from '../config/reader';
+import {
+  type BurndownPoint,
+  completionSnapshot,
+  liveCycleStats,
+  readCycleStats,
+} from '../lib/cycle-stats';
 import { COUNTED_IN_HISTORY } from '../lib/issue-history';
 import { childLogger } from '../lib/logger';
 import type { SyncService } from './sync.service';
@@ -33,8 +39,12 @@ export class CycleNotFoundError extends Error {
 }
 
 export class CycleOverlapError extends Error {
-  constructor() {
-    super('Cycle dates overlap with an existing cycle');
+  constructor(existing: Pick<Cycle, 'endsAt' | 'name' | 'number' | 'startsAt'>) {
+    const day = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+    // `endsAt` is exclusive, so the last day is the one just before it.
+    super(
+      `These dates overlap ${existing.name || `Cycle ${existing.number}`} (${day(existing.startsAt.getTime())} to ${day(existing.endsAt.getTime() - 1)})`,
+    );
     this.name = 'CycleOverlapError';
   }
 }
@@ -110,7 +120,7 @@ export class CycleService {
             },
           });
           if (overlap) {
-            throw new CycleOverlapError();
+            throw new CycleOverlapError(overlap);
           }
 
           const lastCycle = await tx.cycle.findFirst({
@@ -194,7 +204,7 @@ export class CycleService {
           },
         });
         if (overlap) {
-          throw new CycleOverlapError();
+          throw new CycleOverlapError(overlap);
         }
         return tx.cycle.update({ data, where: { id } });
       });
@@ -241,7 +251,7 @@ export class CycleService {
         },
       });
       if (overlap) {
-        throw new CycleOverlapError();
+        throw new CycleOverlapError(overlap);
       }
       return tx.cycle.update({ data: { archivedAt: null }, where: { id } });
     });
@@ -336,6 +346,10 @@ export class CycleService {
    * Roll over a cycle: mark it completed and move all incomplete issues
    * to the target cycle (or the next upcoming cycle for the team).
    * All mutations run in a single transaction to prevent partial rollover.
+   *
+   * The unfinished issues leave the cycle here, so its statistics are recorded
+   * first; nothing could reconstruct them afterwards. The first record stands:
+   * a completed cycle can be rolled over again for work added to it since.
    */
   async rollover(
     orgId: string,
@@ -353,9 +367,25 @@ export class CycleService {
     }
 
     return this.prisma.$transaction(async tx => {
-      // Mark the cycle completed
+      // The sweep and a person can roll the same cycle over at once. Whoever
+      // waits here must see the winner's record, not take one of what is left.
+      await this.lockTeamCycles(tx, cycle.teamId);
+      const current = await tx.cycle.findUnique({ where: { id: cycleId } });
+      if (!current) {
+        throw new CycleNotFoundError();
+      }
+      const now = new Date();
       await tx.cycle.update({
-        data: { completedAt: new Date() },
+        data: {
+          completedAt: current.completedAt ?? now,
+          ...(!completionSnapshot(current) && {
+            completionSnapshot: (await liveCycleStats(
+              tx,
+              current,
+              now,
+            )) as unknown as Prisma.InputJsonObject,
+          }),
+        },
         where: { id: cycleId },
       });
 
@@ -382,7 +412,6 @@ export class CycleService {
       // select the earliest non-archived, not-yet-ended cycle (excluding
       // the one being rolled over) — matching the codebase's exclusive-
       // endsAt convention (see SyncAction commit watermark / burndown).
-      const now = new Date();
       const nextCycle = await tx.cycle.findFirst({
         orderBy: { startsAt: 'asc' },
         where: {
@@ -399,10 +428,16 @@ export class CycleService {
           data: { addedToCycleAt: new Date(), cycleId: nextCycle.id },
           where: { id: { in: toMove.map(i => i.id) } },
         });
-        // Record how many issues were carried into the next cycle so the
-        // analytics carryover-rate metric has an exact count (not heuristic).
+        // Which issues were carried in, so the carried-over figure can count
+        // the ones that are still in the cycle.
+        const newlyCarried = toMove
+          .map(i => i.id)
+          .filter(id => !nextCycle.carriedIssueIds.includes(id));
         await tx.cycle.update({
-          data: { carryoverCount: { increment: toMove.length } },
+          data: {
+            carriedIssueIds: { push: newlyCarried },
+            carryoverCount: { increment: newlyCarried.length },
+          },
           where: { id: nextCycle.id },
         });
       } else if (toMove.length > 0) {
@@ -470,9 +505,10 @@ export class CycleService {
     // Queried newest-first so `take` keeps the latest N; returned oldest-first.
     const cycles = completedCycles.reverse().map(cycle => {
       const group = byCycleId.get(cycle.id);
+      const record = completionSnapshot(cycle);
       return {
-        completedIssues: group?._count._all ?? 0,
-        completedPoints: group?._sum.estimate ?? 0,
+        completedIssues: record?.completed ?? group?._count._all ?? 0,
+        completedPoints: record?.completedPoints ?? group?._sum.estimate ?? 0,
         cycleId: cycle.id,
         cycleNumber: cycle.number,
       };
@@ -484,98 +520,13 @@ export class CycleService {
   }
 
   /**
-   * Compute burndown data for a cycle using the issues' lifecycle timestamps.
-   * A canceled issue leaves `remaining` (it is resolved, as in
-   * `getProgressBatch`) but is not counted as `completed`.
+   * Burndown of a cycle, from its issues' lifecycle timestamps or, once it is
+   * completed, from its record. A canceled issue leaves `remaining` (it is
+   * resolved, as in `getProgressBatch`) but is not counted as `completed`.
    */
-  async getBurndown(
-    cycleId: string,
-  ): Promise<Array<{ date: string; remaining: number; completed: number; scope: number }>> {
-    const cycle = await this.prisma.cycle.findUnique({
-      where: { id: cycleId },
-    });
-    if (!cycle) {
-      return [];
-    }
-
-    const issues = await this.prisma.issue.findMany({
-      select: { addedToCycleAt: true, canceledAt: true, completedAt: true, id: true },
-      where: { ...COUNTED_IN_HISTORY, cycleId },
-    });
-
-    if (issues.length === 0) {
-      return [];
-    }
-
-    const start = new Date(cycle.startsAt);
-    const end = new Date(Math.min(cycle.endsAt.getTime(), Date.now()));
-
-    // Sort completed timestamps ascending — walk a single pointer as days
-    // advance: O(days + n) instead of O(days × n).
-    const completedDates = issues
-      .filter(i => i.completedAt !== null)
-      .map(i => i.completedAt as Date)
-      .sort((a, b) => a.getTime() - b.getTime());
-    const canceledDates = issues
-      .filter(i => i.completedAt === null && i.canceledAt !== null)
-      .map(i => i.canceledAt as Date)
-      .sort((a, b) => a.getTime() - b.getTime());
-
-    // Scope tracking: issues with no addedToCycleAt were in scope from cycle
-    // start; issues with a timestamp entered scope on that day. A planning-time
-    // stamp (at or before `startsAt`) falls inside the first day bucket, so it
-    // lands in the day-one scope exactly as analytics' "planned" does
-    // (`cycleScopeAndCarryover` counts creep only when addedToCycleAt > startsAt);
-    // the series therefore agrees with `plannedScope` in chart-geometry, which
-    // reads day one's scope as the plan. Only a stamp after the first day
-    // steps `scope` up.
-    const baseScope = issues.filter(i => i.addedToCycleAt == null).length;
-    const scopeAdditions = issues
-      .filter(i => i.addedToCycleAt != null)
-      .map(i => i.addedToCycleAt as Date)
-      .sort((a, b) => a.getTime() - b.getTime());
-
-    const points: Array<{
-      date: string;
-      remaining: number;
-      completed: number;
-      scope: number;
-    }> = [];
-    const current = new Date(start);
-    current.setUTCHours(0, 0, 0, 0);
-    let completedIdx = 0;
-    let canceledIdx = 0;
-    let scopeIdx = 0;
-    let scopeOnDay = baseScope;
-
-    while (current <= end) {
-      const dayEnd = new Date(current);
-      dayEnd.setUTCHours(23, 59, 59, 999);
-
-      while (scopeIdx < scopeAdditions.length && scopeAdditions[scopeIdx] <= dayEnd) {
-        scopeOnDay++;
-        scopeIdx++;
-      }
-
-      while (completedIdx < completedDates.length && completedDates[completedIdx] <= dayEnd) {
-        completedIdx++;
-      }
-
-      while (canceledIdx < canceledDates.length && canceledDates[canceledIdx] <= dayEnd) {
-        canceledIdx++;
-      }
-
-      points.push({
-        completed: completedIdx,
-        date: current.toISOString().slice(0, 10),
-        remaining: Math.max(0, scopeOnDay - completedIdx - canceledIdx),
-        scope: scopeOnDay,
-      });
-
-      current.setUTCDate(current.getUTCDate() + 1);
-    }
-
-    return points;
+  async getBurndown(cycleId: string): Promise<BurndownPoint[]> {
+    const cycle = await this.prisma.cycle.findUnique({ where: { id: cycleId } });
+    return cycle ? (await readCycleStats(this.prisma, cycle)).burndown : [];
   }
 
   /**
@@ -724,6 +675,9 @@ export class CycleService {
    * `completedAt` stamp. (`ProjectService.getProgressBatch` differs on
    * purpose — see the note there.)
    *
+   * A completed cycle answers from the record taken when it was completed: its
+   * unfinished issues have since moved on.
+   *
    * Guarantees an entry for every requested id, including cycles with no
    * issues at all, so the DataLoader's key-order projection can't misalign.
    */
@@ -736,7 +690,11 @@ export class CycleService {
     }
 
     const live = { ...COUNTED_IN_HISTORY, cycleId: { in: cycleIds } };
-    const [totals, completed] = await Promise.all([
+    const [cycles, totals, completed] = await Promise.all([
+      this.prisma.cycle.findMany({
+        select: { completionSnapshot: true, id: true },
+        where: { id: { in: cycleIds } },
+      }),
       this.prisma.issue.groupBy({ _count: true, by: ['cycleId'], where: live }),
       this.prisma.issue.groupBy({
         _count: true,
@@ -758,6 +716,13 @@ export class CycleService {
       const total = row._count;
       const done = completedByCycle.get(row.cycleId) ?? 0;
       result.set(row.cycleId, { progress: total > 0 ? done / total : 0, scope: total });
+    }
+    for (const cycle of cycles) {
+      const record = completionSnapshot(cycle);
+      if (record) {
+        const progress = record.scope > 0 ? record.resolved / record.scope : 0;
+        result.set(cycle.id, { progress, scope: record.scope });
+      }
     }
     for (const id of cycleIds) {
       if (!result.has(id)) {

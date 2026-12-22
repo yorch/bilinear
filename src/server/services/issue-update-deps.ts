@@ -18,12 +18,13 @@ export function createIssueUpdateDeps(
   prisma: PrismaClient,
   config: ConfigReader = DEFAULTS_ONLY_CONFIG,
 ) {
+  const sync = new SyncService(prisma, redis);
   const base = {
     comment: new CommentService(prisma),
     issue: new IssueService(prisma),
     issueActivity: new IssueActivityService(prisma),
-    notification: new NotificationService(prisma),
-    sync: new SyncService(prisma, redis),
+    notification: new NotificationService(prisma, { sync }),
+    sync,
     webhook: new WebhookService(prisma, config),
   };
   return {

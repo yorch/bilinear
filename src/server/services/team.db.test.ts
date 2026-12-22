@@ -272,4 +272,43 @@ describe.skipIf(!DB_URL)('TeamService against real Postgres', () => {
       state: { archivedAt: null, id: triage[0].id },
     });
   });
+
+  it('joins the teams that can still be joined, without widening an earlier role', async () => {
+    const user = await prisma.user.create({
+      data: { displayName: 'J', email: `${randomUUID()}@x.test`, initials: 'J', name: 'J' },
+    });
+    try {
+      const fresh = await team('JFR', []);
+      const wasAdmin = await team('JAD', []);
+      const wasGuest = await team('JGU', []);
+      const current = await team('JCU', []);
+      const archived = await team('JAR', []);
+      await prisma.team.update({ data: { archivedAt: STAMP }, where: { id: archived.id } });
+      await prisma.teamMembership.create({
+        data: { isOwner: true, teamId: current.id, userId: user.id },
+      });
+      await prisma.teamMemberRole.createMany({
+        data: [
+          { role: 'admin', teamId: wasAdmin.id, userId: user.id },
+          { role: 'guest', teamId: wasGuest.id, userId: user.id },
+          { role: 'admin', teamId: current.id, userId: user.id },
+        ],
+      });
+
+      const all = [fresh, wasAdmin, wasGuest, current, archived].map(t => t.id);
+      const joined = await service.joinTeams(orgId, user.id, [...all, randomUUID()]);
+      expect(joined.map(m => m.teamId).sort()).toEqual([fresh.id, wasAdmin.id, wasGuest.id].sort());
+      expect(await service.joinTeams(orgId, user.id, all)).toEqual([]);
+
+      const roles = await prisma.teamMemberRole.findMany({ where: { userId: user.id } });
+      expect(Object.fromEntries(roles.map(r => [r.teamId, r.role]))).toEqual({
+        [current.id]: 'admin',
+        [fresh.id]: 'member',
+        [wasAdmin.id]: 'member',
+        [wasGuest.id]: 'guest',
+      });
+    } finally {
+      await prisma.user.delete({ where: { id: user.id } });
+    }
+  });
 });

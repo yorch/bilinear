@@ -15,7 +15,12 @@ export function getRequestVisibility(ctx: GraphQLContext): Promise<SyncVisibilit
   if (!pending) {
     if (!ctx.userId || !ctx.orgId) {
       // Unauthenticated: nothing is visible beyond what auth already denies.
-      return Promise.resolve({ guestTeamIds: [], hiddenTeamIds: [], userId: '' });
+      return Promise.resolve({
+        guestTeamIds: [],
+        hiddenProjectIds: [],
+        hiddenTeamIds: [],
+        userId: '',
+      });
     }
     pending = getSyncVisibility(ctx.prisma, ctx.userId, ctx.orgId);
     cache.set(ctx, pending);

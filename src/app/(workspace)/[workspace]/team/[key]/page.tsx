@@ -14,6 +14,7 @@ import { IssueListView, type ListGroupBy } from '@/components/issues/issue-list-
 import { LazyIssueDetailPanel } from '@/components/issues/lazy-issue-detail-panel';
 import { ALL_GROUP_OPTIONS, ListDisplayControls } from '@/components/issues/list-display-controls';
 import { ViewToggle } from '@/components/issues/view-toggle';
+import { TeamNotFound } from '@/components/layouts/workspace-not-found';
 import { type GanttItem, GanttView } from '@/components/roadmap/gantt-view';
 import { ConfirmDialog } from '@/components/shared/confirm-dialog';
 import { SyncErrorState } from '@/components/shared/sync-error-state';
@@ -52,6 +53,7 @@ import { buildIssueHref } from '@/lib/issue-nav';
 import { compareManualOrder } from '@/lib/issue-order';
 import { toast } from '@/lib/toast';
 import { cn, TOUCH_TARGET, TOUCH_TARGET_SQUARE } from '@/lib/utils';
+import { canWriteToTeam } from '@/lib/viewer-team-roles';
 import { useStore } from '@/providers/store-provider';
 import type { IssueDetail, IssueLabel, IssueUser } from '@/types/issues';
 
@@ -120,7 +122,8 @@ const TeamIssues = observer(function TeamIssues() {
 
   useDocumentTitle(team?.name);
 
-  const rawStates = teamId ? workflowStateStore.findByTeamId(teamId) : [];
+  const teamIssues = teamId ? issueStore.findByTeamId(teamId) : [];
+  const rawStates = teamId ? workflowStateStore.forIssues(teamId, teamIssues) : [];
   const states = rawStates;
 
   // Triage-enabled teams keep un-triaged issues out of the working list and
@@ -130,7 +133,6 @@ const TeamIssues = observer(function TeamIssues() {
   const triageStateIds = stateIdsOfType(rawStates, ['triage']);
   const triageOn = Boolean(team?.triageEnabled);
   const visibleStates = triageOn ? rawStates.filter(s => s.type !== 'triage') : rawStates;
-  const teamIssues = teamId ? issueStore.findByTeamId(teamId) : [];
   const triageCount = useTriageCount(teamIssues, triageStateIds, triageOn);
 
   const closedStateIds = stateIdsOfType(rawStates, ['completed', 'canceled']);
@@ -278,11 +280,7 @@ const TeamIssues = observer(function TeamIssues() {
   }
 
   if (!team) {
-    return (
-      <div className="flex flex-1 items-center justify-center text-sm text-muted-foreground">
-        {t('issues.teamNotFound')}
-      </div>
-    );
+    return <TeamNotFound />;
   }
 
   const csvExport = (
@@ -346,10 +344,12 @@ const TeamIssues = observer(function TeamIssues() {
             >
               <Settings className="h-4 w-4" />
             </Link>
-            <Button onClick={() => uiStore.openCreateIssueModal()} size="sm" type="button">
-              <Plus className="h-3.5 w-3.5" />
-              {t('issues.newIssue')}
-            </Button>
+            {canWriteToTeam(team.id) && (
+              <Button onClick={() => uiStore.openCreateIssueModal()} size="sm" type="button">
+                <Plus className="h-3.5 w-3.5" />
+                {t('issues.newIssue')}
+              </Button>
+            )}
           </>
         }
         count={issues.length}

@@ -396,25 +396,28 @@ function BurnupChart({ data }: { data: ProjectBurnupData }) {
           </li>
         ))}
       </ul>
-      <table className="sr-only">
-        <caption>{t('projects.burnup.ariaLabel')}</caption>
-        <thead>
-          <tr>
-            <th scope="col">{t('projects.burnup.dateHeader')}</th>
-            <th scope="col">{t('projects.burnup.scope')}</th>
-            <th scope="col">{t('projects.burnup.completed')}</th>
-          </tr>
-        </thead>
-        <tbody>
-          {pts.map(p => (
-            <tr key={p.date}>
-              <th scope="row">{fmt(p.date)}</th>
-              <td>{p.scope}</td>
-              <td>{p.completed}</td>
+      {/* `sr-only` goes on a wrapper: a table ignores its 1px width and widens the page. */}
+      <div className="sr-only">
+        <table>
+          <caption>{t('projects.burnup.ariaLabel')}</caption>
+          <thead>
+            <tr>
+              <th scope="col">{t('projects.burnup.dateHeader')}</th>
+              <th scope="col">{t('projects.burnup.scope')}</th>
+              <th scope="col">{t('projects.burnup.completed')}</th>
             </tr>
-          ))}
-        </tbody>
-      </table>
+          </thead>
+          <tbody>
+            {pts.map(p => (
+              <tr key={p.date}>
+                <th scope="row">{fmt(p.date)}</th>
+                <td>{p.scope}</td>
+                <td>{p.completed}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
     </div>
   );
 }

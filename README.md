@@ -300,8 +300,8 @@ Two long-running processes are required in production alongside the Next.js app:
 
 | Process                     | Command           | Wired into compose?  | Responsibilities                                                                                                 |
 | --------------------------- | ----------------- | -------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| **WebSocket server**        | `yarn ws:server`  | Yes — the `ws` service | Real-time sync fan-out (Redis Pub/Sub → connected clients), webhook retry sweep (every 30s), cycle auto-rollover, issue auto-close / auto-archive |
-| **YJS server** *(optional)* | `yarn yjs:server` | Yes — the `yjs` service, under the `collab` profile | Multi-cursor collaborative editing                          |
+| **WebSocket server**        | `yarn ws:server`  | Yes — the `ws` service | Real-time sync fan-out (Redis Pub/Sub → connected clients), webhook retry sweep (every 30s), cycle auto-rollover, issue auto-close / auto-archive, restoring editor text that was never saved |
+| **YJS server** *(optional)* | `yarn yjs:server` | Yes — the `yjs` service, under the `collab` profile | Multi-cursor collaborative editing; saves what is typed there and sends its webhooks and mention notifications, so it needs the same `.env` (Redis, SMTP, `APP_URL`) as the app |
 
 Both run from the same image as the app (which ships the TypeScript source and
 runs it via `tsx`), with the migrating entrypoint overridden so only the app

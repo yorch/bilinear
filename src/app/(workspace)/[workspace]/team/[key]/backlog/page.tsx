@@ -13,6 +13,7 @@ import { IssueListView, type ListGroupBy } from '@/components/issues/issue-list-
 import { LazyIssueDetailPanel } from '@/components/issues/lazy-issue-detail-panel';
 import { ALL_GROUP_OPTIONS, ListDisplayControls } from '@/components/issues/list-display-controls';
 import { ViewToggle } from '@/components/issues/view-toggle';
+import { TeamNotFound } from '@/components/layouts/workspace-not-found';
 import { type GanttItem, GanttView } from '@/components/roadmap/gantt-view';
 import { ConfirmDialog } from '@/components/shared/confirm-dialog';
 import { SyncErrorState } from '@/components/shared/sync-error-state';
@@ -42,6 +43,7 @@ import { buildIssueHref } from '@/lib/issue-nav';
 import { compareManualOrder } from '@/lib/issue-order';
 import { toast } from '@/lib/toast';
 import { cn, TOUCH_TARGET_SQUARE } from '@/lib/utils';
+import { canWriteToTeam } from '@/lib/viewer-team-roles';
 import { useStore } from '@/providers/store-provider';
 import type { IssueDetail, IssueLabel, IssueUser } from '@/types/issues';
 
@@ -92,10 +94,11 @@ const BacklogPage = observer(function BacklogPage() {
   const teamId = team?.id ?? null;
   const basePath = `/${workspace}/team/${teamKey}/backlog`;
 
-  const rawStates = teamId ? workflowStateStore.findByTeamId(teamId) : [];
+  const teamIssues = teamId ? issueStore.findByTeamId(teamId) : [];
+  const rawStates = teamId ? workflowStateStore.forIssues(teamId, teamIssues) : [];
   // Only the backlog-category states, so the grouped list never shows an
   // empty "In progress" header.
-  const backlogTypes = backlogStateTypes(rawStates);
+  const backlogTypes = backlogStateTypes(rawStates.filter(s => !s.archivedAt));
   const states = rawStates.filter(s => backlogTypes.has(s.type));
   const backlogStateIds = new Set(states.map(s => s.id));
 
@@ -106,8 +109,7 @@ const BacklogPage = observer(function BacklogPage() {
       return [];
     }
     const statePositionMap = new Map(states.map(s => [s.id, s.position]));
-    return issueStore
-      .findByTeamId(teamId)
+    return teamIssues
       .filter(i => backlogStateIds.has(i.stateId))
       .map(i => toIssueDetail(i, labelStore))
       .sort((a, b) => {
@@ -215,11 +217,7 @@ const BacklogPage = observer(function BacklogPage() {
   }
 
   if (!team) {
-    return (
-      <div className="flex flex-1 items-center justify-center text-sm text-muted-foreground">
-        {t('issues.teamNotFound')}
-      </div>
-    );
+    return <TeamNotFound />;
   }
 
   const csvExport = (
@@ -271,10 +269,12 @@ const BacklogPage = observer(function BacklogPage() {
               />
             )}
             <ViewToggle mode={viewMode} onChange={setViewMode} />
-            <Button onClick={() => uiStore.openCreateIssueModal()} size="sm" type="button">
-              <Plus className="h-3.5 w-3.5" />
-              {t('issues.newIssue')}
-            </Button>
+            {canWriteToTeam(team.id) && (
+              <Button onClick={() => uiStore.openCreateIssueModal()} size="sm" type="button">
+                <Plus className="h-3.5 w-3.5" />
+                {t('issues.newIssue')}
+              </Button>
+            )}
           </>
         }
         count={issues.length}

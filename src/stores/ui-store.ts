@@ -1,4 +1,6 @@
-import { action, makeObservable, observable } from 'mobx';
+import { action, makeObservable, observable, observableRef } from 'mobx';
+
+import type { IssueDraft } from '@/lib/issue-draft';
 
 const SIDEBAR_COLLAPSED_KEY = 'sidebar-collapsed';
 
@@ -20,6 +22,8 @@ export class UIStore {
   selectedIssueId: string | null = null;
   detailIssueId: string | null = null;
   createIssueModalOpen = false;
+  /** What the create modal opens with: an issue the server refused. */
+  createIssueDraft: IssueDraft | null = null;
   createTeamModalOpen = false;
   createProjectModalOpen = false;
   commandPaletteOpen = false;
@@ -34,6 +38,7 @@ export class UIStore {
       closeCreateTeamModal: action,
       closeShortcutHelp: action,
       commandPaletteOpen: observable,
+      createIssueDraft: observableRef,
       createIssueModalOpen: observable,
       createProjectModalOpen: observable,
       createTeamModalOpen: observable,
@@ -87,12 +92,14 @@ export class UIStore {
     this.detailIssueId = id;
   }
 
-  openCreateIssueModal() {
+  openCreateIssueModal(draft?: IssueDraft) {
+    this.createIssueDraft = draft ?? null;
     this.createIssueModalOpen = true;
   }
 
   closeCreateIssueModal() {
     this.createIssueModalOpen = false;
+    this.createIssueDraft = null;
   }
 
   openCreateProjectModal() {

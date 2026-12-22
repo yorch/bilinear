@@ -11,6 +11,7 @@ import { useTranslations } from '@/hooks/use-translations';
 import { gqlMutate } from '@/lib/graphql';
 import { USER_UPDATE_PROFILE_MUTATION } from '@/lib/graphql-queries';
 import { toast } from '@/lib/toast';
+import { uploadErrorMessage } from '@/lib/upload-error';
 import { getErrorMessage } from '@/lib/utils';
 import { useStore } from '@/providers/store-provider';
 
@@ -82,9 +83,13 @@ export const ProfileCard = observer(function ProfileCard() {
       form.append('file', file);
       form.append('purpose', 'avatar');
       const res = await fetch('/api/upload', { body: form, method: 'POST' });
-      const body = (await res.json().catch(() => ({}))) as { error?: string; url?: string };
+      const body = (await res.json().catch(() => ({}))) as {
+        code?: string;
+        error?: string;
+        url?: string;
+      };
       if (!res.ok || !body.url) {
-        throw new Error(body.error ?? t('settings.profile.avatarError'));
+        throw new Error(uploadErrorMessage(t, body, t('settings.profile.avatarError')));
       }
       await save({ avatarUrl: body.url });
     } catch (err) {

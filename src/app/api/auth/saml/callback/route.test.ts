@@ -3,15 +3,16 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { TEST_ORG, TEST_USER } from '@/test/fixtures';
 import type { MockPrismaClient } from '@/test/prisma-mock';
 
-const { prisma, parse } = await vi.hoisted(async () => ({
+const { prisma, parse, redis } = await vi.hoisted(async () => ({
   parse: vi.fn(),
   prisma: (await import('@/test/prisma-mock')).createMockPrisma(),
+  redis: { getdel: vi.fn(), publish: vi.fn(), set: vi.fn() },
 }));
 vi.mock('@/server/lib/prisma', () => ({ prisma }));
-vi.mock('@/server/lib/redis', () => ({ redis: { publish: vi.fn().mockResolvedValue(1) } }));
+vi.mock('@/server/lib/redis', () => ({ redis }));
 
 import { verifyAccessToken, verifyRefreshToken } from '@/server/lib/jwt';
-import { SamlService } from '@/server/services/saml.service';
+import { SamlParseError, SamlService } from '@/server/services/saml.service';
 import { mockSyncActionInserts } from '@/test/sync-action-mock';
 import { POST } from './route';
 
@@ -27,6 +28,14 @@ function callback(relayExtra: object = {}) {
   return POST(
     new NextRequest('http://localhost:3000/api/auth/saml/callback', { body: form, method: 'POST' }),
   ) as Promise<NextResponse>;
+}
+
+const targetOf = (res: NextResponse) => new URL(res.headers.get('location') as string);
+
+function expectNoSession(res: NextResponse) {
+  expect(res.cookies.get('access_token')).toBeUndefined();
+  expect(res.cookies.get('refresh_token')).toBeUndefined();
+  expect(db.authToken.create).not.toHaveBeenCalled();
 }
 
 describe('POST /api/auth/saml/callback', () => {
@@ -97,16 +106,118 @@ describe('POST /api/auth/saml/callback', () => {
     expect(db.organizationInvite.updateMany).not.toHaveBeenCalled();
   });
 
-  it('fails a test run whose assertion is not valid', async () => {
-    parse.mockRejectedValue(new Error('SAML response signature is invalid'));
+  it('counts settings as working only once they let a member in', async () => {
+    const worked = () =>
+      redis.set.mock.calls.filter(([key]) => String(key).startsWith('saml:worked:')).length;
+
+    db.organizationMember.findFirst.mockResolvedValue(null);
+    await callback({ test: true });
+    await callback(); // Refused: neither a member nor invited.
+    expect(worked()).toBe(0);
+
+    db.organizationMember.findFirst.mockResolvedValue({ id: 'm' });
+    await callback({ test: true });
+    expect(worked()).toBe(1);
+
+    db.organizationMember.findUnique.mockResolvedValue({ id: 'm', role: 'member' });
+    await callback();
+    expect(worked()).toBe(2);
+  });
+
+  it('sends a refused test run back to settings with the reason', async () => {
+    parse.mockRejectedValue(new SamlParseError('SAML response signature is invalid', 'signature'));
     const res = await callback({ test: true });
-    expect(res.status).toBe(400);
-    expect(await res.json()).toEqual({ error: 'SAML response signature is invalid' });
+    const target = targetOf(res);
+    expect(target.pathname).toBe('/acme/settings/security');
+    expect(target.searchParams.get('ssoTest')).toBe('signature');
+    expect(target.searchParams.get('ref')).toMatch(/^[A-Z0-9]{8}$/);
+    expectNoSession(res);
+  });
+
+  it('answers a refused sign-in with the login page and a reference, not the detail', async () => {
+    parse.mockRejectedValue(new SamlParseError('SAML response signature is invalid', 'signature'));
+    const res = await callback();
+    const target = targetOf(res);
+    expect(res.status).toBe(303);
+    expect(target.pathname).toBe('/login');
+    expect(Object.fromEntries(target.searchParams)).toEqual({
+      org: 'acme',
+      ref: expect.stringMatching(/^[A-Z0-9]{8}$/),
+      sso: 'failed',
+    });
+    expectNoSession(res);
+  });
+
+  it('sends a resubmitted answer to where the first one was going', async () => {
+    parse.mockRejectedValue(new SamlParseError('already used', 'used'));
+    const target = targetOf(await callback());
+    expect(target.pathname).toBe('/login');
+    expect(Object.fromEntries(target.searchParams)).toEqual({
+      next: '/acme/inbox',
+      org: 'acme',
+      sso: 'used',
+    });
+  });
+
+  it.each([
+    ['no relay state', undefined],
+    ['junk relay state', 'junk'],
+    ['a relay state that is not an object', Buffer.from('null').toString('base64url')],
+    ['no workspace', Buffer.from('{}').toString('base64url')],
+  ])('answers %s with the login page', async (_what, relay) => {
+    const form = new FormData();
+    form.append('SAMLResponse', 'signed');
+    if (relay) {
+      form.append('RelayState', relay);
+    }
+    const res = await POST(
+      new NextRequest('http://localhost:3000/api/auth/saml/callback', {
+        body: form,
+        method: 'POST',
+      }),
+    );
+    const target = targetOf(res as NextResponse);
+    expect(target.pathname).toBe('/login');
+    expect(target.searchParams.get('sso')).toBe('failed');
   });
 
   it('refuses a suspended workspace', async () => {
     db.organization.findUnique.mockResolvedValue({ ...TEST_ORG, suspendedAt: new Date() });
-    expect((await callback()).status).toBe(404);
+    expect(targetOf(await callback()).searchParams.get('sso')).toBe('failed');
     expect(parse).not.toHaveBeenCalled();
+  });
+
+  describe('with a configuration that is not enabled', () => {
+    beforeEach(() => {
+      db.samlConfiguration.findUnique.mockResolvedValue({ enabled: false, jitProvisioning: true });
+      db.organizationMember.findUnique.mockResolvedValue({ id: 'm', role: 'owner' });
+      db.organizationMember.findFirst.mockResolvedValue({ id: 'm' });
+      redis.getdel.mockResolvedValue(null);
+    });
+
+    it.each([
+      ['a sign-in', {}],
+      ['a test flag anyone can write', { test: true }],
+      ['a made-up permission', { test: 'made-up' }],
+    ])('refuses %s', async (_what, relay) => {
+      const res = await callback(relay);
+      expect(targetOf(res).searchParams.get('sso')).toBe('failed');
+      expect(parse).not.toHaveBeenCalled();
+      expectNoSession(res);
+    });
+
+    it("refuses another workspace's permission", async () => {
+      redis.getdel.mockResolvedValue('another-org');
+      expect(targetOf(await callback({ test: 'n' })).searchParams.get('sso')).toBe('failed');
+      expect(parse).not.toHaveBeenCalled();
+    });
+
+    it("runs an owner's test, and still signs nobody in", async () => {
+      redis.getdel.mockResolvedValue(TEST_ORG.id);
+      const res = await callback({ test: 'nonce' });
+      expect(redis.getdel).toHaveBeenCalledWith('saml:test:nonce');
+      expect(targetOf(res).searchParams.get('ssoTest')).toBe('member');
+      expectNoSession(res);
+    });
   });
 });

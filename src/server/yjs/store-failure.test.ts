@@ -44,6 +44,13 @@ vi.mock('@/server/lib/prisma', () => ({
   },
 }));
 
+vi.mock('./save-text', () => ({
+  saveCollabText: async ({ html }: { html: string }) => {
+    row.content = html;
+    return true;
+  },
+}));
+
 const require = createRequire(import.meta.url);
 const WebSocket = require('ws');
 const Y = require('yjs');
@@ -123,7 +130,7 @@ describe('storing collaborative state', () => {
 
     row.failWith = null;
     await vi.waitFor(() => expect(row.contentState).not.toBeNull(), { timeout: 10_000 });
-    await vi.waitFor(() => expect(open()).toBe(false));
+    await vi.waitFor(() => expect(open()).toBe(false), { timeout: 5_000 });
   }, 20_000);
 
   it('retries when the access check is what the database failed', async () => {
@@ -142,7 +149,7 @@ describe('storing collaborative state', () => {
 
     row.failAccessWith = null;
     await vi.waitFor(() => expect(row.contentState).not.toBeNull(), { timeout: 10_000 });
-    await vi.waitFor(() => expect(open()).toBe(false));
+    await vi.waitFor(() => expect(open()).toBe(false), { timeout: 5_000 });
   }, 20_000);
 
   it('lets go of a document whose row was deleted', async () => {

@@ -17,6 +17,329 @@ Conventions elsewhere live in [`PATTERNS.md`](PATTERNS.md); open findings live i
 
 ---
 
+## Recently shipped (2026-12-22, second round after the browser validation)
+
+The rest of what eight validators found while using a production build as different
+people: every critical and high finding, the medium ones, and the small ones that
+were cheap. Nine fixers, then fresh reviewers of the combined diff, then another
+browser pass.
+
+Decided for it: invitations carry teams and members may join public teams; a
+project whose teams are all private is visible only to those teams, its lead and its
+members; a public team is readable from outside it and writable only from inside.
+
+**Deploying:** two additive migrations. Restart the WebSocket and Yjs servers with
+the web app; they share the new rules and message fields. The Yjs server now needs
+`REDIS_URL`, and SMTP to send mention mail.
+
+### Editor, documents, comments
+
+- An unreachable or slow collaboration server no longer shows an existing text as empty, and typing no longer overwrites it. Until the room answers, the stored text is shown read-only; after 4s (at once when offline) it becomes editable on its own, with a notice, and is merged into the room when that answers.
+- Rooms are filled by one client at a time, and a client holding a document from before a rebuild is turned away and merges instead, so text is neither lost nor doubled.
+- `descriptionBase` / `contentBase`: text written without the room is merged on the server under the row lock, per top-level block. A block rewritten by both sides is kept twice, theirs first.
+- Opening an issue or document no longer saves it; edits made by others are not saved again by everyone watching.
+- Documents of a team the viewer cannot write to are view-only.
+- Comments and reactions refresh live. Unposted comments and replies are kept per issue. Ctrl/Cmd+Enter posts. Quote reply takes the focus. A failed offline post says so.
+- Boxes can be ticked in a description without opening it. Sub-issues made from a comment get the team's default state instead of Triage.
+- Links without a scheme get https, Markdown blocks paste as blocks, `- [ ] ` starts a checklist, carets show names, the caret starts at the end.
+- Workspace Docs is in the sidebar, has a New document button and shows each document's team or project.
+
+**Traps**
+- An unsynced `Y.Doc` is empty; never read, save or seed from it.
+- TipTap's `insertContent(..., { applyPasteRules: true })` throws when the HTML is longer than the document. Use `view.pasteHTML`.
+- StarterKit appends a trailing paragraph to any first transaction; the root transaction's `docChanged` tells an edit from that.
+- Caret colours must be literal hex.
+
+### Creating issues and working offline
+
+- **Edits to an issue created offline survive.** The optimistic row used a `temp-` id while the create sent another UUID. Row and create now share one client UUID; the store's match-by-title placeholder removal is gone (it could also remove a second unsaved issue with the same title). Temp ids no longer reach the server (they caused uuid cast errors).
+- **A refused create gives the text back.** The toast stays and offers "Edit and retry", which reopens the dialog filled in, on the same team. Works for creates replayed after a reload. The queue drops writes to a row whose create was refused and folds their fields into the draft. Trap: the text lives in the toast, so a reload while it is showing loses it.
+- **Rollback restores only the changed fields.** A whole-row snapshot taken before the server numbered the issue put `ENG-…` back.
+- **`/issue/ENG-5` links open**, in any case, and by an identifier from before a team move, from the store or cold. Mutation responses omit `previousIdentifiers`, so the store carries it over.
+- **New issue on a team you can't write to says where the issue will go.**
+- **Opening another page offline is refused with a message** (`use-offline-navigation.ts`). Issue panel, editor and palette chunks load on idle, so every session now downloads them even if unused (size not measured).
+- **Offline shows at once**, not when the socket heartbeat times out.
+- **A closed tab's queue goes out from any open tab.** Tabs announce themselves over BroadcastChannel; watchers hold the tab lock in shared mode so they are not mistaken for its owner.
+- **Back closes the issue panel.** Opening pushes a history entry marked with the issue id; closing goes back, so no duplicates pile up. Back from another page reopens the panel.
+- Templates in the create dialog come from the store, so opening it offline shows no error. Failed panel sections reload on reconnect. Refused edits name the issue and field. Unsaved issues have the pending dot. Due date has an icon and Estimate a label.
+
+### Invitations, teams and removal
+
+- **Invitations carry teams.** The inviter picks them in settings and in onboarding (first team preselected). Accepting by link, from onboarding, or through SSO adds the memberships and announces each one. A team deleted or archived meanwhile is skipped. Settings also takes several addresses at once, shows the teams on a pending invitation, and can send it again.
+- **`teamJoin`**: a workspace member joins a public team themselves. Guests are refused; a private team answers like a missing one. The Join button is on every page of a team, on its issues, and in the New issue dialog when the viewer has no team to write to.
+- **A public team's issues are readable from outside the team**, comments, reactions, relations, files and activity included. Writes still need membership: controls are hidden or disabled, and list edits explain themselves instead of snapping back. `requireTeamReader` / `requireIssueReader` are the read gates. Uploading to an issue now needs membership of its team; visibility used to be enough.
+- **The emailed sign-in link keeps the destination** (`EmailLoginInput.next`), so an invitation or deep link survives another browser. Same-origin paths only.
+- **Removal and suspension take effect at once** on the sync socket instead of within 60 s. `/no-access` says whether the person was removed, or the workspace is suspended or closed. Outsiders get one answer whether or not the workspace exists, so unknown URLs no longer silently open someone's own workspace.
+- **Suspended accounts are told so**, only after the code, OAuth exchange or refresh token is verified, so an address cannot be probed.
+- Onboarding shows which account is signed in and lists invitations waiting for it. An accepted invitation link offers "Open workspace". `/verify` moves on when already signed in as that address. A code pasted with spaces works. The invited address is prefilled at sign-in.
+- Admins are not offered the Owner role; granting or taking ownership asks first.
+
+**Migration**
+
+`20261222120000_invite_teams`: `organization_invites.team_ids uuid[] NOT NULL DEFAULT '{}'`.
+
+**Traps**
+
+- `team_member_roles` rows outlive a membership. `joinTeams` keeps a former team guest a guest and does not restore a former team admin.
+- Workspace guests invited to a team get team role `member`, like anyone added by hand; that is what lets them create issues.
+- `/verify` must not redirect an SSO-bound session: signing in by email is how that person gets out of the one workspace.
+- `isOffTeam` is false until roles have loaded, so controls do not flicker for members.
+
+### Projects behind private teams
+
+- **A project whose every team is private is now hidden** from people on none of
+  those teams, except its lead and members. Before, its name, updates and
+  documents went to the whole workspace. A project with a public team, or no
+  team, is still visible to all. Admins and owners follow the same rule, as they
+  already do for a private team's issues.
+  `SyncVisibility.hiddenProjectIds` is resolved once per request/socket (one
+  extra query, only in workspaces where a private team hides something from the
+  people being asked about) and read by GraphQL, bootstrap, delta, WebSocket,
+  collaborative editing, files, favourites, document-mention notifications,
+  initiatives, burn-up, health rollups and insights.
+- **It updates live.** A hidden project reaches clients as `D { hidden: true }`
+  and they reload; one that becomes visible also reloads. Turning a team private
+  or public re-sends its projects.
+- **Nobody is stranded.** Changing a project's teams so that it would hide from
+  the person doing it adds them as a project member. Creating a project in a
+  private team you cannot see is refused like a missing team.
+- **Webhooks:** `project.*` for a private-only project goes only to hooks scoped
+  to its teams.
+- **Counts follow the viewer**: progress, scope, history and
+  burn-up count the issues the viewer can see, like the list next to them.
+  Stored `Initiative.progress` is one number for everyone, so it counts only
+  what everyone can see.
+- a hidden issue answers "Issue not found", like one that never existed.
+- workspace guests archive and restore only their own documents, in the
+  server and in the UI.
+- the roadmap slug pattern is valid under the `v` flag.
+- the initiative page lists, links and unlinks projects.
+- the public roadmap payload carries slug, title and description only;
+  the GraphQL page returns the new `PublicRoadmapInfo`.
+
+**Traps**
+
+- Read the scope AFTER the bootstrap cursor and AFTER a delta page, never
+  before: a change committed in between would be neither applied nor replayed.
+  Both routes pass a function for that reason.
+- Archived private teams still hide their projects.
+- Removing a project's last team makes it visible to the whole workspace.
+- An issue keeps its bare `projectId` when the project is hidden.
+- `createMockPrisma().project.findMany` defaults to `[]`, because every scope
+  with a hidden team queries it.
+- `project-visibility.db.test.ts` needs `PROJECT_TEST_DB`; CI sets it. A new
+  channel that carries a project needs a row there.
+
+### Workflow states, cycles, team settings
+
+- **Archiving a workflow state moves its issues.** `workflowStateArchive(id, moveToStateId)` refuses while any issue (archived ones included) is in the state and no target is given; `workflowStateUsage(id)` feeds the dialog's count. The move, history rows, SyncActions and the archive commit together, 500 issues per statement. Same rules as a normal state change: completion/cancel dates are kept when both states are of the same type, otherwise set or cleared. Webhooks fire per issue; no notifications and no automation.
+- **Issues already stranded in archived states** are shown under that state's name in the list, board, backlog and team analytics, and can be moved out. Bootstrap ships such states, and the migration re-announces them so warm caches learn of them. Pickers never offer an archived state.
+- **Workspace guests cannot change team configuration**, even with team role `member`: `requireTeamConfigAccess` guards workflow states, labels, templates, custom fields and cycles. The controls are hidden or disabled in the UI. Creating issues is untouched.
+- **Completed cycles keep their record.** Rollover stores `CycleStats` in `cycles.completion_snapshot` before moving issues out; progress, burndown, velocity and scope metrics read it. A second rollover keeps the first record and completion date.
+- **Scope metrics add up.** Planned (first 24 h) + added later + carried over = total. Carried over counts issues still in the cycle, by id (`cycles.carried_issue_ids`).
+- **Duplicate state and label names are refused** ignoring case and surrounding spaces. Existing duplicates stay editable.
+- **Unsaved team settings** hold a click on any in-app link (`useUnsavedChangesGuard`).
+- New cycle form starts on the first free range and names the cycle that is in the way. Cycle ends are shown as the last day, not the exclusive midnight. Charts mark a lone first-day point.
+- Org admins can create workspace labels from a team's label settings; other people no longer see edit/archive on them.
+- Team role "Admin" is no longer offered (it granted nothing); stored values display as Member.
+- Delete-team copy says the issues are archived, which is what happens.
+
+**Migration**
+
+`20261222130000_cycle_completion_record`: two additive columns on `cycles`, plus the SyncActions above.
+
+**Traps**
+
+- A new cycle statistic must go through `src/server/lib/cycle-stats.ts`, or it forgets what was carried over.
+- `carryover_count` must not be displayed directly.
+- Days in cycle stats are 24 h windows from `startsAt`, not UTC days.
+
+### Issue lists, board, menus
+
+- **One placement for every dropdown.** Panels were positioned inside their trigger's box, so scrollers, table cells and transformed ancestors clipped them. `usePopoverPlacement` (replaces `usePopoverFlip`) puts the panel in the browser's top layer and picks the side, edge and maximum height; it follows scrolling and resizing. `SimpleSelect` lost its `placement` prop. Checked in Chromium at 1280 and 375 px, inside clipped, transformed and scrolling parents.
+- **`SimpleSelect` announces its value** ("Role: Admin") and shows a focus ring.
+- **Dragging on a large board.** Columns over 40 cards mount only what is near the viewport, and cards are memoised. 1,500 issues, 25-step drag: 11.3 s to about 1.2 s, longest frame 1,146 ms to about 115 ms, 43,292 DOM nodes to 1,921. At 60 issues it is not faster (946 ms before, 1,373 ms after, one noisy run each).
+- **Drag announcements** name the issue, column and position, in English and Spanish, instead of internal ids.
+- **Saved views** use the board order as their base, leave triage issues out unless the view filters for a triage status, and can be renamed, described and shared after saving ("Edit view" replaces "Rename").
+- **Relations:** choosing the relation type no longer closes the form.
+- **Focus:** "Add sub-issue" takes the cursor and stays open for the next one; typed panels of the issue menu focus their field; closing the menu or its delete dialog returns to the button.
+- **`I` and Cmd/Ctrl+`.`** work on a selected row and in the side panel, not only on the full page.
+- **Cycle pickers** list active, upcoming, then past, with dates. The cycle list wraps on phones.
+- **Archived issues** say so when opened, with Unarchive there and in the menu.
+- **Command palette** offers only the settings pages the viewer's role can open.
+- **Workspace switcher** goes to the other workspace's start page; the same path there was usually "not found".
+- Bulk "Remove label"; a New issue button in empty lists and boards; toasts at the bottom left; "Manual" order is now called "Board order"; chart data tables no longer widen the page; label names are visible in a row's open label menu; the shortcut help scrolls by keyboard; the date picker does not raise the phone keyboard; dark muted text went from 0.68 to 0.69 lightness for contrast on selected rows.
+
+**Traps**
+
+- Do not put `top-full`, `bottom-full` or `left-0` in a `panelClassName`; pass `align`.
+- jsdom has no Popover API and no layout, so placement is only unit-tested as arithmetic. Check panel changes in a browser.
+- Row styles that trim a property cell must target `[aria-haspopup]`: the open panel is inside the cell and contains buttons.
+- `VirtualCards` always keeps the dragged card mounted; unmounting it ends the drag.
+- A field that should take focus in a menu panel needs `data-autofocus`, not `autoFocus`.
+
+### Notifications and the hydration error
+
+- Mentions in issue descriptions (create and update) and documents notify each newly added person once. The before/after diff picks new mentions, and an advisory lock plus a "already told" check stops autosave repeats. Only people who can see the item are told; 50 per save at most. Document mentions are `ISSUE_MENTIONED` rows with `issueId` null and `data.documentId`, so no schema change.
+- A mentioned subscriber gets one notification, the mention (Priority). Mentions are written first and those people are left out of the subscriber fan-out.
+- Every notification write creates a SyncAction carrying `userId`; the ws server and delta sync already narrow `Notification` to its owner. The badge updates live. The store ignores a payload older than the row it holds.
+- Inbox opens on a lane that has something, chosen once at load; comment excerpts; J/K move, Enter opens. Opening an issue marks its notifications read (`notificationMarkIssueRead`), snoozed ones excepted.
+- Mails: the notification footer is only on notification mails; document mention mail added.
+- Hydration error #418. Cause: the page streams in behind the workspace guard's queries and hydrates as its own Suspense boundary, after the layout. `afterHydration` waited for `load` plus an idle slot of at most 1 s, and the notification fetch did not wait at all, so the stores could fill first and the page's first render no longer matched its HTML. Now `PageHydrated`, rendered inside that boundary, releases the callbacks; the notification fetch and `setCurrentUserId` wait too.
+  Measured on a production build, same script (8 routes, cold and warm, 1x/2x/4x CPU): 21 of 260 loads before, 0 of 260 after; 0 of 218 more on inbox, team, projects and docs, part of them on a slow network. The mismatches caught before were on inbox and team; the other reported pages share the mechanism but were not caught failing here.
+
+**Traps**
+- `PageHydrated` must stay inside the boundary of `(workspace)/loading.tsx`. A new `loading.tsx` deeper in the tree makes a second boundary that it does not cover.
+- If no page ever reports, callbacks run after 30 s.
+- With several people in one document each client saves it, so a mention's actor can be another editor.
+
+### SSO, SCIM and the platform console
+
+**SAML**
+- assertions are read from a namespace-aware DOM instead of regular expressions, so IdPs with other prefixes (or none) work and `&amp;` is decoded. Still exactly one assertion, signature and reference, exact algorithm URIs, claims only from the verified element. Trap: never read a claim from the surrounding document.
+- every SAML failure returns to /login (or settings, for a test) with a reason and a reference code that is also logged. Links start at `APP_URL`; `req.url` is `0.0.0.0` in a container.
+- an owner can test SSO while it is still disabled. Single-use nonce, own session only, never creates a session. Enforcement needs a sign-in or test that worked with the current settings within 30 days (kept in Redis; if Redis is flushed, test again).
+- certificate accepted as PEM or bare base64, validated on save, expiry shown; errors sit on the field. Metadata URL field removed (nothing read it).
+- an SSO-bound session no longer offers "Create workspace"; the bound page links back.
+
+**Console**
+- Restore works on archived workspaces. It undoes one lock at a time (un-archives first, an earlier suspension stays) and refuses, unlogged, when there is nothing to undo.
+- tenant limits are `SettingRow`s at org scope. One row is written per edit, each with a reset. `platformTenantUpdateLimits` and its input are gone. `settingSet/Clear/settings` let a real platform admin name another org; the change is broadcast to and logged in that org, plus the platform log.
+- audit rows show localized action, target name, setting with old and new value, suspension reason, expandable metadata; keyset cursor. Secrets cannot appear: they are env-only and `ConfigService.set` refuses them.
+- every GraphQL mutation made while impersonating is logged in both logs with both identities (field names only). Yjs typing and uploads are not GraphQL and are not logged; the banner says so.
+- non-UUID ids are "not found"; `/admin/<unknown>` is a 404 inside the console. archived figure, totals add up. suspend dialog is destructive and states the effect.
+
+**SCIM**
+- changes the directory makes are in the workspace audit log. `displayName` sets the name; discovery endpoints and a SCIM 404 for unknown paths; a user this directory removed reads as `active: false`. Trap: that is decided from the audit trail, so pruning audit rows turns it back into a 404.
+
+**Configuration**
+- `bounds` on a string knob limits its length; `branding.appName` is 1-60, trimmed. plain wording for sources, range shown up front, whole-number check in the field, one submit on Enter.
+
+### Workspace administration
+
+- Workspace logo works: `purpose=logo` upload (owner/admin, avatar types and 2 MB cap), key prefix `logo-`, readable only while a workspace names it as `logoUrl` and only by that workspace's members; shown in the workspace switcher and settings. A replaced or removed logo's row and file are deleted. Trap: `organizationUpdate` refuses an `/api/uploads/` URL that is not the caller's own logo upload, otherwise naming someone else's file would expose it.
+- Audit: API key create/revoke, workspace rename/URL/logo, automation create/update/enable/disable/delete, CSV and GitHub import, webhook redeliver. The filter no longer offers auth.login_failed, project.created, project.deleted, settings.security_changed (nothing writes them).
+- CSV import: semicolon files; empty, header-only, binary and unclosed-quote files refused with a reason; `csvImportCheck` warns about unknown priority/assignee/status before importing; skipped rows listed with spreadsheet row number and reason; first rows previewed; the file is cleared after import. `CsvImportResult.errors` is now objects `{row, code, message}`.
+- Automations: rules can be edited; list shows values and where a rule can apply; a rule that applies nothing is not counted as a run; execution order matches list order; rule queries are owner/admin only.
+- Members on import/export: export shows an admins-only note; CSV/GitHub import stays (the server allows team members) but offers only teams they can write to.
+- Read-only API key mutation and foreign origin answer 403; URL-change copy says old links redirect; AI toggle disabled when no provider (`aiConfigured` query); JSON export has names, labels and bounded comments; webhook deliveries have Refresh and Redeliver (same delivery id).
+
+### Retest: first editor after a page load, and Back
+
+- TipTap destroys an editor that has not mounted within a millisecond of being created and makes another. With `immediatelyRender` the first effects still held the destroyed one and threw, so the first issue or document opened after a load usually crashed. Effects check `isDestroyed`.
+- Back left the issue panel open: Next's own `popstate` listener re-renders first, and a listener replaced during an event never hears it. Ours is added once.
+
+### Retest: text that was never saved, board, menus
+
+**Typed text no longer depends on a blur.** `Issue.description` and
+`Document.content` were written only when an editor lost focus (documents: 1s
+after typing), so a reload, closed tab or crash left the text in the Yjs state
+alone, invisible to search, sync, email and everybody not in the room. Now:
+- the Yjs server saves what a room holds (5s idle, 60s at most, and when the room
+  empties), merged from the HTML the room started from;
+- a client saves on hide and close, and after a 3s pause only when the room does
+  not have the text (alone, or collaboration off);
+- a sweep in the ws server restores rows that are already stale, also with
+  collaboration off.
+
+Why the server: every client in a room would otherwise save the same text at each
+pause, including other people's edits.
+
+**Traps**
+- `src/server/yjs/render-html.ts` must list the same extensions as
+  `tiptap-editor.tsx`. A test compares them. Unknown content throws and stays unsaved.
+- The Yjs server now needs Redis. Deploy web, ws and yjs together.
+- A room stays in memory until its text is saved.
+- The first sweep after a deploy reads every row that has a Yjs state.
+- Restored text is quiet: synced, no notification, no webhook.
+
+**Board.** Dropping a card no longer scrolls to the top (dnd-kit's drop animation
+scrolled it into view). Column headings stick; for that the pane now scrolls
+sideways too, not the board. Left/Right in a keyboard drag go to the next column.
+
+**Menus.** Tab out of a popover, select or the issue menu closes it. Escape clears
+a selection made with checkboxes. The filter form takes and returns the focus.
+Dates use the order of the locale ("23 dic").
+
+### Retest: projects, access, planning
+
+- **Changing a project's teams asks before it publishes.** Removing the last private team, or adding a public one to a private-only project, showed it to everyone without a word. The properties panel now asks and says who will see it, has a standing "Visible to ..." line, and mentions private teams the viewer can't see (`Project.hiddenTeamCount`: a number, never a name).
+- **Lost access also clears copied text.** Favourites and inbox excerpts are server-made lists that carry other rows' names; the sync stream never cleaned them. `useVisibilityRefresh` refetches when a row they point at leaves the stores or after a snapshot reload (`syncStore.snapshotCount`). Trap: a snapshot reload empties the pools before it refills them, so the hook waits 100 ms before it judges.
+- **Controls wait for the viewer's team roles.** `canWriteToTeam` is false and the issue page read-only until the first lookup ends; a failed lookup counts as "may write" and the server decides. Trap for tests: a component test that never loads roles sees no write controls; call `loadViewerTeamRoles([])` with a mocked answer.
+- **Team analytics** can be read by workspace members outside a public team (`requireTeamWideReader`); guests of either kind are refused and see an explanation instead of failed cards.
+- **History names archived statuses** (`IssueActivity.oldStateName` / `newStateName`).
+- **`/no-access` wipes the cached workspace** from the browser (`ForgetWorkspace`).
+- **Landing team** is the first one the viewer is on. One "Team not found" page for all team routes, which says the team may be private.
+- **Admin-only pages follow a promotion live** (`useRetryOnRoleChange`).
+- Spanish: "incidencia" is now "tarea" everywhere.
+- Decision: owners may see a private team's name in totals and on projects they can open, but nothing links there.
+
+### Retest: administration
+
+- **Restored workspace opens again.** A session re-issued during a suspension has no org, and the `[workspace]` guard offered a "switch" with a dead sidebar. It now renews the session (`GET /api/auth/refresh`) when the claim's org isn't usable. Trap: `/login` sends a signed-in visitor back to `next`, so a failed renewal (`?renewal=failed`) must render the form or the three redirect in a circle; without a refresh cookie the switch prompt stays.
+- **Enforced SSO can't be changed silently.** Changing URL, entity ID, certificate or email attribute while enforced is refused (`enforced_change_untested`) unless those settings have signed a member in, or `untestedConfirmed: true`. The page asks, with the number of people affected. `connectionProven` (null when Redis is down) drives a standing notice. Confirming never bypasses the test when switching enforcement on.
+- **IdP "sign-in failed" answers** (StatusCode) are reported as that, not as "not signed".
+- **CSV import** maps common column names (EN/ES), lists unused columns, warns about a likely status column, reads tabs, UTF-16 and Windows text (with a note), counts only rows that will import, and stays disabled when the file was refused. `src/lib/csv-mapping.ts`.
+- **Shell can't be scrolled away.** Base-layer rule: every `overflow-*-auto` element is `position: relative`. Trap: author CSS beats the browser's own `dialog`/`[popover]` positioning at any specificity, so both are excluded.
+- **Uploads go by content.** png/jpg/gif/webp/pdf are checked by signature and stored under their real type. SVG is not checked (always served as a download).
+- Smaller: invitation limit names the real number; Redeliver fits, reports the outcome, no skeleton flash; suspension reason wraps and is capped at 500; AI model names at 100; AI limit has its own message; audit log says what changed for SAML and rules, names the impersonating admin and refused actions, SCIM roster rows carry the team name; deleted teams not counted on the tenant page.
+
+### Retest: coming back together, caret, images
+
+- **Merging per item, with an owner.** Text that comes back to a room was merged by
+  top-level block and counted everything on the screen as this person's. Two people
+  ticking boxes doubled the list; a colleague's paragraph was doubled when only an
+  older version of it was on my screen. Now lists, quotes and tables merge inside
+  (`rich-text-merge.ts`), a copy I never typed in gives way to the room's version
+  (`BlockHistory`), returning clients merge one after another (server hands out
+  turns), and the base moves on when the server says the HTML column has the text.
+  Trap: not earlier. Text that is only in the room is lost with it, and a base that
+  had it would read the loss as a deletion.
+- **The caret** is mapped by paragraph and letter, not by number, and the live editor
+  replaces the plain one in one synchronous step. With `setTimeout` focus a key was
+  lost in between, or landed in somebody else's paragraph.
+- **Typing works from the first moment.** The text used to be locked until the room
+  answered, which swallowed keys. It is usable at once; what was typed goes into the
+  room when it answers. In the first 30 s it goes into the room's version of the same
+  paragraph; later both versions stay.
+- **`@tiptap/y-tiptap` 3.0.12 is patched** (`.yarn/patches`): a colleague's Enter moved
+  my caret from my empty line to theirs. 3.3.3 has the same fault. Drop the patch only
+  if `live-caret.test.tsx` passes without it.
+- **Images.** `data:` images were dropped on load and deleted by the next save
+  (`allowBase64`). Documents had no upload parent, so theirs were inline; they are
+  uploaded now, the key names the document (`doc-<id>-…`), no migration. Inline is left
+  for unsaved texts and failed uploads, only while the text stays under 100,000
+  characters.
+- **Content the editor does not know** (an iframe from the API) stays as a placeholder
+  instead of being deleted. A room with nodes from a newer version locks an older tab
+  with a request to reload.
+- **A line somebody is writing is never replaced by an older copy of it.** With three
+  people a stale screen could take a colleague's line for its own earlier text and drop
+  it, drop my just begun line because the stored text once had the same letters, or
+  take a new line "c" for the start of an outdated "c170 …". Carets are announced later
+  than the text, so a block also counts as occupied where its writer last added something.
+  Trap: the fuzz's random generator had overflowed into short cycles and missed this.
+- **Leaving the page keeps the last edit.** The save made on reload or close went
+  through IndexedDB, which a closing page never finishes; the queue now also keeps each
+  write in localStorage until IndexedDB has it. Documents no longer save live text from
+  the client: that overwrote what others had stored in the meantime. The server saves
+  documents after 1 s of quiet (issues: 5 s) so read-only viewers still see edits soon.
+
+Trap for tests: HTML loses the spaces at the end of a paragraph, so a restored line may
+differ from the same line on the screen by just that. The merge must still keep one of
+the two; the fuzz now trims at random.
+
+**From the review of it**
+- Merging HTML nested without end took cubic time (7.5 KB froze the server for 49 s). Beyond 16 levels blocks merge whole.
+- Leaving a description in a live room asks the Yjs server to save (`COLLAB_SAVE_REQUEST`) instead of writing the HTML itself: only the server knows which stored text is its own.
+- The record of who typed what is limited by size, not by node count: each key in a long list is a new version of the whole list.
+
+### Retest: offline preload
+
+- A preload has to use the same `import()` expression as the component: each one is compiled to its own loader with its own chunks, so the editor was never fetched ahead and opening an issue offline crashed in a fresh browser. One loader per module in `src/lib/lazy-chunks.ts`; a test forbids a second. "Try again" reloads the page after a failed chunk, because React keeps the failure.
+
+---
+
 ## Recently shipped (2026-12-22, fixes from the browser validation)
 
 Eight validators used a production build as different people. These could not

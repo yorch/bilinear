@@ -33,11 +33,13 @@ import { SimpleSelect } from '@/components/ui/select';
 import { RowsSkeleton } from '@/components/ui/skeleton';
 import { useDocumentTitle } from '@/hooks/use-document-title';
 import { useFormatters } from '@/hooks/use-formatters';
+import { ORGANIZATIONS_CHANGED_EVENT } from '@/hooks/use-organization-switch';
 import { useRetryableFetch } from '@/hooks/use-retryable-fetch';
 import { useTranslations } from '@/hooks/use-translations';
 import { gqlMutate, gqlQuery } from '@/lib/graphql';
 import { type OrganizationPlanLimits, PLAN_LIMIT_FIELDS } from '@/lib/plan-limits';
 import { toast } from '@/lib/toast';
+import { uploadErrorMessage } from '@/lib/upload-error';
 import { finalizeUrlKey, isReservedUrlKey, sanitizeUrlKeyInput } from '@/lib/url-key';
 import { cn, getErrorMessage, TOUCH_ROW, TOUCH_TARGET } from '@/lib/utils';
 import { useStore } from '@/providers/store-provider';
@@ -74,6 +76,10 @@ const ORGANIZATION_UPDATE_MUTATION = `
       organization { id name logoUrl urlKey }
     }
   }
+`;
+
+const AI_CONFIGURED_QUERY = `
+  query AiConfigured { aiConfigured }
 `;
 
 const AI_SETTINGS_UPDATE_MUTATION = `
@@ -214,6 +220,13 @@ const WorkspaceSettingsPage = observer(function WorkspaceSettingsPage() {
   const [savingAi, setSavingAi] = useState(false);
   const [confirmingRotate, setConfirmingRotate] = useState(false);
 
+  // Null until known: a toggle that works is not disabled while this loads.
+  const { data: aiConfigured } = useRetryableFetch<boolean | null>(
+    async () => (await gqlQuery<boolean | null>(AI_CONFIGURED_QUERY, {}, 'aiConfigured')) ?? null,
+    [],
+    null,
+  );
+
   async function toggleAi(enabled: boolean) {
     setSavingAi(true);
     // Optimistic — revert on error.
@@ -259,6 +272,7 @@ const WorkspaceSettingsPage = observer(function WorkspaceSettingsPage() {
     try {
       await gqlMutate(ORGANIZATION_UPDATE_MUTATION, { input: { name: trimmed } });
       setOrg(prev => (prev ? { ...prev, name: trimmed } : prev));
+      window.dispatchEvent(new Event(ORGANIZATIONS_CHANGED_EVENT));
       toast.success(t('settings.workspace.orgUpdated'));
     } catch (err) {
       toast.error(getErrorMessage(err, t('settings.workspace.orgUpdateError')));
@@ -289,20 +303,20 @@ const WorkspaceSettingsPage = observer(function WorkspaceSettingsPage() {
   async function updateLogo(logoUrl: string | null) {
     await gqlMutate(ORGANIZATION_UPDATE_MUTATION, { input: { logoUrl } });
     setOrg(prev => (prev ? { ...prev, logoUrl } : prev));
+    window.dispatchEvent(new Event(ORGANIZATIONS_CHANGED_EVENT));
     toast.success(t('settings.workspace.orgUpdated'));
   }
 
   async function uploadLogo(file: File) {
     setUploadingLogo(true);
     try {
-      // Same endpoint the issue attachments use; without an `issueId` the file
-      // is stored against the org and only the URL comes back.
       const form = new FormData();
       form.append('file', file);
+      form.append('purpose', 'logo');
       const res = await fetch('/api/upload', { body: form, method: 'POST' });
       if (!res.ok) {
-        const err = (await res.json().catch(() => ({}))) as { error?: string };
-        throw new Error(err.error ?? t('settings.workspace.logoUploadError'));
+        const err = (await res.json().catch(() => ({}))) as { code?: string; error?: string };
+        throw new Error(uploadErrorMessage(t, err, t('settings.workspace.logoUploadError')));
       }
       const data = (await res.json()) as { url?: string };
       if (!data.url) {
@@ -494,7 +508,7 @@ const WorkspaceSettingsPage = observer(function WorkspaceSettingsPage() {
                     {canManageOrg && (
                       <>
                         <input
-                          accept="image/*"
+                          accept="image/png,image/jpeg,image/gif,image/webp"
                           className="hidden"
                           onChange={e => {
                             const file = e.target.files?.[0];
@@ -604,7 +618,9 @@ const WorkspaceSettingsPage = observer(function WorkspaceSettingsPage() {
                         <p className="text-xs text-muted-foreground">
                           {isReservedUrlKey(finalizeUrlKey(urlKeyDraft ?? org.urlKey))
                             ? t('auth.urlKeyTaken')
-                            : t('settings.workspace.urlKeyHint')}
+                            : finalizeUrlKey(urlKeyDraft ?? org.urlKey).length < 3
+                              ? t('settings.workspace.urlKeyTooShort')
+                              : t('settings.workspace.urlKeyHint')}
                         </p>
                       </form>
                     ) : (
@@ -1127,12 +1143,17 @@ const WorkspaceSettingsPage = observer(function WorkspaceSettingsPage() {
           <div className="rounded-lg border border-border bg-card px-5 py-4">
             <SettingToggleRow
               checked={org?.aiEnabled ?? false}
-              description={
-                canManageOrg || !roleResolved
-                  ? t('settings.workspace.aiAssistantDescription')
-                  : `${t('settings.workspace.aiAssistantDescription')} ${t('settings.workspace.adminOnlyHint')}`
+              description={[
+                t('settings.workspace.aiAssistantDescription'),
+                aiConfigured === false ? t('settings.workspace.aiNotConfigured') : null,
+                canManageOrg || !roleResolved ? null : t('settings.workspace.adminOnlyHint'),
+              ]
+                .filter(Boolean)
+                .join(' ')}
+              // It can still be turned off when the server lost its provider.
+              disabled={
+                savingAi || !org || !canManageOrg || (aiConfigured === false && !org.aiEnabled)
               }
-              disabled={savingAi || !org || !canManageOrg}
               label={t('settings.workspace.aiAssistant')}
               onCheckedChange={checked => void toggleAi(checked)}
             />

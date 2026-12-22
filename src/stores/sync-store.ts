@@ -10,6 +10,8 @@ export class SyncStore {
   organizationName: string | null = null;
   /** Bumped by retryBootstrap() to re-trigger SyncProvider's init effect. */
   retryNonce = 0;
+  /** How many full snapshots replaced the stores; a reload follows a change in what the user may see. */
+  snapshotCount = 0;
 
   constructor() {
     makeObservable(this, {
@@ -24,6 +26,8 @@ export class SyncStore {
       setOrganizationName: action,
       setStatus: action,
       setWsConnected: action,
+      snapshotCount: observable,
+      snapshotLoaded: action,
       status: observable,
       wsConnected: observable,
     });
@@ -36,6 +40,10 @@ export class SyncStore {
     this.error = null;
     this.wsConnected = false;
     this.organizationName = null;
+  }
+
+  snapshotLoaded() {
+    this.snapshotCount++;
   }
 
   setLastSyncId(id: string) {

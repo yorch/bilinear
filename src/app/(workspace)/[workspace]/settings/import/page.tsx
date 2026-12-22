@@ -5,13 +5,25 @@ import { useRef, useState } from 'react';
 import { GithubImportSection } from '@/components/settings/github-import-section';
 import { Button } from '@/components/ui/button';
 import { PageHeader } from '@/components/ui/page-header';
+import { ScrollX } from '@/components/ui/scroll-x';
 import { SimpleSelect } from '@/components/ui/select';
 import { RowsSkeleton } from '@/components/ui/skeleton';
 import { useDocumentTitle } from '@/hooks/use-document-title';
+import { useRetryableFetch } from '@/hooks/use-retryable-fetch';
 import { useTranslations } from '@/hooks/use-translations';
-import { gqlMutate, gqlQuery } from '@/lib/graphql';
+import {
+  CSV_FIELDS,
+  type CsvField,
+  type CsvMapping,
+  decodeCsv,
+  guessCsvMapping,
+  likelyStatusColumn,
+  unusedCsvColumns,
+} from '@/lib/csv-mapping';
+import { GqlError, gqlMutate, gqlQuery, isGqlErrorCode } from '@/lib/graphql';
 import { toast } from '@/lib/toast';
 import { getErrorMessage } from '@/lib/utils';
+import { canWriteToTeam, isTeamRolePending } from '@/lib/viewer-team-roles';
 import { useStore } from '@/providers/store-provider';
 
 const PREVIEW_QUERY = `
@@ -20,9 +32,15 @@ const PREVIEW_QUERY = `
   }
 `;
 
+const CHECK_QUERY = `
+  query CsvImportCheck($input: CsvImportInput!) {
+    csvImportCheck(input: $input) { missingTitle unmatched { field value rows } }
+  }
+`;
+
 const IMPORT_MUTATION = `
   mutation CsvImportIssues($input: CsvImportInput!) {
-    csvImportIssues(input: $input) { success created skipped errors }
+    csvImportIssues(input: $input) { success created skipped errors { row code message } }
   }
 `;
 
@@ -30,20 +48,17 @@ const EXPORT_QUERY = `
   query OrganizationExport($teamId: ID) { organizationExport(teamId: $teamId) }
 `;
 
-// Mappable issue fields → label. `title` is required; the rest optional.
-const MAPPABLE_FIELDS = [
-  { key: 'title', labelKey: 'settings.import.fieldTitle', required: true },
-  { key: 'description', labelKey: 'settings.import.fieldDescription', required: false },
-  { key: 'priority', labelKey: 'settings.import.fieldPriority', required: false },
-  { key: 'assignee', labelKey: 'settings.import.fieldAssignee', required: false },
-  { key: 'state', labelKey: 'settings.import.fieldState', required: false },
-] as const;
+const FIELD_LABEL_KEYS: Record<CsvField, string> = {
+  assignee: 'settings.import.fieldAssignee',
+  description: 'settings.import.fieldDescription',
+  priority: 'settings.import.fieldPriority',
+  state: 'settings.import.fieldState',
+  title: 'settings.import.fieldTitle',
+};
 
-type FieldKey = (typeof MAPPABLE_FIELDS)[number]['key'];
-
-// English header names used for best-effort auto-mapping against CSV headers.
-// Not translated — this matches literal CSV column names, not display text.
-const MAPPABLE_FIELD_MATCH_LABELS: Record<FieldKey, string> = {
+// Headers of the downloadable template. Not translated: they are file content,
+// which `guessCsvMapping` recognises.
+const TEMPLATE_HEADERS: Record<CsvField, string> = {
   assignee: 'Assignee (email)',
   description: 'Description',
   priority: 'Priority',
@@ -53,15 +68,40 @@ const MAPPABLE_FIELD_MATCH_LABELS: Record<FieldKey, string> = {
 
 interface ImportResult {
   created: number;
-  errors: string[];
+  errors: Array<{ code: string; message: string | null; row: number }>;
   skipped: number;
 }
+
+interface ImportCheck {
+  missingTitle: number;
+  unmatched: Array<{ field: 'assignee' | 'priority' | 'state'; rows: number; value: string }>;
+}
+
+const UNMATCHED_KEYS = {
+  assignee: 'settings.import.unmatchedAssignee',
+  priority: 'settings.import.unmatchedPriority',
+  state: 'settings.import.unmatchedState',
+} as const;
+
+/** Wording for each `reason` the server refuses a file with. */
+const REFUSAL_KEYS: Record<string, string> = {
+  BINARY: 'settings.import.binaryFile',
+  EMPTY: 'settings.import.emptyFile',
+  NO_ROWS: 'settings.import.noRows',
+  UNTERMINATED_QUOTE: 'settings.import.unterminatedQuote',
+};
 
 const ImportSettingsPage = observer(function ImportSettingsPage() {
   const t = useTranslations();
   useDocumentTitle(t('settings.import.title'));
-  const { teamStore } = useStore();
-  const teams = teamStore.all;
+  const { organizationMemberStore, teamStore, userStore } = useStore();
+  const viewerRole = userStore.currentUser
+    ? organizationMemberStore.rolesByUserId[userStore.currentUser.id]
+    : undefined;
+  const isAdmin = viewerRole === 'owner' || viewerRole === 'admin';
+  // Importing takes team membership (not as a guest), for admins too.
+  const teams = teamStore.all.filter(team => canWriteToTeam(team.id));
+  const teamsPending = teamStore.all.some(team => isTeamRolePending(team.id));
 
   const [csv, setCsv] = useState('');
   // Import has NO default team: silently filing a CSV into whichever team
@@ -72,7 +112,9 @@ const ImportSettingsPage = observer(function ImportSettingsPage() {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [headers, setHeaders] = useState<string[]>([]);
   const [rowCount, setRowCount] = useState(0);
-  const [mapping, setMapping] = useState<Partial<Record<FieldKey, string>>>({});
+  const [sampleRows, setSampleRows] = useState<string[][]>([]);
+  const [mapping, setMapping] = useState<CsvMapping>({});
+  const [encodingGuessed, setEncodingGuessed] = useState(false);
   const [importing, setImporting] = useState(false);
   // The preview parses the whole CSV server-side; on a large file that is
   // long enough that a silent gap read as "the picker did nothing".
@@ -81,24 +123,8 @@ const ImportSettingsPage = observer(function ImportSettingsPage() {
 
   const activeTeamId = teamId;
 
-  // Best-effort auto-map by case-insensitive header name match.
-  function autoMap(hdrs: string[]) {
-    const next: Partial<Record<FieldKey, string>> = {};
-    for (const f of MAPPABLE_FIELDS) {
-      const hit = hdrs.find(
-        h =>
-          h.toLowerCase() === f.key ||
-          h.toLowerCase() === MAPPABLE_FIELD_MATCH_LABELS[f.key].toLowerCase(),
-      );
-      if (hit) {
-        next[f.key] = hit;
-      }
-    }
-    return next;
-  }
-
   function downloadTemplate() {
-    const header = MAPPABLE_FIELDS.map(f => MAPPABLE_FIELD_MATCH_LABELS[f.key]).join(',');
+    const header = CSV_FIELDS.map(f => TEMPLATE_HEADERS[f]).join(',');
     const blob = new Blob([`${header}\n`], { type: 'text/csv' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -108,34 +134,74 @@ const ImportSettingsPage = observer(function ImportSettingsPage() {
     URL.revokeObjectURL(url);
   }
 
+  const refusal = (err: unknown, fallback: string): string => {
+    const reason = err instanceof GqlError ? err.extensions?.reason : undefined;
+    const key = typeof reason === 'string' ? REFUSAL_KEYS[reason] : undefined;
+    return key ? t(key) : getErrorMessage(err, fallback);
+  };
+
+  /** Forget the chosen file, so a second click cannot import it again. */
+  function clearFile() {
+    setCsv('');
+    setFileName('');
+    setHeaders([]);
+    setRowCount(0);
+    setSampleRows([]);
+    setMapping({});
+    if (fileInputRef.current) {
+      fileInputRef.current.value = '';
+    }
+  }
+
+  const check = useRetryableFetch<ImportCheck | null>(
+    async () =>
+      csv && activeTeamId && mapping.title
+        ? await gqlQuery<ImportCheck | null>(
+            CHECK_QUERY,
+            { input: { csv, mapping, teamId: activeTeamId } },
+            'csvImportCheck',
+          )
+        : null,
+    [csv, activeTeamId, JSON.stringify(mapping)],
+    null,
+  );
+
   async function handleFile(file: File) {
+    clearFile();
+    setResult(null);
     setFileName(file.name);
-    const text = await file.text();
-    setCsv(text);
+    const { guessed, text } = decodeCsv(await file.arrayBuffer());
+    setEncodingGuessed(guessed);
     await runPreview(text);
   }
 
   async function runPreview(text: string) {
     if (!text.trim()) {
+      toast.error(t('settings.import.emptyFile'));
       return;
     }
     setPreviewing(true);
     try {
-      const data = await gqlQuery<{ headers: string[]; rowCount: number } | null>(
-        PREVIEW_QUERY,
-        { csv: text },
-        'csvImportPreview',
-      );
+      const data = await gqlQuery<{
+        headers: string[];
+        rowCount: number;
+        sampleRows: string[][];
+      } | null>(PREVIEW_QUERY, { csv: text }, 'csvImportPreview');
       if (!data) {
         toast.error(t('settings.import.couldNotParseCsv'));
         return;
       }
+      if (data.rowCount === 0) {
+        toast.error(t('settings.import.noRows'));
+        return;
+      }
+      setCsv(text);
       setHeaders(data.headers);
       setRowCount(data.rowCount);
-      setMapping(autoMap(data.headers));
-      setResult(null);
+      setSampleRows(data.sampleRows);
+      setMapping(guessCsvMapping(data.headers));
     } catch (err) {
-      toast.error(getErrorMessage(err, t('settings.import.couldNotParseCsv')));
+      toast.error(refusal(err, t('settings.import.couldNotParseCsv')));
     } finally {
       setPreviewing(false);
     }
@@ -162,9 +228,10 @@ const ImportSettingsPage = observer(function ImportSettingsPage() {
         return;
       }
       setResult(data);
+      clearFile();
       toast.success(t('settings.import.importedCount', { count: data.created }));
     } catch (err) {
-      toast.error(getErrorMessage(err, t('settings.import.importFailed')));
+      toast.error(refusal(err, t('settings.import.importFailed')));
     } finally {
       setImporting(false);
     }
@@ -195,6 +262,12 @@ const ImportSettingsPage = observer(function ImportSettingsPage() {
     }
   }
 
+  const statusColumn = likelyStatusColumn(headers, mapping);
+  const unusedColumns = unusedCsvColumns(headers, mapping);
+  // The file itself was refused (too many rows, say), so importing it would be too.
+  const refused = check.error && isGqlErrorCode(check.cause, 'BAD_USER_INPUT');
+  const willImport = rowCount - (check.loading ? 0 : (check.data?.missingTitle ?? 0));
+
   return (
     <div className="flex flex-1 flex-col overflow-y-auto">
       <PageHeader
@@ -202,6 +275,12 @@ const ImportSettingsPage = observer(function ImportSettingsPage() {
         title={t('settings.import.title')}
       />
       <div className="mx-auto w-full max-w-2xl space-y-8 px-4 py-6 md:p-8">
+        {viewerRole !== undefined && !teamsPending && teams.length === 0 && (
+          <p className="rounded-lg border border-border bg-card p-4 text-sm text-muted-foreground">
+            {t('settings.import.needTeam')}
+          </p>
+        )}
+
         {/* Import */}
         <section className="space-y-4 rounded-lg border border-border bg-card p-4 md:p-6">
           <h2 className="font-medium">{t('settings.import.importHeading')}</h2>
@@ -269,35 +348,114 @@ const ImportSettingsPage = observer(function ImportSettingsPage() {
               <p className="text-xs text-muted-foreground">
                 {t('settings.import.rowsDetected', { count: rowCount })}
               </p>
+              {encodingGuessed && (
+                <p className="text-xs text-warning-subtle-foreground" role="status">
+                  {t('settings.import.notUtf8')}
+                </p>
+              )}
               <div className="space-y-2">
-                {MAPPABLE_FIELDS.map(f => (
-                  <div className="flex items-center justify-between gap-3" key={f.key}>
+                {CSV_FIELDS.map(field => (
+                  <div className="flex items-center justify-between gap-3" key={field}>
                     <span className="text-sm">
-                      {t(f.labelKey)}
-                      {f.required && <span className="text-danger"> *</span>}
+                      {t(FIELD_LABEL_KEYS[field])}
+                      {field === 'title' && <span className="text-danger"> *</span>}
                     </span>
                     <SimpleSelect
-                      ariaLabel={t(f.labelKey)}
+                      ariaLabel={t(FIELD_LABEL_KEYS[field])}
                       className="w-48 max-w-[55%]"
-                      onChange={value => setMapping(m => ({ ...m, [f.key]: value || undefined }))}
+                      onChange={value => setMapping(m => ({ ...m, [field]: value || undefined }))}
                       options={[
                         { label: t('settings.import.noneOption'), value: '' },
                         ...headers.map(h => ({ label: h, value: h })),
                       ]}
-                      value={mapping[f.key] ?? ''}
+                      value={mapping[field] ?? ''}
                     />
                   </div>
                 ))}
               </div>
+              {statusColumn && (
+                <p
+                  className="rounded-md bg-warning-subtle px-3 py-2 text-xs text-warning-subtle-foreground"
+                  role="status"
+                >
+                  {t('settings.import.likelyStatus', { column: statusColumn })}
+                </p>
+              )}
+              {unusedColumns.length > 0 && (
+                <p className="text-xs text-muted-foreground">
+                  {t('settings.import.columnsUnused', { columns: unusedColumns.join(', ') })}
+                </p>
+              )}
+              <div>
+                <p className="mb-1 text-xs font-medium text-muted-foreground">
+                  {t('settings.import.firstRows')}
+                </p>
+                <ScrollX className="rounded border border-border">
+                  <table className="w-full text-xs">
+                    <thead>
+                      <tr className="border-b border-border bg-muted text-left">
+                        {headers.map((h, i) => (
+                          // biome-ignore lint/suspicious/noArrayIndexKey: columns can repeat a name and never reorder
+                          <th className="whitespace-nowrap px-2 py-1 font-medium" key={i}>
+                            {h}
+                          </th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-border">
+                      {sampleRows.map((cells, r) => (
+                        // biome-ignore lint/suspicious/noArrayIndexKey: a static preview
+                        <tr key={r}>
+                          {headers.map((_h, i) => (
+                            // biome-ignore lint/suspicious/noArrayIndexKey: a static preview
+                            <td className="max-w-48 truncate px-2 py-1" key={i}>
+                              {cells[i]}
+                            </td>
+                          ))}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </ScrollX>
+              </div>
+              {check.error && (
+                <p className="text-xs text-danger-subtle-foreground">
+                  {refusal(check.cause, t('settings.import.checkFailed'))}
+                </p>
+              )}
+              {!check.loading &&
+                check.data &&
+                (check.data.missingTitle > 0 || check.data.unmatched.length > 0) && (
+                  <ul
+                    className="max-h-40 list-disc overflow-auto rounded-md bg-warning-subtle py-2 pr-3 pl-7 text-xs text-warning-subtle-foreground"
+                    role="status"
+                  >
+                    {check.data.missingTitle > 0 && (
+                      <li>{t('settings.import.willSkip', { count: check.data.missingTitle })}</li>
+                    )}
+                    {check.data.unmatched.map(u => (
+                      <li key={`${u.field}:${u.value}`}>
+                        {t(UNMATCHED_KEYS[u.field], { count: u.rows, value: u.value })}
+                      </li>
+                    ))}
+                  </ul>
+                )}
               <Button
-                disabled={importing || !mapping.title || !activeTeamId}
+                disabled={
+                  importing ||
+                  check.loading ||
+                  refused ||
+                  willImport === 0 ||
+                  !mapping.title ||
+                  !activeTeamId
+                }
                 onClick={() => void runImport()}
                 size="sm"
                 type="button"
               >
                 {importing
                   ? t('settings.import.importingEllipsis')
-                  : t('settings.import.importCount', { count: rowCount })}
+                  : t('settings.import.importCount', { count: willImport })}
               </Button>
             </>
           )}
@@ -313,7 +471,15 @@ const ImportSettingsPage = observer(function ImportSettingsPage() {
               {result.errors.length > 0 && (
                 <ul className="mt-2 max-h-40 list-disc overflow-auto pl-5 text-xs text-danger-subtle-foreground">
                   {result.errors.map(e => (
-                    <li key={e}>{e}</li>
+                    <li key={e.row}>
+                      {t('settings.import.rowSkipped', {
+                        reason:
+                          e.code === 'MISSING_TITLE'
+                            ? t('settings.import.reasonMissingTitle')
+                            : (e.message ?? t('settings.import.reasonFailed')),
+                        row: e.row,
+                      })}
+                    </li>
                   ))}
                 </ul>
               )}
@@ -326,24 +492,34 @@ const ImportSettingsPage = observer(function ImportSettingsPage() {
         {/* Export */}
         <section className="space-y-3 rounded-lg border border-border bg-card p-4 md:p-6">
           <h2 className="font-medium">{t('settings.import.exportHeading')}</h2>
-          <p className="text-sm text-muted-foreground">{t('settings.import.exportDescription')}</p>
-          <div>
-            <span className="mb-1 block text-sm font-medium">
-              {t('settings.import.exportTeam')}
-            </span>
-            <SimpleSelect
-              ariaLabel={t('settings.import.exportTeam')}
-              onChange={setExportTeamId}
-              options={[
-                { label: t('settings.import.allTeams'), value: '' },
-                ...teams.map(team => ({ label: team.name, value: team.id })),
-              ]}
-              value={exportTeamId}
-            />
-          </div>
-          <Button onClick={() => void runExport()} size="sm" type="button" variant="outline">
-            {t('settings.import.exportJson')}
-          </Button>
+          {viewerRole === undefined ? (
+            <RowsSkeleton count={2} />
+          ) : isAdmin ? (
+            <>
+              <p className="text-sm text-muted-foreground">
+                {t('settings.import.exportDescription')}
+              </p>
+              <div>
+                <span className="mb-1 block text-sm font-medium">
+                  {t('settings.import.exportTeam')}
+                </span>
+                <SimpleSelect
+                  ariaLabel={t('settings.import.exportTeam')}
+                  onChange={setExportTeamId}
+                  options={[
+                    { label: t('settings.import.allTeams'), value: '' },
+                    ...teamStore.all.map(team => ({ label: team.name, value: team.id })),
+                  ]}
+                  value={exportTeamId}
+                />
+              </div>
+              <Button onClick={() => void runExport()} size="sm" type="button" variant="outline">
+                {t('settings.import.exportJson')}
+              </Button>
+            </>
+          ) : (
+            <p className="text-sm text-muted-foreground">{t('settings.import.exportForbidden')}</p>
+          )}
         </section>
       </div>
     </div>

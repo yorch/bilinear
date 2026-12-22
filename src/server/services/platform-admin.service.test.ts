@@ -5,23 +5,17 @@ import {
   encodeCreatedAtCursor,
   ImpersonationTargetError,
   InvalidCursorError,
-  InvalidTenantLimitsError,
   LastPlatformAdminError,
   PlatformAdminService,
   SelfTargetError,
-  type TenantLimits,
   TenantNotFoundError,
+  TenantNotLockedError,
 } from './platform-admin.service';
 
-const VALID_LIMITS: TenantLimits = {
-  maxCustomFieldsPerOrg: 30,
-  maxCustomFieldsPerTeam: 20,
-  maxExportRows: 10000,
-  maxInitiativeDepth: 5,
-  maxLabelGroupChildren: 250,
-};
-
-const ADMIN_WRITER = { actorId: 'admin1', role: 'platform-admin' } as const;
+const NOW = new Date('2026-01-02T03:04:05Z');
+const ORG_ID = '11111111-1111-4111-8111-111111111111';
+const USER_ID = '22222222-2222-4222-8222-222222222222';
+const OTHER_ID = '33333333-3333-4333-8333-333333333333';
 
 describe('PlatformAdminService', () => {
   let prisma: MockPrismaClient;
@@ -35,11 +29,11 @@ describe('PlatformAdminService', () => {
   describe('setPlatformAdmin', () => {
     it('refuses to revoke the last remaining platform admin', async () => {
       prisma.user.findUnique
-        .mockResolvedValueOnce({ id: 'u1' }) // assertUserExists
+        .mockResolvedValueOnce({ id: USER_ID }) // assertUserExists
         .mockResolvedValueOnce({ isPlatformAdmin: true }); // target lookup
       prisma.user.count.mockResolvedValue(1);
 
-      await expect(service.setPlatformAdmin('u1', false)).rejects.toBeInstanceOf(
+      await expect(service.setPlatformAdmin(USER_ID, false)).rejects.toBeInstanceOf(
         LastPlatformAdminError,
       );
       expect(prisma.user.update).not.toHaveBeenCalled();
@@ -47,23 +41,23 @@ describe('PlatformAdminService', () => {
 
     it('revokes admin when another admin remains', async () => {
       prisma.user.findUnique
-        .mockResolvedValueOnce({ id: 'u1' })
+        .mockResolvedValueOnce({ id: USER_ID })
         .mockResolvedValueOnce({ isPlatformAdmin: true });
       prisma.user.count.mockResolvedValue(2);
-      prisma.user.update.mockResolvedValue({ id: 'u1', isPlatformAdmin: false });
+      prisma.user.update.mockResolvedValue({ id: USER_ID, isPlatformAdmin: false });
 
-      await service.setPlatformAdmin('u1', false);
+      await service.setPlatformAdmin(USER_ID, false);
       expect(prisma.user.update).toHaveBeenCalledWith({
         data: { isPlatformAdmin: false },
-        where: { id: 'u1' },
+        where: { id: USER_ID },
       });
     });
 
     it('grants admin without the last-admin check', async () => {
-      prisma.user.findUnique.mockResolvedValueOnce({ id: 'u1' });
-      prisma.user.update.mockResolvedValue({ id: 'u1', isPlatformAdmin: true });
+      prisma.user.findUnique.mockResolvedValueOnce({ id: USER_ID });
+      prisma.user.update.mockResolvedValue({ id: USER_ID, isPlatformAdmin: true });
 
-      await service.setPlatformAdmin('u1', true);
+      await service.setPlatformAdmin(USER_ID, true);
       expect(prisma.user.count).not.toHaveBeenCalled();
       expect(prisma.user.update).toHaveBeenCalled();
     });
@@ -72,7 +66,7 @@ describe('PlatformAdminService', () => {
   describe('self-targeting guard', () => {
     it('refuses to suspend yourself, comparing by user id', async () => {
       prisma.user.count.mockResolvedValue(5);
-      await expect(service.setUserActive('u1', false, 'u1')).rejects.toBeInstanceOf(
+      await expect(service.setUserActive(USER_ID, false, USER_ID)).rejects.toBeInstanceOf(
         SelfTargetError,
       );
       expect(prisma.user.update).not.toHaveBeenCalled();
@@ -80,7 +74,7 @@ describe('PlatformAdminService', () => {
 
     it('refuses to revoke your own admin flag', async () => {
       prisma.user.count.mockResolvedValue(5);
-      await expect(service.setPlatformAdmin('u1', false, 'u1')).rejects.toBeInstanceOf(
+      await expect(service.setPlatformAdmin(USER_ID, false, USER_ID)).rejects.toBeInstanceOf(
         SelfTargetError,
       );
       expect(prisma.user.update).not.toHaveBeenCalled();
@@ -88,10 +82,10 @@ describe('PlatformAdminService', () => {
 
     it('still lets an admin suspend someone else', async () => {
       prisma.user.findUnique
-        .mockResolvedValueOnce({ id: 'u2' })
+        .mockResolvedValueOnce({ id: OTHER_ID })
         .mockResolvedValueOnce({ isPlatformAdmin: false });
-      prisma.user.update.mockResolvedValue({ active: false, id: 'u2' });
-      await service.setUserActive('u2', false, 'u1');
+      prisma.user.update.mockResolvedValue({ active: false, id: OTHER_ID });
+      await service.setUserActive(OTHER_ID, false, USER_ID);
       expect(prisma.user.update).toHaveBeenCalled();
     });
   });
@@ -99,11 +93,11 @@ describe('PlatformAdminService', () => {
   describe('setUserActive', () => {
     it('refuses to suspend the last active platform admin', async () => {
       prisma.user.findUnique
-        .mockResolvedValueOnce({ id: 'u1' }) // assertUserExists
+        .mockResolvedValueOnce({ id: USER_ID }) // assertUserExists
         .mockResolvedValueOnce({ isPlatformAdmin: true }); // target lookup
       prisma.user.count.mockResolvedValue(1); // active admins
 
-      await expect(service.setUserActive('u1', false)).rejects.toBeInstanceOf(
+      await expect(service.setUserActive(USER_ID, false)).rejects.toBeInstanceOf(
         LastPlatformAdminError,
       );
       expect(prisma.user.update).not.toHaveBeenCalled();
@@ -111,34 +105,34 @@ describe('PlatformAdminService', () => {
 
     it('suspends an admin when another active admin remains', async () => {
       prisma.user.findUnique
-        .mockResolvedValueOnce({ id: 'u1' })
+        .mockResolvedValueOnce({ id: USER_ID })
         .mockResolvedValueOnce({ isPlatformAdmin: true });
       prisma.user.count.mockResolvedValue(2);
-      prisma.user.update.mockResolvedValue({ active: false, id: 'u1' });
+      prisma.user.update.mockResolvedValue({ active: false, id: USER_ID });
 
-      await service.setUserActive('u1', false);
+      await service.setUserActive(USER_ID, false);
       expect(prisma.user.update).toHaveBeenCalledWith({
         data: { active: false },
-        where: { id: 'u1' },
+        where: { id: USER_ID },
       });
     });
 
     it('suspends a non-admin without the last-admin check', async () => {
       prisma.user.findUnique
-        .mockResolvedValueOnce({ id: 'u1' })
+        .mockResolvedValueOnce({ id: USER_ID })
         .mockResolvedValueOnce({ isPlatformAdmin: false });
-      prisma.user.update.mockResolvedValue({ active: false, id: 'u1' });
+      prisma.user.update.mockResolvedValue({ active: false, id: USER_ID });
 
-      await service.setUserActive('u1', false);
+      await service.setUserActive(USER_ID, false);
       expect(prisma.user.count).not.toHaveBeenCalled();
       expect(prisma.user.update).toHaveBeenCalled();
     });
 
     it('reactivating skips the guard entirely', async () => {
-      prisma.user.findUnique.mockResolvedValueOnce({ id: 'u1' });
-      prisma.user.update.mockResolvedValue({ active: true, id: 'u1' });
+      prisma.user.findUnique.mockResolvedValueOnce({ id: USER_ID });
+      prisma.user.update.mockResolvedValue({ active: true, id: USER_ID });
 
-      await service.setUserActive('u1', true);
+      await service.setUserActive(USER_ID, true);
       expect(prisma.user.count).not.toHaveBeenCalled();
       expect(prisma.user.update).toHaveBeenCalled();
     });
@@ -153,33 +147,35 @@ describe('PlatformAdminService', () => {
     });
 
     it('throws when the user is suspended', async () => {
-      prisma.user.findUnique.mockResolvedValue({ active: false, id: 'u1' });
-      await expect(service.resolveImpersonationTarget('u1')).rejects.toThrow(/suspended user/i);
+      prisma.user.findUnique.mockResolvedValue({ active: false, id: USER_ID });
+      await expect(service.resolveImpersonationTarget(USER_ID)).rejects.toThrow(/suspended user/i);
     });
 
     it('throws when the user is not a member of the target org', async () => {
-      prisma.user.findUnique.mockResolvedValue({ active: true, id: 'u1' });
+      prisma.user.findUnique.mockResolvedValue({ active: true, id: USER_ID });
       prisma.organizationMember.findFirst.mockResolvedValue(null);
-      await expect(service.resolveImpersonationTarget('u1', 'org1')).rejects.toThrow(
+      await expect(service.resolveImpersonationTarget(USER_ID, ORG_ID)).rejects.toThrow(
         /not a member/i,
       );
     });
 
     it('throws when the target org is suspended', async () => {
-      prisma.user.findUnique.mockResolvedValue({ active: true, id: 'u1' });
+      prisma.user.findUnique.mockResolvedValue({ active: true, id: USER_ID });
       prisma.organizationMember.findFirst.mockResolvedValue({
-        organization: { archivedAt: null, id: 'org1', suspendedAt: new Date() },
+        organization: { archivedAt: null, id: ORG_ID, suspendedAt: new Date() },
       });
-      await expect(service.resolveImpersonationTarget('u1', 'org1')).rejects.toThrow(/suspended/i);
+      await expect(service.resolveImpersonationTarget(USER_ID, ORG_ID)).rejects.toThrow(
+        /suspended/i,
+      );
     });
 
     it('returns the resolved user and org when valid', async () => {
-      const user = { active: true, id: 'u1' };
-      const org = { archivedAt: null, id: 'org1', suspendedAt: null };
+      const user = { active: true, id: USER_ID };
+      const org = { archivedAt: null, id: ORG_ID, suspendedAt: null };
       prisma.user.findUnique.mockResolvedValue(user);
       prisma.organizationMember.findFirst.mockResolvedValue({ organization: org });
 
-      const result = await service.resolveImpersonationTarget('u1', 'org1');
+      const result = await service.resolveImpersonationTarget(USER_ID, ORG_ID);
       expect(result).toEqual({ org, user });
     });
   });
@@ -187,110 +183,83 @@ describe('PlatformAdminService', () => {
   describe('suspendTenant', () => {
     it('throws when the tenant does not exist', async () => {
       prisma.organization.findUnique.mockResolvedValue(null);
-      await expect(service.suspendTenant('org1', 'spam')).rejects.toBeInstanceOf(
+      await expect(service.suspendTenant(ORG_ID, 'spam')).rejects.toBeInstanceOf(
         TenantNotFoundError,
       );
     });
 
     it('stamps suspendedAt and reason', async () => {
-      prisma.organization.findUnique.mockResolvedValue({ id: 'org1' });
-      prisma.organization.update.mockResolvedValue({ id: 'org1', suspendedAt: new Date() });
+      prisma.organization.findUnique.mockResolvedValue({ id: ORG_ID });
+      prisma.organization.update.mockResolvedValue({ id: ORG_ID, suspendedAt: new Date() });
 
-      await service.suspendTenant('org1', '  abuse  ');
+      await service.suspendTenant(ORG_ID, '  abuse  ');
       const arg = prisma.organization.update.mock.calls[0][0];
-      expect(arg.where).toEqual({ id: 'org1' });
+      expect(arg.where).toEqual({ id: ORG_ID });
       expect(arg.data.suspendedReason).toBe('abuse');
       expect(arg.data.suspendedAt).toBeInstanceOf(Date);
     });
   });
 
-  describe('updateTenantLimits', () => {
-    // The caps moved from `Organization.max*` columns to `settings` rows, so
-    // the write to assert on is `setting.upsert`, one per cap.
-    it('throws when the tenant does not exist', async () => {
-      prisma.organization.findUnique.mockResolvedValue(null);
-      await expect(
-        service.updateTenantLimits('org1', VALID_LIMITS, ADMIN_WRITER),
-      ).rejects.toBeInstanceOf(TenantNotFoundError);
+  describe('restoreTenant', () => {
+    it.each([
+      ['un-archives, keeping an earlier suspension', NOW, NOW, 'archived', { archivedAt: null }],
+      ['un-archives', NOW, null, 'archived', { archivedAt: null }],
+      ['lifts a suspension', null, NOW, 'suspended', { suspendedAt: null, suspendedReason: null }],
+    ])('%s', async (_name, archivedAt, suspendedAt, from, data) => {
+      prisma.organization.findUnique.mockResolvedValue({ archivedAt, suspendedAt });
+      expect(await service.restoreTenant(ORG_ID)).toEqual({ from });
+      expect(prisma.organization.update).toHaveBeenCalledWith({ data, where: { id: ORG_ID } });
     });
 
-    it('writes all five caps when every value is valid', async () => {
-      prisma.organization.findUnique.mockResolvedValue({ id: 'org1' });
-
-      await service.updateTenantLimits('org1', VALID_LIMITS, ADMIN_WRITER);
-
-      expect(prisma.setting.upsert).toHaveBeenCalledTimes(5);
-      const written = prisma.setting.upsert.mock.calls.map(
-        call =>
-          (
-            call[0] as {
-              create: { key: string; scopeId: string; scopeType: string; value: unknown };
-            }
-          ).create,
-      );
-      expect(written.map(w => w.key).sort()).toEqual([
-        'limits.maxCustomFieldsPerOrg',
-        'limits.maxCustomFieldsPerTeam',
-        'limits.maxExportRows',
-        'limits.maxInitiativeDepth',
-        'limits.maxLabelGroupChildren',
-      ]);
-      // Every row is scoped to the org being edited, not to the platform —
-      // writing these at platform scope would change the default for every
-      // other tenant at once.
-      expect(written.every(w => w.scopeType === 'org' && w.scopeId === 'org1')).toBe(true);
-      expect(written.find(w => w.key === 'limits.maxInitiativeDepth')?.value).toBe(
-        VALID_LIMITS.maxInitiativeDepth,
-      );
-    });
-
-    it('rejects a non-integer cap without writing', async () => {
-      prisma.organization.findUnique.mockResolvedValue({ id: 'org1' });
-      await expect(
-        service.updateTenantLimits('org1', { ...VALID_LIMITS, maxExportRows: 10.5 }, ADMIN_WRITER),
-      ).rejects.toBeInstanceOf(InvalidTenantLimitsError);
-      expect(prisma.setting.upsert).not.toHaveBeenCalled();
-    });
-
-    it('rejects a cap below the minimum (0)', async () => {
-      prisma.organization.findUnique.mockResolvedValue({ id: 'org1' });
-      await expect(
-        service.updateTenantLimits(
-          'org1',
-          { ...VALID_LIMITS, maxInitiativeDepth: 0 },
-          ADMIN_WRITER,
-        ),
-      ).rejects.toBeInstanceOf(InvalidTenantLimitsError);
-      expect(prisma.setting.upsert).not.toHaveBeenCalled();
-    });
-
-    it('rejects a cap above the per-field ceiling', async () => {
-      prisma.organization.findUnique.mockResolvedValue({ id: 'org1' });
-      await expect(
-        service.updateTenantLimits(
-          'org1',
-          { ...VALID_LIMITS, maxInitiativeDepth: 21 },
-          ADMIN_WRITER,
-        ),
-      ).rejects.toBeInstanceOf(InvalidTenantLimitsError);
-      expect(prisma.setting.upsert).not.toHaveBeenCalled();
-    });
-
-    // The all-or-nothing property is the point of validating in a separate
-    // pass: ConfigService.set writes one row at a time, so without it a bad
-    // fifth cap would leave the first four applied.
-    it('writes nothing when a later cap is invalid', async () => {
-      prisma.organization.findUnique.mockResolvedValue({ id: 'org1' });
-      await expect(
-        service.updateTenantLimits(
-          'org1',
-          { ...VALID_LIMITS, maxLabelGroupChildren: 0 },
-          ADMIN_WRITER,
-        ),
-      ).rejects.toBeInstanceOf(InvalidTenantLimitsError);
-      expect(prisma.setting.upsert).not.toHaveBeenCalled();
+    it('refuses when there is nothing to restore', async () => {
+      prisma.organization.findUnique.mockResolvedValue({ archivedAt: null, suspendedAt: null });
+      await expect(service.restoreTenant(ORG_ID)).rejects.toBeInstanceOf(TenantNotLockedError);
+      expect(prisma.organization.update).not.toHaveBeenCalled();
     });
   });
+
+  it('treats an id that is not a UUID as not found, before any query', async () => {
+    expect(await service.getTenant('nope')).toBeNull();
+    expect(await service.getUser('nope')).toBeNull();
+    await expect(service.suspendTenant('nope', null)).rejects.toBeInstanceOf(TenantNotFoundError);
+    expect(prisma.organization.findUnique).not.toHaveBeenCalled();
+    expect(prisma.user.findUnique).not.toHaveBeenCalled();
+  });
+
+  it('counts an organization that is suspended and archived once', async () => {
+    const orgs = [
+      { archivedAt: null, suspendedAt: null },
+      { archivedAt: null, suspendedAt: NOW },
+      { archivedAt: NOW, suspendedAt: NOW },
+      { archivedAt: NOW, suspendedAt: null },
+    ];
+    prisma.organization.count.mockImplementation(
+      async (args?: { where?: object }) =>
+        orgs.filter(org =>
+          Object.entries(args?.where ?? {}).every(([field, want]) => {
+            const value = org[field as keyof typeof org];
+            return field === 'createdAt' || (want === null ? value === null : value !== null);
+          }),
+        ).length,
+    );
+    prisma.organization.findMany.mockResolvedValue([]);
+    const m = await service.getMetrics();
+    expect([m.totalOrgs, m.activeOrgs, m.suspendedOrgs, m.archivedOrgs]).toEqual([4, 1, 1, 2]);
+  });
+
+  it('names the workspaces and people the audit log refers to', async () => {
+    const at = { actor: null, createdAt: NOW };
+    prisma.platformAuditLog.findMany.mockResolvedValue([
+      { ...at, id: 'a', targetId: ORG_ID, targetType: 'Organization' },
+      { ...at, id: 'b', targetId: USER_ID, targetType: 'User' },
+      { ...at, id: 'c', targetId: null, targetType: 'Setting' },
+    ]);
+    prisma.organization.findMany.mockResolvedValue([{ id: ORG_ID, name: 'Acme' }]);
+    prisma.user.findMany.mockResolvedValue([{ displayName: 'Ada', email: 'a@x.io', id: USER_ID }]);
+    const { entries } = await service.listAuditLog({});
+    expect(entries.map(e => e.targetName)).toEqual(['Acme', 'Ada', null]);
+  });
+
   describe('cursor pagination', () => {
     const mkUser = (n: number) => ({
       active: true,

@@ -1,11 +1,12 @@
 import { GraphQLError } from 'graphql';
 import type { IssueTemplate } from '../../../generated/prisma';
-import { requireAuth, requireTeamMember, requireTeamMemberNotGuest } from '../../middleware/auth';
+import { requireAuth } from '../../middleware/auth';
 import type {
   IssueTemplateCreateInput,
   IssueTemplateUpdateInput,
 } from '../../services/issue-template.service';
 import type { GraphQLContext } from '../context';
+import { requireTeamConfigAccess, requireTeamReader } from '../team-access';
 
 /** Setting a new default clears the flag on its siblings; tell every client. */
 async function broadcastUndefaulted(
@@ -49,7 +50,7 @@ export const issueTemplateResolvers = {
           extensions: { code: 'NOT_FOUND' },
         });
       }
-      await requireTeamMemberNotGuest(ctx.prisma, existing.teamId, ctx.userId, ctx.orgId);
+      await requireTeamConfigAccess(ctx, existing.teamId);
       const template = await ctx.services.issueTemplate.archive(id);
       const sync = await ctx.services.sync.createSyncAction(
         ctx.orgId,
@@ -70,7 +71,7 @@ export const issueTemplateResolvers = {
       ctx: GraphQLContext,
     ) => {
       requireAuth(ctx);
-      await requireTeamMemberNotGuest(ctx.prisma, input.teamId, ctx.userId, ctx.orgId);
+      await requireTeamConfigAccess(ctx, input.teamId);
       const team = await ctx.services.team.findById(input.teamId);
       if (!team || team.organizationId !== ctx.orgId) {
         throw new GraphQLError('Team not found', {
@@ -106,7 +107,7 @@ export const issueTemplateResolvers = {
           extensions: { code: 'NOT_FOUND' },
         });
       }
-      await requireTeamMemberNotGuest(ctx.prisma, existing.teamId, ctx.userId, ctx.orgId);
+      await requireTeamConfigAccess(ctx, existing.teamId);
       await ctx.services.issueTemplate.delete(id);
       const sync = await ctx.services.sync.createSyncAction(
         ctx.orgId,
@@ -135,7 +136,7 @@ export const issueTemplateResolvers = {
           extensions: { code: 'NOT_FOUND' },
         });
       }
-      await requireTeamMemberNotGuest(ctx.prisma, existing.teamId, ctx.userId, ctx.orgId);
+      await requireTeamConfigAccess(ctx, existing.teamId);
       const { template, undefaulted } = await ctx.services.issueTemplate.update(id, input);
       await broadcastUndefaulted(ctx, undefaulted);
       const sync = await ctx.services.sync.createSyncAction(
@@ -167,7 +168,7 @@ export const issueTemplateResolvers = {
           extensions: { code: 'NOT_FOUND' },
         });
       }
-      await requireTeamMember(ctx.prisma, template.teamId, ctx.userId, ctx.orgId);
+      await requireTeamReader(ctx, template.teamId);
       return template;
     },
     issueTemplates: async (
@@ -176,7 +177,7 @@ export const issueTemplateResolvers = {
       ctx: GraphQLContext,
     ) => {
       requireAuth(ctx);
-      await requireTeamMember(ctx.prisma, teamId, ctx.userId, ctx.orgId);
+      await requireTeamReader(ctx, teamId);
       return ctx.services.issueTemplate.findByTeamId(teamId, includeArchived ?? false);
     },
   },

@@ -499,6 +499,48 @@ export class TeamService {
     });
   }
 
+  /**
+   * Put someone who is already in the org on several teams at once, returning
+   * only the memberships that are new. Teams that are gone, archived or another
+   * org's are skipped. They join as ordinary members, workspace guests included
+   * (the team role is what lets someone create issues). A surviving role row
+   * (see `removeMember`) can only narrow that: a former team guest comes back as
+   * one, a former team admin does not.
+   *
+   * `skipDuplicates` rather than catching P2002: this also runs inside a
+   * transaction, which a failed insert would abort.
+   */
+  async joinTeams(orgId: string, userId: string, teamIds: string[]): Promise<TeamMembership[]> {
+    if (teamIds.length === 0) {
+      return [];
+    }
+    const teams = await this.prisma.team.findMany({
+      select: { id: true },
+      where: {
+        archivedAt: null,
+        id: { in: teamIds },
+        memberships: { none: { userId } },
+        organizationId: orgId,
+      },
+    });
+    if (teams.length === 0) {
+      return [];
+    }
+    // Roles first: a membership without one reads as a full member's.
+    await this.prisma.teamMemberRole.updateMany({
+      data: { role: 'member' },
+      where: { role: { not: 'guest' }, teamId: { in: teams.map(team => team.id) }, userId },
+    });
+    await this.prisma.teamMemberRole.createMany({
+      data: teams.map(team => ({ role: 'member', teamId: team.id, userId })),
+      skipDuplicates: true,
+    });
+    return this.prisma.teamMembership.createManyAndReturn({
+      data: teams.map(team => ({ teamId: team.id, userId })),
+      skipDuplicates: true,
+    });
+  }
+
   async updateMembership(
     id: string,
     input: { isOwner?: boolean; role?: string; sortOrder?: number },

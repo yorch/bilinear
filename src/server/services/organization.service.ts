@@ -397,6 +397,11 @@ export class OrganizationService {
       await tx.notificationSubscription.deleteMany({
         where: { issue: { organizationId: orgId }, userId },
       });
+      // Project membership shows a project hidden behind private teams, so it
+      // must not outlast the workspace membership either.
+      await tx.projectMember.deleteMany({
+        where: { project: { organizationId: orgId }, userId },
+      });
       return tx.organizationMember.delete({
         where: { organizationId_userId: { organizationId: orgId, userId } },
       });

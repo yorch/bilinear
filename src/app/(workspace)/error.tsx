@@ -5,6 +5,8 @@ import { Button } from '@/components/ui/button';
 import { EmptyState } from '@/components/ui/empty-state';
 import { useReportRenderError } from '@/hooks/use-report-render-error';
 import { useTranslations } from '@/hooks/use-translations';
+import { retryRender } from '@/lib/lazy-chunks';
+import { PageHydrated } from '@/providers/page-hydrated';
 
 /**
  * Workspace-segment error boundary. Catches errors thrown inside the
@@ -26,10 +28,11 @@ export default function WorkspaceError({
 
   return (
     <div className="flex h-full flex-1 items-center justify-center">
+      <PageHydrated />
       <EmptyState
         action={
           <div className="flex gap-2">
-            <Button onClick={() => reset()} size="sm">
+            <Button onClick={() => retryRender(error, reset)} size="sm">
               {t('layout.workspaceError.retry')}
             </Button>
             <Button asChild size="sm" variant="outline">

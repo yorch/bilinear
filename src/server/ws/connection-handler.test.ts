@@ -31,7 +31,12 @@ function setup(overrides: Partial<Parameters<typeof createConnectionHandler>[0]>
   const releaseOrg = vi.fn();
   const handle = createConnectionHandler({
     connections,
-    getVisibility: async userId => ({ guestTeamIds: [], hiddenTeamIds: [], userId }),
+    getVisibility: async userId => ({
+      guestTeamIds: [],
+      hiddenProjectIds: [],
+      hiddenTeamIds: [],
+      userId,
+    }),
     releaseOrg,
     subscribeOrg: async () => undefined,
     verifyTicket: async () => ({ orgId: 'org-1', ssoExempt: false, userId: 'ana' }),

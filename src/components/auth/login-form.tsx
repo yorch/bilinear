@@ -1,7 +1,7 @@
 'use client';
 
 import { useRouter, useSearchParams } from 'next/navigation';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { AuthField } from '@/components/auth/auth-field';
 import {
   beginOAuth,
@@ -13,10 +13,12 @@ import { GitHubIcon, GoogleIcon } from '@/components/auth/provider-icons';
 import { SsoEntry } from '@/components/auth/sso-entry';
 import { Button } from '@/components/ui/button';
 import { useTranslations } from '@/hooks/use-translations';
+import { hasSignedIn } from '@/lib/auth-session';
 import { gql } from '@/lib/graphql';
 import { EMAIL_LOGIN_MUTATION } from '@/lib/graphql-queries';
 import { rememberPostAuthNext, safeRelativePath } from '@/lib/safe-path';
-import { parseSsoLoginReason, type SsoLoginReason } from '@/lib/sso-login';
+import { LOGIN_ACCOUNT_PARAM } from '@/lib/session-renewal';
+import { parseSsoLoginReason, parseSsoReference, type SsoLoginReason } from '@/lib/sso-login';
 
 // Deliberately loose: the server is the authority. This only catches the
 // obvious typo so we can show a themed, localized message instead of the
@@ -26,7 +28,9 @@ const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const SSO_NOTICE_KEYS: Record<Exclude<SsoLoginReason, 'unavailable'>, string> = {
   bound: 'auth.sso.bound',
   denied: 'auth.sso.denied',
+  failed: 'auth.sso.failed',
   required: 'auth.sso.required',
+  used: 'auth.sso.used',
 };
 
 export interface LoginProviders {
@@ -52,12 +56,26 @@ export function LoginForm({ providers }: { providers: LoginProviders }) {
   const ssoReason = parseSsoLoginReason(searchParams.get('sso'));
   // The workspace that turned the visitor away: SSO is the way in, so it goes
   // first, with that workspace filled in.
-  const ssoOrg = ssoReason === 'required' ? searchParams.get('org') : null;
+  const ssoOrg =
+    ssoReason === 'required' || ssoReason === 'failed' || ssoReason === 'used'
+      ? searchParams.get('org')
+      : null;
+  const ssoReference = ssoReason === 'failed' ? parseSsoReference(searchParams.get('ref')) : null;
   const [error, setError] = useState<string | null>(
     ssoReason === 'unavailable' ? t('auth.sso.unavailable') : null,
   );
   const [emailError, setEmailError] = useState<string | null>(null);
+  const suspended = searchParams.get(LOGIN_ACCOUNT_PARAM) === 'suspended';
   const busy = loading || oauthPending !== null;
+
+  // Back after signing in shows this page from the router's cache; asking the
+  // server again sends the visitor on, unless they are here for another session.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: once per visit
+  useEffect(() => {
+    if (hasSignedIn() && !ssoReason) {
+      router.refresh();
+    }
+  }, []);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -74,18 +92,15 @@ export function LoginForm({ providers }: { providers: LoginProviders }) {
     setError(null);
 
     try {
-      const data = await gql(EMAIL_LOGIN_MUTATION, { input: { email: email.trim() } });
+      const data = await gql(EMAIL_LOGIN_MUTATION, { input: { email: email.trim(), next } });
 
       if (data.errors?.length) {
         setError((data.errors[0] as { message: string }).message);
         return;
       }
 
-      // Carried in the URL rather than only in sessionStorage so the
-      // verify step keeps the destination even though the two pages are
-      // separate navigations. A magic link opened in a *different* tab has
-      // no `next` and lands on the workspace root — the user can re-open
-      // the original link, now signed in.
+      // Carried in the URL so the verify step keeps the destination. The
+      // mailed link carries it too, for when it opens somewhere else.
       const verifyUrl = next
         ? `/verify?email=${encodeURIComponent(email.trim())}&next=${encodeURIComponent(next)}`
         : `/verify?email=${encodeURIComponent(email.trim())}`;
@@ -110,12 +125,26 @@ export function LoginForm({ providers }: { providers: LoginProviders }) {
 
   return (
     <div className="flex flex-col gap-4">
+      {suspended && (
+        <p
+          className="rounded-md border border-border bg-muted/50 px-3 py-2 text-sm text-foreground-secondary"
+          role="status"
+        >
+          {t('auth.accountSuspended')}
+        </p>
+      )}
       {ssoReason && ssoReason !== 'unavailable' && (
         <p
           className="rounded-md border border-border bg-muted/50 px-3 py-2 text-sm text-foreground-secondary"
           role="status"
         >
           {t(SSO_NOTICE_KEYS[ssoReason])}
+          {ssoReference && (
+            <>
+              {' '}
+              {t('auth.sso.reference')} <span className="select-all font-mono">{ssoReference}</span>
+            </>
+          )}
         </p>
       )}
       {ssoOrg && (

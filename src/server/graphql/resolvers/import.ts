@@ -2,11 +2,20 @@ import { GraphQLError } from 'graphql';
 import { requireAuth, requireOrgRole, requireTeamMemberNotGuest } from '../../middleware/auth';
 import { checkFixedWindow } from '../../middleware/rate-limit';
 import { GithubImportService } from '../../services/github-import.service';
-import type { ImportMapping } from '../../services/import.service';
+import { ImportInputError, type ImportMapping } from '../../services/import.service';
+import { audit } from '../audit';
 import type { GraphQLContext } from '../context';
 import { mapServiceError } from '../types/errors';
 
-const CSV_IMPORT_ERRORS = { BAD_USER_INPUT: ['ImportInputError'] } as const;
+/** The client words each refusal by `reason`. */
+function mapCsvError(err: unknown): never {
+  if (err instanceof ImportInputError) {
+    throw new GraphQLError(err.message, {
+      extensions: { code: 'BAD_USER_INPUT', reason: err.reason },
+    });
+  }
+  throw err;
+}
 
 const GITHUB_IMPORT_ERRORS = {
   BAD_USER_INPUT: [
@@ -56,7 +65,7 @@ export const importResolvers = {
           input.mapping,
         );
       } catch (err) {
-        mapServiceError(err, CSV_IMPORT_ERRORS);
+        mapCsvError(err);
       }
 
       // Emit one SyncAction per created issue so connected clients see the
@@ -72,6 +81,12 @@ export const importResolvers = {
         );
         lastSyncId = sync.id.toString();
       }
+
+      audit(ctx, 'import.completed', 'Team', input.teamId, {
+        created: result.created,
+        skipped: result.skipped,
+        source: 'csv',
+      });
 
       return {
         created: result.created,
@@ -159,6 +174,15 @@ export const importResolvers = {
         await emit('I', 'Comment', comment.id, comment);
       }
 
+      // One entry per page that wrote something.
+      if (chunk.createdIssues.length > 0) {
+        audit(ctx, 'import.completed', 'Team', input.teamId, {
+          created: chunk.createdIssues.length,
+          repo: input.repo,
+          source: 'github',
+        });
+      }
+
       return {
         closedAsOpen: chunk.closedAsOpen,
         commentsCreated: chunk.createdComments.length,
@@ -178,9 +202,27 @@ export const importResolvers = {
   },
 
   Query: {
+    csvImportCheck: async (
+      _parent: unknown,
+      { input }: { input: { teamId: string; csv: string; mapping: ImportMapping } },
+      ctx: GraphQLContext,
+    ) => {
+      requireAuth(ctx);
+      // Unmatched status names reveal which statuses the team has.
+      await requireTeamMemberNotGuest(ctx.prisma, input.teamId, ctx.userId, ctx.orgId);
+      try {
+        return await ctx.services.import.check(ctx.orgId, input.teamId, input.csv, input.mapping);
+      } catch (err) {
+        mapCsvError(err);
+      }
+    },
     csvImportPreview: async (_parent: unknown, { csv }: { csv: string }, ctx: GraphQLContext) => {
       requireAuth(ctx);
-      return ctx.services.import.preview(csv);
+      try {
+        return ctx.services.import.preview(csv);
+      } catch (err) {
+        mapCsvError(err);
+      }
     },
     githubImportPreview: async (
       _parent: unknown,

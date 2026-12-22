@@ -1,13 +1,7 @@
 import { GraphQLError } from 'graphql';
 import type { Team, TeamMembership } from '../../../generated/prisma';
 import { childLogger } from '../../lib/logger';
-import {
-  isOrgAdmin,
-  isTeamGuest,
-  requireAuth,
-  requireOrgRole,
-  requireTeamMember,
-} from '../../middleware/auth';
+import { isOrgAdmin, isTeamGuest, requireAuth, requireOrgRole } from '../../middleware/auth';
 import type {
   TeamCreateInput,
   TeamDeleteInput,
@@ -15,7 +9,8 @@ import type {
   TeamUpdateResult,
 } from '../../services/team.service';
 import type { GraphQLContext } from '../context';
-import { canSeeTeam, requireTeamManager } from '../team-access';
+import { syncProjectsOfTeam } from '../project-sync';
+import { canSeeTeam, requireTeamManager, requireTeamReader } from '../team-access';
 
 const log = childLogger({ module: 'resolver/team' });
 
@@ -201,6 +196,10 @@ export const teamResolvers = {
         );
       }
 
+      if (team.private !== existing.private) {
+        sync = await syncProjectsOfTeam(ctx, ctx.orgId, id, sync);
+      }
+
       // Turning cycles on (or re-tuning their length while they're on) is
       // what makes upcoming cycles exist at all — nothing else ever calls
       // autoCreateUpcomingCycles. It is idempotent (fills up to the
@@ -272,7 +271,7 @@ export const teamResolvers = {
 
     issues: async (team: Team, _args: unknown, ctx: GraphQLContext) => {
       requireAuth(ctx);
-      await requireTeamMember(ctx.prisma, team.id, ctx.userId, ctx.orgId);
+      await requireTeamReader(ctx, team.id);
       // Guest visibility + snooze-hide: findByTeamId used to return every
       // non-archived, non-trashed issue on the team with no guest scoping
       // or snooze filter at all — a backdoor around the guarded top-level

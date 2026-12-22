@@ -13,10 +13,12 @@ vi.mock('@/hooks/use-formatters', () => ({
   useFormatters: () => ({
     formatDate: (v: Date | string) => String(v),
     formatDateTime: (v: Date | string) => String(v),
+    formatDueDate: (v: string) => `short(${v})`,
   }),
 }));
 vi.mock('next/navigation', () => ({
   useParams: () => ({ workspace: 'acme' }),
+  useRouter: () => ({ push: vi.fn() }),
 }));
 
 const { storeHolder, snoozeSpy, unsnoozeSpy, favoriteSpy, enqueueSpy, toastSuccess, toastError } =
@@ -86,8 +88,11 @@ const baseProps = {
   y: 0,
 };
 
-beforeEach(() => {
+beforeEach(async () => {
   storeHolder.current = new RootStore();
+  // The lookup has ended and covers no team, which counts as "may write".
+  gqlQuery.mockResolvedValueOnce([]);
+  await loadViewerTeamRoles([]);
   snoozeSpy.mockReset();
   unsnoozeSpy.mockReset();
   favoriteSpy.mockReset();
@@ -404,4 +409,51 @@ describe('IssueContextMenu', () => {
       }
     });
   });
+});
+
+it('offers Unarchive in place of Archive on an archived issue', () => {
+  seedIssue({ archivedAt: '2026-09-02T00:00:00Z' });
+  const onArchive = vi.fn();
+  const onUnarchive = vi.fn();
+  render(<IssueContextMenu {...baseProps} onArchive={onArchive} onUnarchive={onUnarchive} />);
+  expect(screen.queryByRole('menuitem', { name: 'issues.archive' })).toBeNull();
+  fireEvent.click(screen.getByRole('menuitem', { name: 'issues.unarchive' }));
+  expect(onUnarchive).toHaveBeenCalled();
+  expect(onArchive).not.toHaveBeenCalled();
+});
+
+it('puts the cursor in the field of a panel that is there to be typed into', () => {
+  seedIssue();
+  render(<IssueContextMenu {...baseProps} onUpdate={vi.fn()} />);
+  fireEvent.click(screen.getByRole('menuitem', { name: /createSubIssue|addSubIssue/ }));
+  expect(screen.getByRole('textbox')).toHaveFocus();
+});
+
+it('offers to leave a project or cycle only when there is one, and writes dates short', () => {
+  const panel = (name: string) => {
+    const { unmount } = render(<IssueContextMenu {...baseProps} onUpdate={vi.fn()} />);
+    fireEvent.click(screen.getByRole('menuitem', { name }));
+    const text = screen.getByRole('menu').textContent;
+    unmount();
+    return text;
+  };
+  const leave = ['properties.project.removeFromProject', 'properties.cycle.removeFromCycle'];
+  const panels = () => [
+    panel('commandPalette.submenu.setProject'),
+    panel('commandPalette.submenu.setCycle'),
+  ];
+  runInAction(() => {
+    storeHolder.current.cycleStore.applySyncAction('I', 'c', {
+      endsAt: '2026-10-14T00:00:00Z',
+      id: 'c',
+      number: 1,
+      startsAt: '2026-10-01T00:00:00Z',
+      teamId: 't1',
+    } as never);
+  });
+  seedIssue();
+  expect(panels().map((text, i) => text?.includes(leave[i] as string))).toEqual([false, false]);
+  expect(panel('commandPalette.submenu.setDueDate')).toContain('short(');
+  seedIssue({ cycleId: 'c', projectId: 'p' });
+  expect(panels().map((text, i) => text?.includes(leave[i] as string))).toEqual([true, true]);
 });

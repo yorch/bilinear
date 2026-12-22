@@ -1,10 +1,12 @@
 'use client';
 
 import {
+  type Announcements,
   DndContext,
   type DragEndEvent,
   DragOverlay,
   type DragStartEvent,
+  type KeyboardCoordinateGetter,
   KeyboardSensor,
   MouseSensor,
   TouchSensor,
@@ -19,8 +21,17 @@ import {
   verticalListSortingStrategy,
 } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
+import { defaultRangeExtractor, useVirtualizer } from '@tanstack/react-virtual';
 import { ChevronDown, ChevronRight, Columns3, GripVertical } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import {
+  memo,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react';
 import { LabelDot } from '@/components/properties/label-select';
 import { PriorityIcon, priorityLabelKey } from '@/components/properties/priority-icon';
 import { Badge } from '@/components/ui/badge';
@@ -39,6 +50,7 @@ import { cn } from '@/lib/utils';
 import { useStore } from '@/providers/store-provider';
 import type { IssueLabel, IssueUser } from '@/types/issues';
 import type { IssueRowData } from './issue-row';
+import { NewIssueButton } from './new-issue-button';
 import { NoMatchingIssues } from './no-matching-issues';
 
 // ─── Types ──────────────────────────────────────────────────────────────────
@@ -94,7 +106,18 @@ interface BoardCardProps {
   users: IssueUser[];
 }
 
-function BoardCardInner({ issue, users, selected, multiSelected, isDragging }: BoardCardProps) {
+/**
+ * Memoised: during a drag dnd-kit re-renders every sortable card each time the
+ * card under the pointer changes, and on a long board the card's contents are
+ * nearly all of that work.
+ */
+const BoardCardInner = memo(function BoardCardInner({
+  issue,
+  users,
+  selected,
+  multiSelected,
+  isDragging,
+}: BoardCardProps) {
   const t = useTranslations();
   const { formatDueDate } = useFormatters();
   const pending = usePending(issue.id);
@@ -168,7 +191,7 @@ function BoardCardInner({ issue, users, selected, multiSelected, isDragging }: B
       )}
     </div>
   );
-}
+});
 
 // ─── Sortable card (drag handle) ────────────────────────────────────────────
 
@@ -252,11 +275,113 @@ function SortableCard({
   );
 }
 
+// ─── Virtualised cards ──────────────────────────────────────────────────────
+
+/** Columns longer than this only mount the cards near the viewport. */
+const VIRTUAL_THRESHOLD = 40;
+const CARD_GAP_PX = 8;
+const CARD_ESTIMATE_PX = 104;
+
+/** The pane the board scrolls in. The board itself never scrolls vertically. */
+function findScroller(board: HTMLElement | null): HTMLElement | null {
+  let node = board?.parentElement ?? null;
+  while (node && !/auto|scroll/.test(getComputedStyle(node).overflowY)) {
+    node = node.parentElement;
+  }
+  return node;
+}
+
+/**
+ * The cards of a long column. Every mounted card is a sortable that dnd-kit
+ * measures, collision-tests and shifts on each drag frame, so a board of 1500
+ * mounted cards could not follow the pointer.
+ *
+ * The dragged card stays mounted however far the board scrolls: unmounting it
+ * would drop the drag.
+ */
+function VirtualCards({
+  activeId,
+  issues,
+  renderCard,
+  scroller,
+}: {
+  activeId: string | null;
+  issues: IssueRowData[];
+  renderCard: (issue: IssueRowData) => ReactNode;
+  scroller: HTMLElement;
+}) {
+  const listRef = useRef<HTMLDivElement>(null);
+  const [scrollMargin, setScrollMargin] = useState(0);
+
+  // Where this list starts inside the pane. Anything above it can grow (another
+  // lane, the selection bar), so it is re-read when the board resizes as well.
+  useLayoutEffect(() => {
+    const measure = () => {
+      if (listRef.current) {
+        setScrollMargin(
+          Math.round(
+            listRef.current.getBoundingClientRect().top -
+              scroller.getBoundingClientRect().top +
+              scroller.scrollTop,
+          ),
+        );
+      }
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    for (const child of scroller.children) {
+      observer.observe(child);
+    }
+    return () => observer.disconnect();
+  });
+
+  const activeIndex = activeId ? issues.findIndex(i => i.id === activeId) : -1;
+  const virtualizer = useVirtualizer({
+    count: issues.length,
+    estimateSize: () => CARD_ESTIMATE_PX,
+    gap: CARD_GAP_PX,
+    getItemKey: index => issues[index]?.id ?? index,
+    getScrollElement: () => scroller,
+    overscan: 6,
+    rangeExtractor: range => {
+      const visible = defaultRangeExtractor(range);
+      return activeIndex < 0 || visible.includes(activeIndex)
+        ? visible
+        : [...visible, activeIndex].sort((a, b) => a - b);
+    },
+    scrollMargin,
+  });
+
+  return (
+    <div className="relative" ref={listRef} style={{ height: virtualizer.getTotalSize() }}>
+      {virtualizer.getVirtualItems().map(item => {
+        const issue = issues[item.index];
+        return (
+          issue && (
+            <div
+              className="absolute inset-x-0"
+              data-index={item.index}
+              key={item.key}
+              ref={virtualizer.measureElement}
+              style={{ top: item.start - scrollMargin }}
+            >
+              {renderCard(issue)}
+            </div>
+          )
+        );
+      })}
+    </div>
+  );
+}
+
 // ─── Column component ───────────────────────────────────────────────────────
 
 function BoardColumn({
+  activeId,
   column,
   dropId,
+  scroller,
+  stickyHeader = false,
   users,
   selectedId,
   selectedIds,
@@ -264,8 +389,12 @@ function BoardColumn({
   onOpen,
   onMultiSelect,
 }: {
+  activeId: string | null;
   column: Column;
   dropId: string;
+  scroller: HTMLElement | null;
+  /** Needs a board that does not scroll by itself: sticking is to the nearest scroller. */
+  stickyHeader?: boolean;
   users: IssueUser[];
   selectedId: string | null;
   selectedIds: Set<string>;
@@ -274,13 +403,31 @@ function BoardColumn({
   onMultiSelect: (e: React.MouseEvent, issueId: string, columnIssueIds: string[]) => void;
 }) {
   const t = useTranslations();
-  const { setNodeRef } = useDroppable({ id: dropId });
+  const { setNodeRef } = useDroppable({ data: COLUMN_DROP_DATA, id: dropId });
   const columnIssueIds = column.issues.map(i => i.id);
+
+  const renderCard = (issue: IssueRowData) => (
+    <SortableCard
+      columnIssueIds={columnIssueIds}
+      issue={issue}
+      multiSelected={selectedIds.has(issue.id)}
+      onMultiSelect={onMultiSelect}
+      onOpen={() => onOpen(issue.id)}
+      onSelect={() => onSelect(issue.id)}
+      selected={issue.id === selectedId}
+      users={users}
+    />
+  );
 
   return (
     <div className="flex w-[85vw] max-w-72 flex-shrink-0 flex-col sm:w-72">
       {/* Column header */}
-      <div className="mb-2 flex items-center gap-2 px-1">
+      <div
+        className={cn(
+          'mb-1 flex items-center gap-2 px-1 py-1',
+          stickyHeader && 'sticky top-0 z-10 bg-card',
+        )}
+      >
         {column.color && <ColorDot color={column.color} />}
         <span className="text-sm font-medium text-foreground-secondary">{column.label}</span>
         <span className="text-xs text-muted-foreground">{column.issues.length}</span>
@@ -292,20 +439,20 @@ function BoardColumn({
         ref={setNodeRef}
       >
         <SortableContext items={columnIssueIds} strategy={verticalListSortingStrategy}>
-          {column.issues.map(issue => (
-            <div className="relative" key={issue.id}>
-              <SortableCard
-                columnIssueIds={columnIssueIds}
-                issue={issue}
-                multiSelected={selectedIds.has(issue.id)}
-                onMultiSelect={onMultiSelect}
-                onOpen={() => onOpen(issue.id)}
-                onSelect={() => onSelect(issue.id)}
-                selected={issue.id === selectedId}
-                users={users}
-              />
-            </div>
-          ))}
+          {scroller && column.issues.length > VIRTUAL_THRESHOLD ? (
+            <VirtualCards
+              activeId={activeId}
+              issues={column.issues}
+              renderCard={renderCard}
+              scroller={scroller}
+            />
+          ) : (
+            column.issues.map(issue => (
+              <div className="relative" key={issue.id}>
+                {renderCard(issue)}
+              </div>
+            ))
+          )}
         </SortableContext>
 
         {column.issues.length === 0 && <EmptyState size="compact" title={t('issues.noIssues')} />}
@@ -317,17 +464,21 @@ function BoardColumn({
 // ─── Swimlane component ──────────────────────────────────────────────────────
 
 interface BoardSwimlaneProps {
+  activeId: string | null;
   lane: Lane;
   onMultiSelect: (e: React.MouseEvent, issueId: string, columnIssueIds: string[]) => void;
   onOpen: (id: string) => void;
   onSelect: (id: string) => void;
+  scroller: HTMLElement | null;
   selectedId: string | null;
   selectedIds: Set<string>;
   users: IssueUser[];
 }
 
 function BoardSwimlane({
+  activeId,
   lane,
+  scroller,
   users,
   selectedId,
   selectedIds,
@@ -358,12 +509,14 @@ function BoardSwimlane({
         <div className="flex gap-4 overflow-x-auto pb-4 pl-6">
           {lane.columns.map(col => (
             <BoardColumn
+              activeId={activeId}
               column={col}
               dropId={dropIdOf(lane.id, col.id)}
               key={col.id}
               onMultiSelect={onMultiSelect}
               onOpen={onOpen}
               onSelect={onSelect}
+              scroller={scroller}
               selectedId={selectedId}
               selectedIds={selectedIds}
               users={users}
@@ -380,20 +533,24 @@ function BoardSwimlane({
 function buildColumnDefs(
   groupBy: BoardGroupBy,
   states: DBWorkflowState[],
+  issues: IssueRowData[],
   users: IssueUser[],
   unassignedLabel: string,
   priorityLabel: (p: number) => string,
 ): Omit<Column, 'issues'>[] {
   switch (groupBy) {
     case 'status':
-      return states
-        .filter(s => !s.archivedAt)
-        .sort((a, b) => a.position - b.position)
-        .map(state => ({
-          color: state.color,
-          id: state.id,
-          label: state.name,
-        }));
+      return (
+        states
+          // An archived state is drawn only while it still holds an issue.
+          .filter(s => !s.archivedAt || issues.some(i => i.stateId === s.id))
+          .sort((a, b) => a.position - b.position)
+          .map(state => ({
+            color: state.color,
+            id: state.id,
+            label: state.name,
+          }))
+      );
 
     case 'assignee': {
       const cols: Omit<Column, 'issues'>[] = [{ id: 'unassigned', label: unassignedLabel }];
@@ -455,6 +612,59 @@ function groupPatch(
   return issue.priority === priority ? {} : { priority };
 }
 
+// ─── Keyboard dragging ──────────────────────────────────────────────────────
+
+const COLUMN_DROP_DATA = { type: 'column' };
+
+/**
+ * Left and Right go to the neighbouring column, at about the same height. The
+ * stock getter looks for the closest target on that side, which includes the
+ * column the card is in.
+ */
+export const boardKeyboardCoordinates: KeyboardCoordinateGetter = (event, args) => {
+  const { active, collisionRect, droppableContainers, droppableRects } = args.context;
+  if ((event.code !== 'ArrowLeft' && event.code !== 'ArrowRight') || !(active && collisionRect)) {
+    return sortableKeyboardCoordinates(event, args);
+  }
+  event.preventDefault();
+  const targets = droppableContainers.getEnabled().flatMap(({ data, id }) => {
+    const rect = droppableRects.get(id);
+    return rect ? [{ id, isColumn: data.current?.type === COLUMN_DROP_DATA.type, rect }] : [];
+  });
+  const middle = (r: { left: number; width: number }) => r.left + r.width / 2;
+  const x = middle(collisionRect);
+  const side = event.code === 'ArrowRight' ? 1 : -1;
+  const column = targets
+    .filter(
+      ({ isColumn, rect }) =>
+        isColumn &&
+        (middle(rect) - x) * side > rect.width / 2 &&
+        // Of the same swimlane.
+        rect.top <= collisionRect.bottom &&
+        rect.bottom >= collisionRect.top,
+    )
+    .sort((a, b) => (middle(a.rect) - middle(b.rect)) * side)[0]?.rect;
+  if (!column) {
+    return undefined;
+  }
+  const card = targets
+    .filter(
+      ({ id, isColumn, rect }) =>
+        !isColumn &&
+        id !== active.id &&
+        middle(rect) > column.left &&
+        middle(rect) < column.right &&
+        rect.top >= column.top &&
+        rect.bottom <= column.bottom,
+    )
+    .sort(
+      (a, b) => Math.abs(a.rect.top - collisionRect.top) - Math.abs(b.rect.top - collisionRect.top),
+    )[0]?.rect;
+  return card
+    ? { x: card.left, y: card.top }
+    : { x: middle(column) - collisionRect.width / 2, y: column.top };
+};
+
 // ─── Main Board View ────────────────────────────────────────────────────────
 
 export function BoardView({
@@ -473,6 +683,8 @@ export function BoardView({
 }: BoardViewProps) {
   const t = useTranslations();
   const [activeId, setActiveId] = useState<string | null>(null);
+  const [scroller, setScroller] = useState<HTMLElement | null>(null);
+  const boardRef = useCallback((el: HTMLElement | null) => setScroller(findScroller(el)), []);
   // Multi-select state (internal to the board, separate from parent selectedId)
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   // Track the last-clicked issue id per column for shift-click range select
@@ -504,12 +716,12 @@ export function BoardView({
     activationConstraint: { delay: 200, tolerance: 5 },
   });
   const keyboardSensor = useSensor(KeyboardSensor, {
-    coordinateGetter: sortableKeyboardCoordinates,
+    coordinateGetter: boardKeyboardCoordinates,
   });
   const sensors = useSensors(mouseSensor, touchSensor, keyboardSensor);
 
   // Build column definitions
-  const colDefs = buildColumnDefs(groupBy, states, users, t('issues.unassigned'), p =>
+  const colDefs = buildColumnDefs(groupBy, states, issues, users, t('issues.unassigned'), p =>
     t(priorityLabelKey(p)),
   );
 
@@ -517,7 +729,7 @@ export function BoardView({
   const useSwimlanes = swimlaneBy != null && swimlaneBy !== 'none' && swimlaneBy !== groupBy;
 
   const lanes: Lane[] = useSwimlanes
-    ? buildColumnDefs(swimlaneBy, states, users, t('issues.unassigned'), p =>
+    ? buildColumnDefs(swimlaneBy, states, issues, users, t('issues.unassigned'), p =>
         t(priorityLabelKey(p)),
       )
         .map(def => ({
@@ -577,6 +789,61 @@ export function BoardView({
 
   // ── DnD handlers ─────────────────────────────────────────────────────────
 
+  /** The lane and column under a drop target: the column itself or one of its cards. */
+  const findTarget = (overId: string) =>
+    lanes
+      .flatMap(lane => lane.columns.map(column => ({ column, lane })))
+      .find(
+        ({ column, lane }) =>
+          dropIdOf(lane.id, column.id) === overId || column.issues.some(i => i.id === overId),
+      );
+
+  /** Issues can leave an archived state, never enter it. */
+  const refusesDrops = ({ column }: { column: Column }) =>
+    groupBy === 'status' && states.some(s => s.archivedAt && s.id === column.id);
+
+  const describeDragged = (id: string) => {
+    if (selectedIds.has(id) && selectedIds.size > 1) {
+      return t('issues.drag.several', { count: selectedIds.size });
+    }
+    const issue = issues.find(i => i.id === id);
+    return issue ? `${issue.identifier} ${issue.title}` : '';
+  };
+
+  const describeTarget = (overId: string, asDrop = true) => {
+    const target = findTarget(overId);
+    if (!target || (asDrop && refusesDrops(target))) {
+      return t('issues.drag.nowhere');
+    }
+    const { column, lane } = target;
+    const place = lane.label ? `${lane.label}, ${column.label}` : column.label;
+    const index = column.issues.findIndex(i => i.id === overId);
+    // Only status columns are drawn in an order a drop can change.
+    return groupBy === 'status' && index >= 0
+      ? t('issues.drag.position', { place, position: index + 1, total: column.issues.length })
+      : place;
+  };
+
+  const announcements: Announcements = {
+    onDragCancel: ({ active }) =>
+      t('issues.drag.cancelled', { issue: describeDragged(String(active.id)) }),
+    onDragEnd: ({ active, over }) =>
+      t(over ? 'issues.drag.dropped' : 'issues.drag.cancelled', {
+        issue: describeDragged(String(active.id)),
+        place: over ? describeTarget(String(over.id)) : '',
+      }),
+    onDragOver: ({ active, over }) =>
+      t('issues.drag.over', {
+        issue: describeDragged(String(active.id)),
+        place: over ? describeTarget(String(over.id)) : t('issues.drag.nowhere'),
+      }),
+    onDragStart: ({ active }) =>
+      t('issues.drag.pickedUp', {
+        issue: describeDragged(String(active.id)),
+        place: describeTarget(String(active.id), false),
+      }),
+  };
+
   const handleDragStart = (event: DragStartEvent) => {
     setActiveId(String(event.active.id));
   };
@@ -592,15 +859,8 @@ export function BoardView({
     const draggedId = String(active.id);
     const overId = String(over.id);
 
-    // Find the lane and column the card landed in: dropped on the column itself
-    // or on one of its cards.
-    const target = lanes
-      .flatMap(lane => lane.columns.map(column => ({ column, laneId: lane.id })))
-      .find(
-        ({ column, laneId }) =>
-          dropIdOf(laneId, column.id) === overId || column.issues.some(i => i.id === overId),
-      );
-    if (!target) {
+    const target = findTarget(overId);
+    if (!target || refusesDrops(target)) {
       return;
     }
 
@@ -611,8 +871,8 @@ export function BoardView({
       }
       return {
         ...groupPatch(issue, groupBy, target.column.id),
-        ...(useSwimlanes && target.laneId !== null
-          ? groupPatch(issue, swimlaneBy, target.laneId)
+        ...(useSwimlanes && target.lane.id !== null
+          ? groupPatch(issue, swimlaneBy, target.lane.id)
           : {}),
       };
     };
@@ -661,6 +921,7 @@ export function BoardView({
     }
     return (
       <EmptyState
+        action={<NewIssueButton teamId={states[0]?.teamId} />}
         className="flex-1"
         description={t('issues.noIssuesDescription')}
         icon={<Columns3 className="h-5 w-5" />}
@@ -671,9 +932,18 @@ export function BoardView({
   }
 
   return (
-    <DndContext onDragEnd={handleDragEnd} onDragStart={handleDragStart} sensors={sensors}>
+    <DndContext
+      accessibility={{
+        announcements,
+        screenReaderInstructions: { draggable: t('issues.drag.instructions') },
+      }}
+      onDragCancel={() => setActiveId(null)}
+      onDragEnd={handleDragEnd}
+      onDragStart={handleDragStart}
+      sensors={sensors}
+    >
       {selectedIds.size > 0 && (
-        <div className="flex items-center gap-2 px-4 pt-3">
+        <div className="sticky left-0 flex w-fit items-center gap-2 px-4 pt-3">
           <span className="text-xs text-muted-foreground" role="status">
             {t('issues.selectedCount', { count: selectedIds.size })}
           </span>
@@ -683,14 +953,16 @@ export function BoardView({
         </div>
       )}
       {useSwimlanes ? (
-        <div className="p-4">
+        <div className="p-4" ref={boardRef}>
           {lanes.map(lane => (
             <BoardSwimlane
+              activeId={activeId}
               key={lane.id}
               lane={lane}
               onMultiSelect={handleMultiSelect}
               onOpen={onOpen}
               onSelect={onSelect}
+              scroller={scroller}
               selectedId={selectedId}
               selectedIds={selectedIds}
               users={users}
@@ -698,24 +970,30 @@ export function BoardView({
           ))}
         </div>
       ) : (
-        <div className="flex gap-4 overflow-x-auto p-4">
+        // The pane scrolls both ways, which is what lets the headings stick to it.
+        <div className="flex w-max min-w-full gap-4 px-4 pb-4 pt-3" ref={boardRef}>
           {lanes[0]?.columns.map(column => (
             <BoardColumn
+              activeId={activeId}
               column={column}
               dropId={dropIdOf(null, column.id)}
               key={column.id}
               onMultiSelect={handleMultiSelect}
               onOpen={onOpen}
               onSelect={onSelect}
+              scroller={scroller}
               selectedId={selectedId}
               selectedIds={selectedIds}
+              stickyHeader
               users={users}
             />
           ))}
         </div>
       )}
 
-      <DragOverlay>
+      {/* The default drop animation scrolls the card into view, away from where
+          the user is working. */}
+      <DragOverlay dropAnimation={null}>
         {activeIssue &&
           (isDraggingMultiple ? (
             <div className="flex items-center gap-2 rounded-lg border border-brand bg-card px-4 py-3 shadow-e3">

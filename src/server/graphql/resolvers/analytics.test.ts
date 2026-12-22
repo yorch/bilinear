@@ -62,6 +62,26 @@ describe('analytics resolvers', () => {
     );
   });
 
+  it('gives a public team’s metrics to a member reading it from outside, not to a guest', async () => {
+    const setOutside = (orgRole: string) => {
+      const ctx = { ...setup(), orgRole };
+      const team = { id: 't1', memberships: [], organizationId: ctx.orgId, private: false };
+      ctx.prisma.team.findMany.mockImplementation(
+        async ({ where }: { where: { private?: boolean } }) => (where.private ? [] : [team]),
+      );
+      ctx.prisma.teamMembership.findUnique.mockResolvedValue(null);
+      ctx.prisma.teamMembership.findMany.mockResolvedValue([]);
+      ctx.prisma.teamMemberRole.findUnique.mockResolvedValue(null);
+      return {
+        ...ctx,
+        services: { ...ctx.services, analytics: { teamHealth: async () => 'health' } },
+      } as never;
+    };
+    const input = { teamId: 't1' };
+    expect(await q.analyticsTeamHealth({}, { input }, setOutside('member'))).toBe('health');
+    expect(await code(q.analyticsTeamHealth({}, { input }, setOutside('guest')))).toBe('FORBIDDEN');
+  });
+
   it('refuses a team guest on every team-wide metric', async () => {
     const ctx = setup();
     ctx.prisma.teamMembership.findUnique.mockResolvedValue({ team: { organizationId: ctx.orgId } });

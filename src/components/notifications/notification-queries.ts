@@ -22,6 +22,12 @@ export const NOTIFICATIONS_PAGE_QUERY = `
   }
 `;
 
+export const NOTIFICATION_MARK_ISSUE_READ_MUTATION = `
+  mutation NotificationMarkIssueRead($issueId: ID!) {
+    notificationMarkIssueRead(issueId: $issueId) { success lastSyncId }
+  }
+`;
+
 export const NOTIFICATION_MARK_UNREAD_MUTATION = `
   mutation NotificationMarkUnread($id: ID!) {
     notificationMarkUnread(id: $id) { success lastSyncId }

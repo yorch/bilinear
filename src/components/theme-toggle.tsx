@@ -57,7 +57,10 @@ export function ThemeToggle({ className, compact = false }: ThemeToggleProps) {
 
   return (
     <fieldset
-      className={cn('flex items-center gap-0.5 rounded-md bg-muted p-0.5 border-0 m-0', className)}
+      className={cn(
+        'relative flex items-center gap-0.5 rounded-md bg-muted p-0.5 border-0 m-0',
+        className,
+      )}
     >
       <legend className="sr-only">{t('theme.colorTheme')}</legend>
       {OPTIONS.map(({ icon: Icon, key, value }) => (

@@ -1,36 +1,49 @@
 /**
- * Runs `callback` once React has hydrated the server-rendered page.
+ * Runs client-only work once React has hydrated the server-rendered page.
  *
- * A layout's effect is too early: Next streams the page segment, and React
- * hydrates it in a later task. Filling the stores before then makes the first
- * client render of the page differ from its HTML, so React throws the whole
- * tree away. The page has fully arrived at `load`, and hydration tasks run
- * before the browser goes idle.
- *
- * Returns a function that cancels the pending call.
+ * A layout's effect is too early for anything that writes to the stores: Next
+ * streams the page behind the workspace guard's queries, and React hydrates it
+ * as its own Suspense boundary, in a later task. Filling the stores before then
+ * makes the page's first client render differ from its HTML, so React discards
+ * the tree (React error 418). Neither the `load` event nor an idle browser says that
+ * boundary is done, so it reports itself: `PageHydrated` renders inside it.
+ */
+
+/** Only a page whose boundary never mounts gets here; it still needs its data. */
+const FALLBACK_MS = 30_000;
+
+let hydrated = false;
+const waiting = new Set<() => void>();
+
+/** Called from an effect inside the page's Suspense boundary. */
+export function markPageHydrated(): void {
+  hydrated = true;
+  for (const run of [...waiting]) {
+    run();
+  }
+}
+
+/**
+ * Calls `callback` after hydration, never synchronously. Returns a function
+ * that cancels the pending call.
  */
 export function afterHydration(callback: () => void): () => void {
-  let cancelIdle: (() => void) | null = null;
-
-  const whenIdle = () => {
-    if (typeof requestIdleCallback === 'function') {
-      // Bounded, so a busy page still gets its data.
-      const id = requestIdleCallback(callback, { timeout: 1000 });
-      cancelIdle = () => cancelIdleCallback(id);
-    } else {
-      const id = setTimeout(callback, 50);
-      cancelIdle = () => clearTimeout(id);
-    }
+  let timer: ReturnType<typeof setTimeout>;
+  const run = () => {
+    waiting.delete(run);
+    clearTimeout(timer);
+    timer = setTimeout(callback, 0);
   };
 
-  if (document.readyState === 'complete') {
-    whenIdle();
+  if (hydrated) {
+    timer = setTimeout(callback, 0);
   } else {
-    window.addEventListener('load', whenIdle, { once: true });
+    waiting.add(run);
+    timer = setTimeout(run, FALLBACK_MS);
   }
 
   return () => {
-    window.removeEventListener('load', whenIdle);
-    cancelIdle?.();
+    waiting.delete(run);
+    clearTimeout(timer);
   };
 }

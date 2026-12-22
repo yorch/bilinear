@@ -1,3 +1,5 @@
+import { GraphQLError } from 'graphql';
+import type { SamlConfiguration } from '../../../generated/prisma';
 import {
   refuseImpersonation,
   requireAuth,
@@ -5,17 +7,17 @@ import {
   requireOrgRole,
   requireSessionAuth,
 } from '../../middleware/auth';
-import type { SamlConfigInput } from '../../services/saml.service';
+import {
+  idpCertificateExpiry,
+  type SamlConfigInput,
+  SamlInvalidConfigError,
+  samlConfigChanges,
+} from '../../services/saml.service';
 import type { GraphQLContext } from '../context';
 import { mapServiceError } from '../types/errors';
 
 const SAML_ERROR_MAP = {
-  BAD_USER_INPUT: [
-    'SamlInvalidConfigError',
-    'SamlParseError',
-    'SamlNotConfiguredError',
-    'SamlNotEnabledError',
-  ],
+  BAD_USER_INPUT: ['SamlParseError', 'SamlNotConfiguredError', 'SamlNotEnabledError'],
 } as const;
 
 /**
@@ -56,15 +58,31 @@ export const samlResolvers = {
     ) => {
       requireSamlOwner(ctx);
       try {
+        const before = await ctx.services.saml.getConfig(ctx.orgId);
         const configuration = await ctx.services.saml.saveConfig(ctx.orgId, ctx.userId, input);
+        const wasEnabled = before?.enabled ?? false;
         void ctx.services.auditLog.log({
-          action: input.enabled ? 'saml.enabled' : 'saml.configured',
-          metadata: { idpEntityId: input.idpEntityId, ssoEnforced: input.ssoEnforced },
+          action:
+            configuration.enabled === wasEnabled
+              ? 'saml.configured'
+              : configuration.enabled
+                ? 'saml.enabled'
+                : 'saml.disabled',
+          metadata: {
+            changed: samlConfigChanges(before, configuration),
+            idpEntityId: configuration.idpEntityId,
+            ssoEnforced: configuration.ssoEnforced,
+          },
           orgId: ctx.orgId,
           userId: ctx.userId,
         });
         return { configuration, success: true };
       } catch (err) {
+        if (err instanceof SamlInvalidConfigError) {
+          throw new GraphQLError(err.message, {
+            extensions: { code: 'BAD_USER_INPUT', reason: err.reason },
+          });
+        }
         mapServiceError(err, SAML_ERROR_MAP);
       }
     },
@@ -75,5 +93,11 @@ export const samlResolvers = {
       requireOrgAdmin(ctx);
       return ctx.services.saml.getConfig(ctx.orgId);
     },
+  },
+
+  SamlConfiguration: {
+    connectionProven: (config: SamlConfiguration, _args: unknown, ctx: GraphQLContext) =>
+      ctx.services.saml.isProven(config),
+    idpCertExpiresAt: (config: SamlConfiguration) => idpCertificateExpiry(config.idpCert),
   },
 };

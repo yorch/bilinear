@@ -28,7 +28,7 @@ async function handleGet(req: NextRequest) {
   const { orgId, userId } = authResult.ctx;
   bindRequestContext({ orgId });
 
-  const visibility = await getSyncVisibility(prisma, userId, orgId);
+  const visibility = () => getSyncVisibility(prisma, userId, orgId);
   const syncService = new SyncService(prisma, redis);
 
   try {

@@ -2,8 +2,8 @@
 
 import { useState } from 'react';
 import { AuthField } from '@/components/auth/auth-field';
+import { SignOutButton } from '@/components/auth/sign-out-button';
 import { Button } from '@/components/ui/button';
-import { useAuth } from '@/hooks/use-auth';
 import { useTranslations } from '@/hooks/use-translations';
 import { installSessionCookies } from '@/lib/auth-session';
 import { gql } from '@/lib/graphql';
@@ -23,15 +23,17 @@ export function slugify(value: string): string {
 
 export function OnboardingForm({
   defaultName,
+  email,
   host,
   onCreated,
 }: {
   /** The account's current name — for an email sign-up, the address's local part. */
   defaultName: string;
+  /** Which account this is, for whoever signed in with the wrong one. */
+  email: string | null;
   host: string;
   onCreated: (organization: { name: string; urlKey: string }) => void;
 }) {
-  const { logout, user } = useAuth();
   const t = useTranslations();
   const [yourName, setYourName] = useState(defaultName);
   const [name, setName] = useState('');
@@ -199,14 +201,7 @@ export function OnboardingForm({
         {loading ? t('auth.creatingWorkspace') : t('auth.createWorkspaceButton')}
       </Button>
 
-      <Button
-        className="h-auto whitespace-normal text-center"
-        onClick={() => void logout()}
-        type="button"
-        variant="link"
-      >
-        {user ? `${t('auth.signOutSwitch')} (${user.email})` : t('auth.signOutSwitch')}
-      </Button>
+      <SignOutButton email={email} />
     </form>
   );
 }

@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 // an in-memory prisma, so the issue-attachment gate is tested end to end:
 // private-team denial and the guest narrowing, not just the service method.
 const db = vi.hoisted(() => ({
+  document: null as null | { projectId: null; teamId: string | null },
   files: [] as Array<Record<string, unknown>>,
   guestRoles: [] as Array<{ team: { organizationId: string }; teamId: string; userId: string }>,
   issue: null as null | { assigneeId: string | null; creatorId: string | null; teamId: string },
@@ -21,6 +22,7 @@ vi.hoisted(() => {
 vi.mock('@/server/lib/env', () => ({ env: { APP_URL: 'http://localhost:3000' } }));
 vi.mock('@/server/lib/prisma', () => ({
   prisma: {
+    document: { findFirst: async () => db.document },
     file: {
       create: async ({ data }: { data: Record<string, unknown> }) => {
         const row = { id: `f${db.files.length}`, ...data };
@@ -29,7 +31,7 @@ vi.mock('@/server/lib/prisma', () => ({
       },
     },
     issue: { findFirst: async () => db.issue },
-    project: { findUnique: async () => null },
+    project: { findFirst: async () => null, findMany: async () => [] },
     team: { findMany: async () => db.privateTeams },
     teamMemberRole: { findMany: async () => db.guestRoles },
   },
@@ -119,5 +121,41 @@ describe('POST /api/upload issue attachment visibility', () => {
     db.guestRoles = [{ team: { organizationId: 'org-a' }, teamId: 'team-1', userId: 'user-a' }];
     db.issue = { assigneeId: null, creatorId: 'user-a', teamId: 'team-1' };
     expect((await upload()).status).toBe(200);
+  });
+});
+
+describe('POST /api/upload for a document', () => {
+  const DOCUMENT_ID = '00000000-0000-4000-8000-0000000000D1';
+  const send = (more: Record<string, string> = {}) => {
+    const form = new FormData();
+    form.append('file', new File([PNG], 'a.png', { type: 'image/png' }));
+    for (const [name, value] of Object.entries({ documentId: DOCUMENT_ID, ...more })) {
+      form.append(name, value);
+    }
+    return POST(
+      new NextRequest('http://localhost:3000/api/upload', { body: form, method: 'POST' }),
+    );
+  };
+  beforeEach(() => {
+    db.files.length = 0;
+    db.privateTeams = [];
+    db.guestRoles = [];
+    db.document = { projectId: null, teamId: null };
+  });
+
+  it('names the document in the key, which decides who may read the file', async () => {
+    expect((await send()).status).toBe(200);
+    expect(db.files[0]).toMatchObject({ issueId: null, projectId: null });
+    expect(db.files[0].key).toMatch(
+      /^doc-00000000-0000-4000-8000-0000000000d1-[0-9a-f-]{36}\.png$/,
+    );
+  });
+
+  it('refuses a document that is not there for the caller, and a second parent', async () => {
+    db.document = null;
+    expect((await send()).status).toBe(403);
+    db.document = { projectId: null, teamId: null };
+    expect((await send({ issueId: ISSUE_ID })).status).toBe(400);
+    expect(db.files).toHaveLength(0);
   });
 });

@@ -54,6 +54,8 @@ interface EstimatePickerProps {
   forceOpen?: boolean;
   /** Show a gauge icon before the value below `lg`, where the detail view hides property labels. */
   iconBelowLg?: boolean;
+  /** Empty-state text beside the icon, for forms whose fields have no labels. */
+  label?: string;
   /**
    * Short field name shown below `lg` — before a set value, and beside the icon
    * while empty — where the detail view hides the property labels.
@@ -69,16 +71,18 @@ interface EstimatePickerProps {
 function EstimateBadge({
   value,
   estimationType,
+  label,
   labelBelowLg,
 }: {
   value?: number | null;
   estimationType?: string;
+  label?: string;
   labelBelowLg?: string;
 }) {
   if (!value) {
     // An en-dash per row is the same noise as the word "Estimate" was: it
     // reports absence in a column the reader already scans for presence.
-    return <PropertyPlaceholder icon={Gauge} label={labelBelowLg} labelBelowLg />;
+    return <PropertyPlaceholder icon={Gauge} label={label ?? labelBelowLg} labelBelowLg={!label} />;
   }
 
   if (estimationType === 'tShirt') {
@@ -100,6 +104,7 @@ export function EstimatePicker({
   estimationType = 'notUsed',
   forceOpen,
   iconBelowLg,
+  label,
   labelBelowLg,
   onClose,
   onChange,
@@ -130,6 +135,7 @@ export function EstimatePicker({
           ) : null}
           <EstimateBadge
             estimationType={estimationType}
+            label={label}
             labelBelowLg={labelBelowLg}
             value={value}
           />

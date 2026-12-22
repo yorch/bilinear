@@ -15,6 +15,7 @@ type MockModel = {
   groupBy: ReturnType<typeof vi.fn>;
   update: ReturnType<typeof vi.fn>;
   updateMany: ReturnType<typeof vi.fn>;
+  updateManyAndReturn: ReturnType<typeof vi.fn>;
   upsert: ReturnType<typeof vi.fn>;
 };
 
@@ -33,6 +34,7 @@ function createMockModel(): MockModel {
     groupBy: vi.fn(),
     update: vi.fn(),
     updateMany: vi.fn(),
+    updateManyAndReturn: vi.fn(),
     upsert: vi.fn(),
   };
 }
@@ -145,7 +147,9 @@ export function createMockPrisma(): MockPrismaClient {
     organizationMember: createMockModel(),
     organizationUrlKeyAlias: createMockModel(),
     platformAuditLog: createMockModel(),
-    project: createMockModel(),
+    // Same reason: every private team a caller is outside of makes the visibility
+    // scope look up the projects hidden behind it.
+    project: { ...createMockModel(), findMany: vi.fn().mockResolvedValue([]) },
     projectMember: createMockModel(),
     projectMilestone: createMockModel(),
     projectTeam: createMockModel(),

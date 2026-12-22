@@ -18,7 +18,7 @@ import { useLocale } from '@/providers/locale-provider';
  * a call site can't forget the locale and silently fall back to English.
  *
  * - `formatRelativeTime(dateStr)` — "5m ago" / "hace 5m", already translated.
- * - `formatDueDate(dueDate)` — short due-date label via `date-fns`.
+ * - `formatDueDate(dueDate)` — "Dec 22" / "22 dic".
  * - `formatFileSize(bytes)` — locale-bound "1.5 KB" / "1,5 KB" decimal separator.
  * - `formatDate(value, options?)` — locale-bound `toLocaleDateString`.
  * - `formatDateTime(value, options?)` — locale-bound `toLocaleString`.
@@ -38,8 +38,7 @@ export function useFormatters() {
         new Date(value).toLocaleDateString(intlLocale, options),
       formatDateTime: (value: string | number | Date, options?: Intl.DateTimeFormatOptions) =>
         new Date(value).toLocaleString(intlLocale, options),
-      formatDueDate: (dueDate: string | null | undefined) =>
-        formatDueDateBase(dueDate, dateFnsLocale),
+      formatDueDate: (dueDate: string | null | undefined) => formatDueDateBase(dueDate, intlLocale),
       formatFileSize: (bytes: number) => formatFileSizeBase(bytes, intlLocale),
       formatRelativeTime: (dateStr: string) => formatRelativeTimeBase(dateStr, t, intlLocale),
       intlLocale,

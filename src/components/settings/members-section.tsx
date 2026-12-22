@@ -4,6 +4,8 @@ import { UserMinus, X } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
 import Image from 'next/image';
 import { useEffect, useState } from 'react';
+import { InviteTeamsField } from '@/components/auth/invite-teams-field';
+import { parseInviteEmails } from '@/components/auth/onboarding-steps';
 import { ConfirmDialog } from '@/components/shared/confirm-dialog';
 import { InlineRetry } from '@/components/shared/inline-retry';
 import { RoleSelect } from '@/components/shared/role-select';
@@ -46,6 +48,13 @@ interface PendingInvite {
   expiresAt: string;
   id: string;
   role: string;
+  teams: Array<{ id: string; name: string }>;
+}
+
+interface OwnershipChange {
+  name: string;
+  role: OrgRole;
+  userId: string;
 }
 
 interface RemovalTarget {
@@ -70,7 +79,7 @@ interface MembersSectionProps {
  * whether it may be offered at all depends on the owner count in that roster.
  */
 export const MembersSection = observer(function MembersSection({ orgName }: MembersSectionProps) {
-  const { organizationMemberStore, syncStore, userStore } = useStore();
+  const { organizationMemberStore, syncStore, teamStore, userStore } = useStore();
   const hydrated = syncStore.status !== 'idle' && syncStore.status !== 'bootstrapping';
   const t = useTranslations();
   const { formatDate } = useFormatters();
@@ -82,10 +91,14 @@ export const MembersSection = observer(function MembersSection({ orgName }: Memb
   const [invites, setInvites] = useState<PendingInvite[]>([]);
   const [invitesFailed, setInvitesFailed] = useState(false);
   const [invitesReloadKey, setInvitesReloadKey] = useState(0);
-  const [inviteEmail, setInviteEmail] = useState('');
+  const [inviteEmails, setInviteEmails] = useState('');
+  /** Null until chosen. */
+  const [pickedTeamIds, setPickedTeamIds] = useState<string[] | null>(null);
   const [inviteRole, setInviteRole] = useState<OrgRole>('member');
   const [inviting, setInviting] = useState(false);
-  const [revokingInvite, setRevokingInvite] = useState<string | null>(null);
+  /** The pending invitation being revoked or sent again. */
+  const [busyInvite, setBusyInvite] = useState<string | null>(null);
+  const [ownershipChange, setOwnershipChange] = useState<OwnershipChange | null>(null);
 
   // The roster comes from the sync pipeline, not a query of its own.
   //
@@ -148,6 +161,10 @@ export const MembersSection = observer(function MembersSection({ orgName }: Memb
     };
   }, [canManage, invitesReloadKey]);
 
+  const teams = [...teamStore.all].sort((a, b) => a.name.localeCompare(b.name));
+  // With one team there is little doubt where they belong.
+  const inviteTeamIds = pickedTeamIds ?? (teams.length === 1 ? [teams[0].id] : []);
+
   // Synced users intersected with the roster: a User row can linger in the
   // store after removal (nothing deletes Users), so membership decides who is
   // still in the workspace.
@@ -181,32 +198,96 @@ export const MembersSection = observer(function MembersSection({ orgName }: Memb
     }
   }
 
-  async function sendInvite(e: React.FormEvent) {
+  /** Handing ownership over, or taking it away, is asked about first. */
+  function requestRoleChange(change: OwnershipChange, currentRole: OrgRole) {
+    if (change.role === currentRole) {
+      return;
+    }
+    if (change.role === 'owner' || currentRole === 'owner') {
+      setOwnershipChange(change);
+    } else {
+      void updateMemberRole(change.userId, change.role);
+    }
+  }
+
+  /** Creates the invitation, which replaces any earlier one to the same address. */
+  async function createInvite(email: string, role: string, teamIds: string[]) {
+    const { invite } = await gqlQuery<{ invite: PendingInvite }>(
+      ORGANIZATION_INVITE_CREATE_MUTATION,
+      { email, role, teamIds },
+      'organizationInviteCreate',
+    );
+    setInvites(prev => [invite, ...prev.filter(i => i.email !== invite.email)]);
+    return invite;
+  }
+
+  async function sendInvites(e: React.FormEvent) {
     e.preventDefault();
-    const email = inviteEmail.trim();
-    if (!email) {
+    const { invalid, valid } = parseInviteEmails(inviteEmails);
+    if (invalid.length > 0) {
+      toast.error(t('auth.setup.inviteInvalid', { emails: invalid.join(', ') }));
+      return;
+    }
+    if (valid.length === 0) {
       return;
     }
     setInviting(true);
+    const pending = new Map(invites.map(i => [i.email.toLowerCase(), i]));
+    const sent: PendingInvite[] = [];
+    const failed: string[] = [];
+    let reason = '';
+    for (const email of valid) {
+      try {
+        // Inviting someone again without choosing teams keeps the ones they had.
+        const teamIds =
+          inviteTeamIds.length > 0
+            ? inviteTeamIds
+            : (pending.get(email.toLowerCase())?.teams.map(team => team.id) ?? []);
+        sent.push(await createInvite(email, inviteRole, teamIds));
+      } catch (err) {
+        failed.push(email);
+        reason = getErrorMessage(err, t('settings.workspace.inviteFailed'));
+      }
+    }
+    // Only what did not go out stays, so a retry doesn't send the rest again.
+    setInviteEmails(failed.join(', '));
+    setInviting(false);
+    if (sent.length === 1) {
+      const { email } = sent[0];
+      toast.success(
+        t(
+          pending.has(email.toLowerCase())
+            ? 'settings.workspace.inviteReplaced'
+            : 'settings.workspace.inviteSent',
+          { email },
+        ),
+      );
+    } else if (sent.length > 1) {
+      toast.success(t('settings.workspace.inviteSentMany', { count: sent.length }));
+    }
+    if (failed.length > 0) {
+      toast.error(t('settings.workspace.inviteFailedFor', { emails: failed.join(', '), reason }));
+    }
+  }
+
+  async function resendInvite(invite: PendingInvite) {
+    setBusyInvite(invite.id);
     try {
-      const created = await gqlQuery<{ invite: PendingInvite }>(
-        ORGANIZATION_INVITE_CREATE_MUTATION,
-        { email, role: inviteRole },
-        'organizationInviteCreate',
-      ).then(payload => payload.invite);
-      setInvites(prev => [created, ...prev.filter(i => i.email !== created.email)]);
-      // Cleared only after the server confirmed — see PATTERNS §76.1.
-      setInviteEmail('');
-      toast.success(t('settings.workspace.inviteSent', { email: created.email }));
+      await createInvite(
+        invite.email,
+        invite.role,
+        invite.teams.map(team => team.id),
+      );
+      toast.success(t('settings.workspace.inviteReplaced', { email: invite.email }));
     } catch (err) {
       toast.error(getErrorMessage(err, t('settings.workspace.inviteFailed')));
     } finally {
-      setInviting(false);
+      setBusyInvite(null);
     }
   }
 
   async function revokeInvite(id: string) {
-    setRevokingInvite(id);
+    setBusyInvite(id);
     try {
       await gqlMutate(ORGANIZATION_INVITE_REVOKE_MUTATION, { id });
       setInvites(prev => prev.filter(i => i.id !== id));
@@ -214,7 +295,7 @@ export const MembersSection = observer(function MembersSection({ orgName }: Memb
     } catch (err) {
       toast.error(getErrorMessage(err, t('settings.workspace.inviteRevokeFailed')));
     } finally {
-      setRevokingInvite(null);
+      setBusyInvite(null);
     }
   }
 
@@ -281,8 +362,17 @@ export const MembersSection = observer(function MembersSection({ orgName }: Memb
                       ariaLabel={t('settings.workspace.memberRole')}
                       className="shrink-0"
                       disabled={isUpdating || !manageable}
-                      onChange={role => void updateMemberRole(user.id, role as OrgRole)}
-                      options={ORG_ROLES.map(r => ({ label: t(ROLE_LABEL_KEYS[r]), value: r }))}
+                      onChange={role =>
+                        requestRoleChange(
+                          { name: user.displayName, role: role as OrgRole, userId: user.id },
+                          currentRole,
+                        )
+                      }
+                      // Only an owner grants ownership; an owner's own row still
+                      // has to show it.
+                      options={ORG_ROLES.filter(
+                        r => r !== 'owner' || isOwner || currentRole === 'owner',
+                      ).map(r => ({ label: t(ROLE_LABEL_KEYS[r]), value: r }))}
                       value={currentRole}
                     />
                     {manageable && (
@@ -316,15 +406,17 @@ export const MembersSection = observer(function MembersSection({ orgName }: Memb
             <SectionHeader as="h2" title={t('settings.workspace.inviteMember')} />
           </div>
           <div className="rounded-lg border border-border bg-card divide-y divide-border">
-            <form className="flex flex-wrap items-center gap-2 px-5 py-4" onSubmit={sendInvite}>
+            <form className="flex flex-wrap items-center gap-2 px-5 py-4" onSubmit={sendInvites}>
               <Input
                 aria-label={t('settings.workspace.inviteMember')}
+                autoCapitalize="none"
                 className="min-w-0 flex-1"
-                onChange={e => setInviteEmail(e.target.value)}
+                inputMode="email"
+                onChange={e => setInviteEmails(e.target.value)}
                 placeholder={t('settings.workspace.inviteEmailPlaceholder')}
                 required
-                type="email"
-                value={inviteEmail}
+                spellCheck={false}
+                value={inviteEmails}
               />
               <SimpleSelect
                 ariaLabel={t('settings.workspace.memberRole')}
@@ -336,11 +428,18 @@ export const MembersSection = observer(function MembersSection({ orgName }: Memb
                 }))}
                 value={inviteRole}
               />
-              <Button disabled={inviting || !inviteEmail.trim()} size="sm" type="submit">
+              <Button disabled={inviting || !inviteEmails.trim()} size="sm" type="submit">
                 {inviting
                   ? t('settings.workspace.inviteSending')
                   : t('settings.workspace.inviteSend')}
               </Button>
+              <InviteTeamsField
+                hint={t('settings.workspace.inviteTeamsHint')}
+                label={t('settings.workspace.inviteTeams')}
+                onChange={setPickedTeamIds}
+                teams={teams}
+                value={inviteTeamIds}
+              />
             </form>
 
             {invitesFailed && (
@@ -360,22 +459,39 @@ export const MembersSection = observer(function MembersSection({ orgName }: Memb
                   {invites.map(invite => (
                     <li className="flex items-center gap-3" key={invite.id}>
                       <div className="min-w-0 flex-1">
-                        <p className="truncate text-sm text-foreground">{invite.email}</p>
+                        <p className="text-sm text-foreground [overflow-wrap:anywhere]">
+                          {invite.email}
+                        </p>
                         <p className="text-xs text-muted-foreground">
                           {t(ROLE_LABEL_KEYS[invite.role as OrgRole] ?? 'settings.roles.member')}
                           {' · '}
                           {t('settings.workspace.inviteExpires', {
                             date: formatDate(invite.expiresAt),
                           })}
+                          {invite.teams.length > 0 &&
+                            ` · ${invite.teams.map(team => team.name).join(', ')}`}
                         </p>
                       </div>
+                      {(invite.role !== 'owner' || isOwner) && (
+                        <Button
+                          aria-label={`${t('settings.workspace.inviteResend')}: ${invite.email}`}
+                          className="shrink-0"
+                          disabled={busyInvite === invite.id}
+                          onClick={() => void resendInvite(invite)}
+                          size="xs"
+                          type="button"
+                          variant="ghost"
+                        >
+                          {t('settings.workspace.inviteResend')}
+                        </Button>
+                      )}
                       <button
                         aria-label={t('settings.workspace.inviteRevoke')}
                         className={cn(
                           'shrink-0 rounded-md p-1 text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50',
                           TOUCH_TARGET,
                         )}
-                        disabled={revokingInvite === invite.id}
+                        disabled={busyInvite === invite.id}
                         onClick={() => void revokeInvite(invite.id)}
                         title={t('settings.workspace.inviteRevoke')}
                         type="button"
@@ -446,6 +562,31 @@ export const MembersSection = observer(function MembersSection({ orgName }: Memb
         }}
         open={confirmingLeave !== null}
         title={t('settings.workspace.leaveConfirmTitle')}
+      />
+
+      <ConfirmDialog
+        confirmLabel={t('settings.workspace.ownershipConfirm')}
+        message={t(
+          ownershipChange?.role === 'owner'
+            ? 'settings.workspace.ownershipGrantConfirm'
+            : 'settings.workspace.ownershipRevokeConfirm',
+          { name: ownershipChange?.name ?? '' },
+        )}
+        onCancel={() => setOwnershipChange(null)}
+        onConfirm={() => {
+          const change = ownershipChange;
+          setOwnershipChange(null);
+          if (change) {
+            void updateMemberRole(change.userId, change.role);
+          }
+        }}
+        open={ownershipChange !== null}
+        title={t(
+          ownershipChange?.role === 'owner'
+            ? 'settings.workspace.ownershipGrantTitle'
+            : 'settings.workspace.ownershipRevokeTitle',
+          { name: ownershipChange?.name ?? '' },
+        )}
       />
 
       <ConfirmDialog

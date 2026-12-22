@@ -139,7 +139,7 @@ vi.mock('@/providers/store-provider', () => ({
     uiStore: { openCreateIssueModal: vi.fn() },
     userStore: { all: [] },
     workflowStateStore: {
-      findByTeamId: () => [
+      forIssues: () => [
         { id: 's-triage', name: 'Triage', position: -1, type: 'triage' },
         { id: 's-todo', name: 'Todo', position: 1, type: 'unstarted' },
         { id: 's-done', name: 'Done', position: 2, type: 'completed' },

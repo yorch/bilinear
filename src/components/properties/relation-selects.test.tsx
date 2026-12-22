@@ -7,6 +7,9 @@ vi.mock('@/hooks/use-translations', () => ({
   useTranslations: () => (key: string, params?: { number?: number }) =>
     params?.number === undefined ? key : `${key}#${params.number}`,
 }));
+vi.mock('@/hooks/use-formatters', () => ({
+  useFormatters: () => ({ formatDate: (v: Date) => v.toISOString().slice(0, 10) }),
+}));
 const cycle = { endsAt: '2020-01-02', id: 'c1', name: null, number: 7, startsAt: '2020-01-01' };
 const project = { color: '', icon: null, id: 'p1', name: 'Apollo' };
 vi.mock('@/providers/store-provider', () => ({

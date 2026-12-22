@@ -1,13 +1,14 @@
 import { GraphQLError } from 'graphql';
 import { getSyncVisibility } from '../../lib/sync-visibility';
 import { UUID_RE } from '../../lib/uuid';
-import { requireAuth, requireOrgRole, requireTeamMemberNotGuest } from '../../middleware/auth';
+import { requireAuth, requireOrgRole } from '../../middleware/auth';
 import {
   type AnalyticsRange,
   InsightsInputError,
   type IssueVisibilityScope,
 } from '../../services/analytics.service';
 import type { GraphQLContext } from '../context';
+import { requireTeamWideReader } from '../team-access';
 
 interface AnalyticsInput {
   from?: string | null;
@@ -29,9 +30,7 @@ async function buildFilter(
       extensions: { code: 'BAD_USER_INPUT' },
     });
   }
-  // Not guests: these aggregate every issue of the team, while a guest may
-  // only see their own.
-  await requireTeamMemberNotGuest(ctx.prisma, teamId, ctx.userId, ctx.orgId);
+  await requireTeamWideReader(ctx, teamId);
   return {
     orgId: ctx.orgId,
     range: { from: input?.from ?? null, to: input?.to ?? null },
@@ -67,7 +66,7 @@ export const analyticsResolvers = {
       if (!cycle) {
         throw new GraphQLError('Cycle not found', { extensions: { code: 'NOT_FOUND' } });
       }
-      await requireTeamMemberNotGuest(ctx.prisma, cycle.teamId, ctx.userId, ctx.orgId);
+      await requireTeamWideReader(ctx, cycle.teamId);
       return ctx.services.analytics.cycleScopeAndCarryover(cycleId);
     },
     analyticsCycleTimeHistogram: async (

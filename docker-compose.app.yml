@@ -81,6 +81,9 @@ services:
       YJS_PORT: "1234"
       DATABASE_URL: ${DATABASE_URL_OVERRIDE:-postgresql://${POSTGRES_USER:-user}:${POSTGRES_PASSWORD:-pass}@postgres:5432/${POSTGRES_DB:-bilinear}}
       REDIS_URL: ${REDIS_URL:-redis://redis:6379}
+      # It saves text and tells the people mentioned in it, by email too.
+      SMTP_HOST: ${SMTP_HOST_OVERRIDE:-mailpit}
+      SMTP_PORT: ${SMTP_PORT_OVERRIDE:-1025}
     # The image's HEALTHCHECK probes :3000/health (the app's port), but yjs
     # listens on :1234 and is a WebSocket-only server (Hocuspocus) with no
     # HTTP endpoint, so an HTTP probe never succeeds. Use a TCP connect check,

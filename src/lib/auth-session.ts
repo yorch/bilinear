@@ -1,5 +1,13 @@
 import { announceSession, endClientSession, getClientSession } from '@/lib/client-session';
+import { clearCommentDrafts } from '@/lib/comment-drafts';
 import { gql } from '@/lib/graphql';
+
+let signedInHere = false;
+
+/** Whether this document has completed a sign-in; a sign-out ends the document. */
+export function hasSignedIn(): boolean {
+  return signedInHere;
+}
 
 /**
  * Install a GraphQL auth result as httpOnly session cookies. Shared by every
@@ -18,6 +26,7 @@ export async function installSessionCookies(tokens: {
     method: 'POST',
   });
   if (res.ok) {
+    signedInHere = true;
     await adoptSession(tokens.accessToken);
   }
   return res.ok;
@@ -36,6 +45,7 @@ async function adoptSession(accessToken: string): Promise<void> {
     // current session: writes queued before an expiry survive it.)
     const { TransactionQueue } = await import('@/lib/transaction-queue');
     await TransactionQueue.discardPending();
+    clearCommentDrafts();
   }
   announceSession(next);
 }

@@ -3,7 +3,7 @@ import { runInAction } from 'mobx';
 import { observer } from 'mobx-react-lite';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DBTeam } from '@/lib/db';
-import { canWriteToTeam, isViewerTeamGuest } from '@/lib/viewer-team-roles';
+import { canWriteToTeam, clearViewerTeamRoles, isViewerTeamGuest } from '@/lib/viewer-team-roles';
 import { RootStore } from '@/stores/root-store';
 import { useViewerTeamRoleSync } from './use-viewer-team-role-sync';
 
@@ -51,6 +51,22 @@ describe('useViewerTeamRoleSync', () => {
       });
     });
     expect(['a', 'b', 'c'].map(canWriteToTeam)).toEqual([false, true, false]);
+  });
+
+  it('offers nothing until the first read has ended, and lets the server decide if it failed', async () => {
+    let fail: (err: Error) => void = () => undefined;
+    gqlQuery.mockReturnValue(
+      new Promise((_resolve, reject) => {
+        fail = reject;
+      }),
+    );
+    clearViewerTeamRoles();
+    await act(async () => {
+      render(<Probe />);
+    });
+    expect(canWriteToTeam('a')).toBe(false);
+    await act(async () => fail(new Error('offline')));
+    expect(canWriteToTeam('a')).toBe(true);
   });
 
   it('keeps what it knows when the read fails', async () => {

@@ -130,7 +130,12 @@ export function ShortcutHelpModal({ onClose, open }: ShortcutHelpModalProps) {
       <ModalHeader title={t('layout.shortcutHelp.title')} />
 
       {/* Body — two-column grid of sections */}
-      <div className="max-h-[70vh] overflow-y-auto rounded-md p-6 focus-visible:outline-offset-[-2px]">
+      <section
+        aria-label={t('layout.shortcutHelp.title')}
+        className="max-h-[70vh] overflow-y-auto rounded-md p-6 focus-visible:outline-offset-[-2px]"
+        // biome-ignore lint/a11y/noNoninteractiveTabindex: a scroll region with nothing focusable inside is otherwise unreachable by keyboard
+        tabIndex={0}
+      >
         <div className="grid grid-cols-1 gap-x-8 sm:grid-cols-2 gap-y-6">
           {SECTIONS.map(section => (
             <div key={section.titleKey}>
@@ -163,7 +168,7 @@ export function ShortcutHelpModal({ onClose, open }: ShortcutHelpModalProps) {
             </div>
           ))}
         </div>
-      </div>
+      </section>
 
       {/* Footer */}
       <div className="flex items-center justify-end border-t border-border px-6 py-3">

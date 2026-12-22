@@ -5,9 +5,10 @@ import { useEffect, useRef } from 'react';
 import { useTranslations } from '@/hooks/use-translations';
 import { toast } from '@/lib/toast';
 import { useStore } from '@/providers/store-provider';
+import { isLive } from './connection-status';
 
 /**
- * One-shot toasts on WebSocket lost/restored transitions. Lives in its own
+ * One-shot toasts on connection lost/restored transitions. Lives in its own
  * always-mounted component (rendered once in WorkspaceClient) rather than in
  * the sidebar's ConnectionStatus pill — the pill remounts on every sidebar
  * collapse toggle, which would reset the transition-tracking refs and
@@ -16,7 +17,7 @@ import { useStore } from '@/providers/store-provider';
 export const ConnectionToasts = observer(function ConnectionToasts() {
   const { syncStore } = useStore();
   const t = useTranslations();
-  const connected = syncStore.wsConnected;
+  const connected = isLive(syncStore);
   // null until the first observation so the initial state never toasts;
   // everConnected gates the "back online" toast to real reconnects.
   const prev = useRef<boolean | null>(null);

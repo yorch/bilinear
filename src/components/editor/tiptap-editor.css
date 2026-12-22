@@ -249,6 +249,11 @@
   margin: 0;
 }
 
+/* The paragraph margin would push the text below its checkbox. */
+.tiptap-wrapper .ProseMirror ul[data-type="taskList"] li > div > p {
+  margin: 0;
+}
+
 .tiptap-wrapper .ProseMirror table th {
   font-weight: 600;
   text-align: left;
@@ -399,7 +404,7 @@
   border-radius: 4px 4px 4px 0;
 }
 
-/* Light cursor swatches need dark ink; see CURSOR_INK in tiptap-editor.tsx. */
+/* Light cursor swatches need dark ink; see DARK_INK_CURSORS in tiptap-editor.tsx. */
 .tiptap-wrapper .collaboration-carets__label[data-ink="dark"] {
   color: var(--cursor-ink);
 }

@@ -1,3 +1,4 @@
+import { mergeHtml } from '@/lib/rich-text-merge';
 import type {
   Issue,
   IssueLabel,
@@ -104,6 +105,8 @@ export interface IssueUpdateInput {
   assigneeId?: string | null;
   cycleId?: string | null;
   description?: string;
+  /** What `description` was edited from; merged when the stored text has moved on. */
+  descriptionBase?: string | null;
   dueDate?: string | null;
   estimate?: number | null;
   /** Replaces the whole label set. */
@@ -165,13 +168,11 @@ function assertValidTitle(title: string | undefined): void {
   }
 }
 
-function assertValidDescription(description: string | undefined): void {
-  assertMaxLength(
-    description,
-    MAX_RICH_TEXT_LENGTH,
-    msg => new IssueValidationError(msg),
-    'description',
-  );
+function assertValidDescription(
+  description: string | null | undefined,
+  field = 'description',
+): void {
+  assertMaxLength(description, MAX_RICH_TEXT_LENGTH, msg => new IssueValidationError(msg), field);
 }
 
 function assertValidPriority(priority: number | undefined): void {
@@ -613,6 +614,7 @@ export class IssueService {
   }> {
     assertValidTitle(input.title);
     assertValidDescription(input.description);
+    assertValidDescription(input.descriptionBase, 'descriptionBase');
     assertValidPriority(input.priority);
 
     const data: Parameters<PrismaClient['issue']['update']>[0]['data'] = {};
@@ -710,6 +712,14 @@ export class IssueService {
       // Authorization against the row as it is NOW, under the lock — the
       // resolver's pre-transaction read can be stale by the time we get here.
       await opts.authorize?.(existing);
+
+      if (typeof input.description === 'string' && typeof input.descriptionBase === 'string') {
+        data.description = mergeHtml(
+          input.descriptionBase,
+          input.description,
+          existing.description ?? '',
+        );
+      }
 
       if (orphansMilestone(input, existing)) {
         data.projectMilestoneId = null;

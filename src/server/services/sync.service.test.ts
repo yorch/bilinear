@@ -48,7 +48,12 @@ function rawQuery(prisma: MockPrismaClient, callIndex = 0): { sql: string; value
  * bootstrap payload shape. The fenced "latest settled row" query runs through
  * `$queryRaw`, mocked separately per test.
  */
-const UNRESTRICTED = { guestTeamIds: [], hiddenTeamIds: [], userId: 'user-1' };
+const UNRESTRICTED = {
+  guestTeamIds: [],
+  hiddenProjectIds: [],
+  hiddenTeamIds: [],
+  userId: 'user-1',
+};
 
 function mockEmptyBootstrap(prisma: MockPrismaClient) {
   prisma.organization.findUnique.mockResolvedValue(null);
@@ -344,6 +349,7 @@ describe('SyncService.getDeltaSyncActions — guest visibility (IssueRelation bo
 
     const result = await svc.getDeltaSyncActions(TEST_ORG.id, parseCursor('0'), undefined, 50, {
       guestTeamIds: [GUEST_TEAM],
+      hiddenProjectIds: [],
       hiddenTeamIds: [],
       userId: GUEST_USER,
     });
@@ -366,6 +372,7 @@ describe('SyncService.getDeltaSyncActions — guest visibility (IssueRelation bo
 
     const result = await svc.getDeltaSyncActions(TEST_ORG.id, parseCursor('0'), undefined, 50, {
       guestTeamIds: [GUEST_TEAM],
+      hiddenProjectIds: [],
       hiddenTeamIds: [],
       userId: GUEST_USER,
     });
@@ -388,6 +395,7 @@ describe('SyncService.getDeltaSyncActions — guest visibility (IssueRelation bo
 
     const result = await svc.getDeltaSyncActions(TEST_ORG.id, parseCursor('0'), undefined, 50, {
       guestTeamIds: [GUEST_TEAM],
+      hiddenProjectIds: [],
       hiddenTeamIds: [],
       userId: GUEST_USER,
     });
@@ -406,6 +414,7 @@ describe('SyncService.getDeltaSyncActions — guest visibility (IssueRelation bo
 
     const result = await svc.getDeltaSyncActions(TEST_ORG.id, parseCursor('0'), undefined, 50, {
       guestTeamIds: [],
+      hiddenProjectIds: [],
       hiddenTeamIds: [],
       userId: 'someone',
     });
@@ -423,7 +432,12 @@ describe('SyncService — private-team visibility (hiddenTeamIds)', () => {
   const HIDDEN_TEAM = '00000000-0000-0000-0000-000000hidden';
   const OPEN_TEAM = '00000000-0000-0000-0000-00000000open';
   const VIEWER = '00000000-0000-0000-0000-00000viewer1';
-  const scope = { guestTeamIds: [], hiddenTeamIds: [HIDDEN_TEAM], userId: VIEWER };
+  const scope = {
+    guestTeamIds: [],
+    hiddenProjectIds: [],
+    hiddenTeamIds: [HIDDEN_TEAM],
+    userId: VIEWER,
+  };
 
   beforeEach(() => {
     prisma = createMockPrisma();
@@ -553,7 +567,12 @@ describe('SyncService — private-team visibility (hiddenTeamIds)', () => {
 
   it("deletes a guest's copy of an issue that stopped being theirs", async () => {
     const issue = { assigneeId: 'other', creatorId: 'other', id: 'i-1', teamId: OPEN_TEAM };
-    const guest = { guestTeamIds: [OPEN_TEAM], hiddenTeamIds: [], userId: VIEWER };
+    const guest = {
+      guestTeamIds: [OPEN_TEAM],
+      hiddenProjectIds: [],
+      hiddenTeamIds: [],
+      userId: VIEWER,
+    };
     const update = { ...row(1, 'Issue', issue), action: 'U' };
     const insert = { ...row(2, 'Issue', issue), action: 'I' };
 
@@ -590,7 +609,12 @@ describe('SyncService — private-team visibility (hiddenTeamIds)', () => {
   });
 
   it('a guest still receives team metadata but only their own issues on the guest team', async () => {
-    const guestScope = { guestTeamIds: [OPEN_TEAM], hiddenTeamIds: [], userId: VIEWER };
+    const guestScope = {
+      guestTeamIds: [OPEN_TEAM],
+      hiddenProjectIds: [],
+      hiddenTeamIds: [],
+      userId: VIEWER,
+    };
     prisma.$queryRaw.mockResolvedValue([
       row(1, 'Cycle', { id: 'c1', teamId: OPEN_TEAM }),
       row(2, 'Issue', { assigneeId: null, creatorId: 'other', id: 'i-other', teamId: OPEN_TEAM }),
@@ -869,6 +893,7 @@ describe('SyncService — Notification rows are per-recipient', () => {
   it('delta serves a restricted caller only their own Notification rows', async () => {
     const result = await svc.getDeltaSyncActions(TEST_ORG.id, parseCursor('0'), undefined, 50, {
       ...UNRESTRICTED,
+      hiddenProjectIds: [],
       hiddenTeamIds: ['t-hidden'],
     });
     expect(result.actions.map(a => a.id)).toEqual([BigInt(1), BigInt(3)]);
@@ -895,7 +920,10 @@ describe('SyncService — per-user models (Favorite, IssueReminder) are per-reci
     "delta drops another user's %s row, for unrestricted and restricted callers",
     async modelName => {
       prisma.$queryRaw.mockResolvedValue([own(modelName), foreign(modelName), plain()]);
-      for (const visibility of [UNRESTRICTED, { ...UNRESTRICTED, hiddenTeamIds: ['t-hidden'] }]) {
+      for (const visibility of [
+        UNRESTRICTED,
+        { ...UNRESTRICTED, hiddenProjectIds: [], hiddenTeamIds: ['t-hidden'] },
+      ]) {
         const result = await svc.getDeltaSyncActions(
           TEST_ORG.id,
           parseCursor('0'),
@@ -943,6 +971,7 @@ describe('SyncService.getBootstrapData — reminders', () => {
 
     const data = await svc.getBootstrapData(TEST_ORG.id, {
       guestTeamIds: ['g1'],
+      hiddenProjectIds: [],
       hiddenTeamIds: ['h1'],
       userId: 'user-1',
     });

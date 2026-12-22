@@ -5,8 +5,14 @@ import { observer } from 'mobx-react-lite';
 import { PropertyPlaceholder } from '@/components/properties/property-placeholder';
 import { Badge } from '@/components/ui/badge';
 import { SearchableSelectPopover } from '@/components/ui/searchable-select-popover';
+import { useFormatters } from '@/hooks/use-formatters';
 import { useTranslations } from '@/hooks/use-translations';
-import { getCycleDisplayName, isActiveCycle } from '@/lib/cycle-utils';
+import {
+  cyclesForPicker,
+  formatCycleRange,
+  getCycleDisplayName,
+  isActiveCycle,
+} from '@/lib/cycle-utils';
 import { cn, TOUCH_TARGET } from '@/lib/utils';
 import { useStore } from '@/providers/store-provider';
 
@@ -33,8 +39,9 @@ export const CycleSelect = observer(function CycleSelect({
   onClose,
 }: CycleSelectProps) {
   const t = useTranslations();
+  const { formatDate } = useFormatters();
   const { cycleStore } = useStore();
-  const cycles = cycleStore.findByTeamId(teamId);
+  const cycles = cyclesForPicker(cycleStore.findByTeamId(teamId));
   const current = value ? cycleStore.findById(value) : null;
 
   return (
@@ -56,6 +63,7 @@ export const CycleSelect = observer(function CycleSelect({
       onClear={value ? () => onChange(null) : undefined}
       onClose={onClose}
       onSelect={cycle => onChange(cycle.id)}
+      panelClassName="w-72"
       renderItem={cycle => (
         <>
           <RefreshCw className="h-3 w-3 shrink-0 text-muted-foreground" />
@@ -65,6 +73,9 @@ export const CycleSelect = observer(function CycleSelect({
               {t('properties.cycle.active')}
             </Badge>
           )}
+          <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground">
+            {formatCycleRange(cycle, formatDate)}
+          </span>
         </>
       )}
       searchPlaceholder={t('properties.cycle.searchPlaceholder')}

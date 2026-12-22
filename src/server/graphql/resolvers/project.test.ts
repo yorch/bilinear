@@ -58,6 +58,9 @@ function createCtx(
   overrides?: Partial<{ orgId: string | null; orgRole: string | null; userId: string | null }>,
 ): CtxWithProject {
   const base = createMockContext(overrides);
+  // Visibility scope: nothing hidden unless a test says so.
+  base.prisma.team.findMany.mockResolvedValue([]);
+  base.prisma.teamMemberRole.findMany.mockResolvedValue([]);
   return {
     ...base,
     services: { ...base.services, project: new ProjectService(base.prisma as never) },
@@ -608,9 +611,9 @@ describe('projectResolvers', () => {
     it('forwards archivedOnly and defaults both archive flags to false', async () => {
       const spy = vi.spyOn(ctx.services.project, 'findByOrgId').mockResolvedValue([]);
       await projectResolvers.Query.projects(null, { archivedOnly: true }, ctx as never);
-      expect(spy).toHaveBeenLastCalledWith(TEST_ORG.id, false, undefined, true);
+      expect(spy).toHaveBeenLastCalledWith(TEST_ORG.id, false, undefined, true, []);
       await projectResolvers.Query.projects(null, {}, ctx as never);
-      expect(spy).toHaveBeenLastCalledWith(TEST_ORG.id, false, undefined, false);
+      expect(spy).toHaveBeenLastCalledWith(TEST_ORG.id, false, undefined, false, []);
     });
 
     it('throws UNAUTHENTICATED when not logged in', async () => {
@@ -718,7 +721,7 @@ describe('projectResolvers', () => {
       ctx.prisma.issue.findMany.mockResolvedValue([]);
       await projectResolvers.Project.issues(TEST_PROJECT as never, {}, ctx as never);
       const { AND } = ctx.prisma.issue.findMany.mock.calls[0][0].where;
-      expect(AND).toContainEqual({ teamId: { notIn: [HIDDEN] } });
+      expect(AND).toContainEqual({ AND: [{ teamId: { notIn: [HIDDEN] } }] });
     });
 
     it('Project.teams leaves them out for a member', async () => {
@@ -728,6 +731,45 @@ describe('projectResolvers', () => {
       ]);
       const teams = await projectResolvers.Project.teams(TEST_PROJECT as never, {}, ctx as never);
       expect(teams.map(t => t.id)).toEqual([TEST_TEAM.id]);
+      // That there is another is said; which one is not.
+      expect(
+        await projectResolvers.Project.hiddenTeamCount(TEST_PROJECT as never, {}, ctx as never),
+      ).toBe(1);
     });
+
+    it('answers NOT_FOUND for an id that is not one, without asking the database', async () => {
+      await testAuthGuard(projectResolvers.Query.project, { id: 'apollo' }, ctx, 'NOT_FOUND');
+      expect(ctx.prisma.project.findUnique).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['only private teams', [true, true], true],
+      ['a public team too', [true, false], false],
+      ['no team', [], false],
+    ])(
+      'project.updated with %s reaches org-wide hooks: not when all are private',
+      async (_c, flags, scoped) => {
+        ctx.prisma.project.findUnique.mockResolvedValue(TEST_PROJECT);
+        ctx.prisma.project.update.mockResolvedValue(TEST_PROJECT);
+        const teams = flags.map((isPrivate, i) => ({ id: `t${i}`, private: isPrivate }));
+        vi.spyOn(ctx.services.project, 'getTeams').mockResolvedValue(teams as never);
+        const one = vi.spyOn(ctx.services.webhook, 'dispatchEvent');
+        const many = vi.fn(async () => []);
+        Object.assign(ctx.services.webhook, { dispatchEvents: many });
+        await projectResolvers.Mutation.projectUpdate(
+          null,
+          { id: TEST_PROJECT.id, input: { name: 'n' } },
+          ctx as never,
+        );
+        await vi.waitFor(() => expect(one.mock.calls.length + many.mock.calls.length).toBe(1));
+        expect(one).toHaveBeenCalledTimes(scoped ? 0 : 1);
+        if (scoped) {
+          const items = (many.mock.calls as unknown as [string, string, object[]][])[0][2];
+          expect(items).toEqual(
+            teams.map(t => ({ data: TEST_PROJECT, teamId: t.id, teamScopedOnly: true })),
+          );
+        }
+      },
+    );
   });
 });

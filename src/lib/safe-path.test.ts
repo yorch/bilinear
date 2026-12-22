@@ -12,6 +12,11 @@ describe('safeRelativePath', () => {
     // slash but is an absolute URL, and browsers navigate off-origin.
     expect(safeRelativePath('//evil.example.com')).toBeNull();
     expect(safeRelativePath('//evil.example.com/invite/abc')).toBeNull();
+    // Dot segments that collapse into one.
+    expect(safeRelativePath('/.//evil.example.com')).toBeNull();
+    expect(safeRelativePath('/a/..//evil.example.com')).toBeNull();
+    expect(safeRelativePath('/%2e//evil.example.com')).toBeNull();
+    expect(safeRelativePath('/acme/docs//x')).toBe('/acme/docs//x');
   });
 
   it('rejects absolute URLs and bare segments', () => {

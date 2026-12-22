@@ -58,7 +58,7 @@ export const POST = withScim('Users', async (req, orgId) => {
   if (!isValidEmail(email)) {
     throw new ScimRequestError('userName must be an email address');
   }
-  const name = parseName(body.name);
+  const name = parseName(body.name) ?? parseName(body.displayName);
   const active = parseActive(body.active);
 
   const user = await provisioning.findOrCreateUser(email, name);

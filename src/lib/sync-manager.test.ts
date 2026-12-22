@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RootStore } from '@/stores/root-store';
 import { CACHED_COLLECTIONS, COLLECTIONS_STAMP_KEY } from './db-collections';
+import { onDiscussionChange } from './discussion-events';
 import { COMMIT_WATERMARK_LAG_MS } from './sync-config';
 import type { SerializedSyncAction, WsClient, WsMessage } from './ws-client';
 
@@ -353,6 +354,30 @@ describe('SyncManager', () => {
   // §78 shipped `'D' OrganizationMember` SyncActions with no client handler,
   // so removing someone left every other admin's open tab showing them until
   // reload. These assert the action now reaches a store.
+  it('announces comment and reaction changes, which it does not cache', async () => {
+    const manager = new SyncManager(
+      createFakeStores() as unknown as RootStore,
+      createFakeWsClient() as unknown as WsClient,
+    );
+    const seen: unknown[] = [];
+    const off = onDiscussionChange(change => seen.push(change));
+    await (manager as Instance).applyActions([
+      makeAction({
+        action: 'I',
+        data: { issueId: 'i1' },
+        id: '3',
+        modelId: 'c1',
+        modelName: 'Comment',
+      }),
+      makeAction({ action: 'D', data: null, id: '4', modelId: 'r1', modelName: 'IssueReaction' }),
+    ]);
+    off();
+    expect(seen).toEqual([
+      { issueId: 'i1', model: 'Comment', modelId: 'c1' },
+      { issueId: undefined, model: 'IssueReaction', modelId: 'r1' },
+    ]);
+  });
+
   describe('organization roster actions', () => {
     it('routes a member removal to the roster store', async () => {
       const stores = createFakeStores();
@@ -714,6 +739,30 @@ describe('SyncManager', () => {
       await Promise.resolve();
       expect(bootstrap).toHaveBeenCalledTimes(1);
       expect((manager as Instance).scheduleFollowUpDelta).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      ['a project it holds is hidden from the user', true, 'D', { hidden: true }, 1],
+      ['a project it never held is hidden', false, 'D', { hidden: true }, 0],
+      ['a project it holds is deleted', true, 'D', null, 0],
+      ['a project becomes visible', false, 'U', { id: 'p', name: 'x' }, 1],
+      ['a project is created', false, 'I', { id: 'p', name: 'x' }, 0],
+      ['a project it holds changes', true, 'U', { id: 'p', name: 'x' }, 0],
+      ['an unknown archived project changes', false, 'U', { archivedAt: 'now', id: 'p' }, 0],
+    ] as const)('when %s, reloads %#', async (_case, held, act, data, reloads) => {
+      const stores = createFakeStores();
+      if (held) {
+        (stores.projectStore.pool as Map<string, unknown>).set('p', { id: 'p' });
+      }
+      const manager = new SyncManager(stores, createFakeWsClient() as unknown as WsClient);
+      const bootstrap = vi.fn().mockResolvedValue(undefined);
+      (manager as Instance).fullBootstrap = bootstrap;
+      (manager as Instance).scheduleFollowUpDelta = vi.fn();
+      await (manager as Instance).applyActions([
+        makeAction({ action: act, data, modelId: 'p', modelName: 'Project' }),
+      ]);
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(bootstrap).toHaveBeenCalledTimes(reloads);
     });
   });
 

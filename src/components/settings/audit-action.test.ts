@@ -1,3 +1,4 @@
+import { readdirSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { translate } from '@/lib/i18n';
 import en from '@/lib/i18n/locales/en.json';
@@ -5,6 +6,8 @@ import es from '@/lib/i18n/locales/es.json';
 import {
   AUDIT_ACTIONS,
   auditActionLabel,
+  auditDetail,
+  auditImpersonator,
   auditResourceLabel,
   endOfDayIso,
   humanizeAction,
@@ -21,6 +24,21 @@ function lookup(dict: unknown, path: string): unknown {
     .reduce<unknown>((n, k) => (n as Record<string, unknown> | undefined)?.[k], dict);
 }
 
+describe('AUDIT_ACTIONS', () => {
+  it('offers only actions that some server code writes', () => {
+    const sources = (readdirSync('src/server', { recursive: true }) as string[])
+      .concat(
+        (readdirSync('src/app/api', { recursive: true }) as string[]).map(f => `../app/api/${f}`),
+      )
+      .filter(
+        f => f.endsWith('.ts') && !f.endsWith('.test.ts') && !f.endsWith('audit-log.service.ts'),
+      )
+      .map(f => readFileSync(`src/server/${f}`, 'utf8'))
+      .join('\n');
+    expect(AUDIT_ACTIONS.filter(a => !sources.includes(`'${a}'`))).toEqual([]);
+  });
+});
+
 describe('auditActionLabel', () => {
   it('has a translation for every known action in every locale', () => {
     for (const action of AUDIT_ACTIONS) {
@@ -36,6 +54,30 @@ describe('auditActionLabel', () => {
   it('falls back to a humanised id for an action the dictionary lacks', () => {
     expect(auditActionLabel(tEn, 'brand_new.thing_happened')).toBe('Brand new thing happened');
     expect(humanizeAction('member.role_changed')).toBe('Member role changed');
+  });
+});
+
+describe('auditDetail', () => {
+  const t = (key: string, params?: Record<string, string | number>) => translate('en', key, params);
+
+  it('says which settings changed', () => {
+    expect(auditDetail(t, 'saml.configured', { changed: ['idpCert', 'ssoEnforced'] })).toBe(
+      'Changed: certificate, Enforce SSO',
+    );
+    expect(auditDetail(t, 'webhook.updated', { changed: ['somethingNew'] })).toBe(
+      'Changed: somethingNew',
+    );
+    expect(auditDetail(t, 'team.created', { name: 'Web' })).toBeNull();
+  });
+
+  it('says what a platform admin did, and when it was refused', () => {
+    const metadata = { impersonatorName: 'Pat', operations: ['issueCreate'] };
+    expect(auditDetail(t, 'impersonation.action', metadata)).toBe('issueCreate');
+    expect(auditDetail(t, 'impersonation.action', { ...metadata, failed: true })).toBe(
+      'Refused or failed: issueCreate',
+    );
+    expect(auditImpersonator('impersonation.action', metadata)).toBe('Pat');
+    expect(auditImpersonator('team.created', metadata)).toBeNull();
   });
 });
 
@@ -68,6 +110,16 @@ describe('auditResourceLabel', () => {
 
   it('humanises an unknown type', () => {
     expect(auditResourceLabel(tEn, 'FooBar', null).type).toBe('Foo Bar');
+  });
+});
+
+describe('a changed setting', () => {
+  it('names the setting and both values, and no raw id', () => {
+    const metadata = { key: 'webhook.maxAttempts', previousValue: null, value: 5 };
+    expect(auditDetail(tEn, 'settings.config_changed', metadata)).toBe(
+      'webhook.maxAttempts: not set → 5',
+    );
+    expect(auditResourceLabel(tEn, 'Setting', '95f90349-0000').id).toBeNull();
   });
 });
 

@@ -1,7 +1,5 @@
 'use client';
 
-import type { CommandProps } from '@tiptap/core';
-import { mergeAttributes, Node } from '@tiptap/core';
 import type { NodeViewProps } from '@tiptap/react';
 import { NodeViewWrapper, ReactNodeViewRenderer } from '@tiptap/react';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -9,6 +7,7 @@ import { Button } from '@/components/ui/button';
 import { useTheme } from '@/hooks/use-theme';
 import { useTranslations } from '@/hooks/use-translations';
 import { cn } from '@/lib/utils';
+import { MermaidSchema } from './mermaid-schema';
 
 // Mermaid is large — lazy-load it only when a diagram is first rendered.
 // Cache the promise so initialize() only runs once even under concurrent renders.
@@ -38,19 +37,6 @@ function loadMermaid() {
     });
     return m.default;
   });
-}
-
-/**
- * DOM spec for a mermaid node. A leaf (atom) node must not contain a content
- * hole (`0`) — ProseMirror throws `RangeError: Content hole not allowed in a
- * leaf node spec` the first time the document is serialised, which is on every
- * edit via `getHTML()`.
- */
-export function mermaidRenderSpec(
-  code: string,
-  htmlAttributes: Record<string, unknown> = {},
-): ['div', Record<string, unknown>] {
-  return ['div', mergeAttributes(htmlAttributes, { 'data-code': code, 'data-type': 'mermaid' })];
 }
 
 function firstLine(err: unknown): string {
@@ -258,57 +244,9 @@ function MermaidView({ editor, node, updateAttributes, selected }: NodeViewProps
   );
 }
 
-declare module '@tiptap/core' {
-  interface Commands<ReturnType> {
-    mermaid: {
-      /** Insert an empty Mermaid diagram block. */
-      setMermaid: () => ReturnType;
-    };
-  }
-}
-
-export const MermaidNode = Node.create({
-  addAttributes() {
-    return {
-      code: {
-        default: '',
-        // The source lives in `data-code` only. Without these TipTap's default
-        // also emitted a bare `code="…"` (every diagram stored twice) and on
-        // parse preferred that copy over `data-code`.
-        parseHTML: el => el.getAttribute('data-code') ?? '',
-        renderHTML: attrs => ({ 'data-code': attrs.code as string }),
-      },
-    };
-  },
-
-  addCommands() {
-    return {
-      setMermaid:
-        () =>
-        ({ commands }: CommandProps) =>
-          commands.insertContent({
-            attrs: { code: '' },
-            type: this.name,
-          }),
-    };
-  },
-
+/** The diagram block of `mermaid-schema.ts` with its interactive view. */
+export const MermaidNode = MermaidSchema.extend({
   addNodeView() {
     return ReactNodeViewRenderer(MermaidView);
-  },
-  atom: true,
-  defining: true,
-  group: 'block',
-  marks: '',
-  name: 'mermaid',
-
-  // The diagram source lives in `data-code`: an atom has no content to carry it,
-  // so without this the source was dropped on every save/reload.
-  parseHTML() {
-    return [{ tag: 'div[data-type="mermaid"]' }];
-  },
-
-  renderHTML({ node, HTMLAttributes }) {
-    return mermaidRenderSpec(node.attrs.code as string, HTMLAttributes);
   },
 });

@@ -4,7 +4,7 @@ import { csvCell } from '../../lib/csv-export';
 import { csvSafeText } from '../../lib/csv-safe';
 import { afterCreatedAtCursor, encodeCreatedAtCursor } from '../lib/created-at-cursor';
 import { DEFAULT_LIST_LIMIT, MAX_LIST_LIMIT } from '../lib/limits';
-import { childLogger } from '../lib/logger';
+import { childLogger, requestContext } from '../lib/logger';
 
 const log = childLogger({ module: 'audit-log' });
 
@@ -12,11 +12,19 @@ export type AuditAction =
   | 'audit_log.exported'
   | 'api_key.created'
   | 'api_key.revoked'
+  | 'automation.created'
+  | 'automation.deleted'
+  | 'automation.disabled'
+  | 'automation.enabled'
+  | 'automation.updated'
   | 'auth.login'
-  | 'auth.login_failed'
   | 'auth.logout'
   | 'github.webhook_secret_revealed'
   | 'github.webhook_secret_rotated'
+  | 'impersonation.action'
+  | 'impersonation.ended'
+  | 'impersonation.started'
+  | 'import.completed'
   | 'issue.archived'
   | 'issue.bulk_updated'
   | 'issue.created'
@@ -27,20 +35,25 @@ export type AuditAction =
   | 'member.left'
   | 'member.removed'
   | 'member.role_changed'
-  | 'project.created'
-  | 'project.deleted'
+  | 'organization.updated'
   | 'saml.configured'
   | 'saml.disabled'
   | 'saml.enabled'
+  | 'scim.group_created'
+  | 'scim.group_deleted'
+  | 'scim.group_updated'
   | 'scim.token_created'
   | 'scim.token_revoked'
-  | 'settings.security_changed'
+  | 'scim.user_deprovisioned'
+  | 'scim.user_provisioned'
+  | 'scim.user_updated'
   | 'settings.config_changed'
   | 'team.created'
   | 'team.deleted'
   | 'webhook.archived'
   | 'webhook.created'
   | 'webhook.deleted'
+  | 'webhook.redelivered'
   | 'webhook.secret_rotated'
   | 'webhook.tested'
   | 'webhook.updated';
@@ -114,11 +127,15 @@ export class AuditLogService {
    */
   async log(input: AuditLogCreateInput): Promise<void> {
     try {
+      // `userId` is the person being impersonated, so the platform admin really
+      // acting has to be named alongside, whichever resolver wrote the entry.
+      const impersonatorId = requestContext.getStore()?.impersonatorId;
+      const metadata = impersonatorId ? { impersonatorId, ...input.metadata } : input.metadata;
       await this.prisma.auditLogEntry.create({
         data: {
           action: input.action,
           ipAddress: input.ipAddress ?? null,
-          metadata: input.metadata ? (input.metadata as Prisma.InputJsonValue) : Prisma.JsonNull,
+          metadata: metadata ? (metadata as Prisma.InputJsonValue) : Prisma.JsonNull,
           organizationId: input.orgId,
           resourceId: input.resourceId ?? null,
           resourceType: input.resourceType ?? null,

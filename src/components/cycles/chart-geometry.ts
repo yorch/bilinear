@@ -137,7 +137,8 @@ export function extendAxis<T extends { date: string }>(
     return axis;
   }
   const lastRecorded = Date.parse(`${data[data.length - 1].date}T00:00:00Z`);
-  const endDay = Date.parse(`${endsAt.slice(0, 10)}T00:00:00Z`);
+  // `endsAt` is exclusive, and the server labels a day by its midpoint.
+  const endDay = Math.floor((Date.parse(endsAt) - DAY_MS / 2) / DAY_MS) * DAY_MS;
   if (Number.isNaN(lastRecorded) || Number.isNaN(endDay)) {
     return axis;
   }

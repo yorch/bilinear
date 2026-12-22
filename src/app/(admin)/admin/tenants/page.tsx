@@ -4,9 +4,9 @@ import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { Suspense, useState } from 'react';
 import { AdminListFooter } from '@/components/admin/admin-list-footer';
+import { SuspendTenantDialog } from '@/components/admin/suspend-tenant-dialog';
 import { ConfirmDialog } from '@/components/shared/confirm-dialog';
 import { InlineRetry } from '@/components/shared/inline-retry';
-import { PromptDialog } from '@/components/shared/prompt-dialog';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { EmptyState } from '@/components/ui/empty-state';
@@ -102,18 +102,28 @@ function TenantsInner() {
     }
   }
 
-  async function handleSuspendConfirmed(tenant: PlatformTenant, reason: string) {
+  async function handleSuspendConfirmed(tenant: PlatformTenant, reason: string | null) {
     setSuspending(null);
     await withBusy(tenant.id, async () => {
-      replaceRow(await suspendTenant(tenant.id, reason.trim() || null));
+      replaceRow(await suspendTenant(tenant.id, reason));
       toast.success(t('admin.tenants.suspendedToast', { name: tenant.name }));
     });
   }
 
   async function handleRestore(tenant: PlatformTenant) {
     await withBusy(tenant.id, async () => {
-      replaceRow(await restoreTenant(tenant.id));
-      toast.success(t('admin.tenants.restoredToast', { name: tenant.name }));
+      const restored = await restoreTenant(tenant.id);
+      replaceRow(restored);
+      toast.success(
+        t(
+          restored.suspendedAt
+            ? 'admin.tenants.restoredSuspendedToast'
+            : 'admin.tenants.restoredToast',
+          {
+            name: tenant.name,
+          },
+        ),
+      );
     });
   }
 
@@ -205,7 +215,7 @@ function TenantsInner() {
                         {tenant.urlKey} · {tenant.dataRegion}
                       </p>
                       {tenant.suspendedReason ? (
-                        <p className="mt-0.5 text-xs text-warning-subtle-foreground">
+                        <p className="mt-0.5 text-xs text-warning-subtle-foreground wrap-anywhere">
                           {tenant.suspendedReason}
                         </p>
                       ) : null}
@@ -240,7 +250,7 @@ function TenantsInner() {
                     </td>
                     <td className="px-4 py-2 max-md:block max-md:py-1">
                       <div className="flex flex-wrap justify-end gap-1.5 whitespace-nowrap max-md:justify-start">
-                        {status === 'suspended' ? (
+                        {status !== 'active' ? (
                           <Button
                             disabled={busyId === tenant.id}
                             onClick={() => handleRestore(tenant)}
@@ -250,7 +260,7 @@ function TenantsInner() {
                           >
                             {t('admin.tenants.restore')}
                           </Button>
-                        ) : status === 'active' ? (
+                        ) : (
                           <Button
                             className="border-warning/40 text-warning-subtle-foreground hover:bg-warning-subtle"
                             disabled={busyId === tenant.id}
@@ -261,7 +271,7 @@ function TenantsInner() {
                           >
                             {t('admin.tenants.suspend')}
                           </Button>
-                        ) : null}
+                        )}
                         {status !== 'archived' && (
                           <Button
                             className="border-danger/40 text-danger-subtle-foreground hover:bg-danger-subtle"
@@ -306,17 +316,15 @@ function TenantsInner() {
         requireText={confirmingDelete?.urlKey}
         title={t('admin.tenants.archive')}
       />
-      <PromptDialog
-        confirmLabel={t('admin.tenants.suspend')}
-        label={t('admin.tenants.suspendPrompt', { name: suspending?.name ?? '' })}
+      <SuspendTenantDialog
+        name={suspending?.name ?? ''}
         onCancel={() => setSuspending(null)}
-        onSubmit={reason => {
+        onConfirm={reason => {
           if (suspending) {
             void handleSuspendConfirmed(suspending, reason);
           }
         }}
         open={suspending !== null}
-        title={t('admin.tenants.suspend')}
       />
     </div>
   );

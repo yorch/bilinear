@@ -21,7 +21,7 @@ import { isRovingFocusKey, nextRovingIndex } from '@/lib/roving-focus';
 import { toast } from '@/lib/toast';
 import { TransactionQueue } from '@/lib/transaction-queue';
 import { cn } from '@/lib/utils';
-import { canWriteToTeam } from '@/lib/viewer-team-roles';
+import { canWriteToTeam, isOffTeam } from '@/lib/viewer-team-roles';
 import { useStore } from '@/providers/store-provider';
 import type { IssueLabel, IssueUser, WorkflowState } from '@/types/issues';
 import {
@@ -79,6 +79,8 @@ interface IssueContextMenuProps {
   onDelete?: () => void;
   /** Omit where the issue is already open (detail page / panel) — the item is hidden. */
   onOpen?: () => void;
+  /** Offered instead of Archive while the issue is archived. */
+  onUnarchive?: () => void;
   onUpdate?: (patch: Record<string, unknown>) => void;
   states?: WorkflowState[];
   title: string;
@@ -109,9 +111,10 @@ export const IssueContextMenu = observer(function IssueContextMenu({
   y,
   onClose,
   onOpen,
-  onArchive,
-  onDelete,
-  onUpdate,
+  onArchive: archive,
+  onDelete: remove,
+  onUnarchive: unarchive,
+  onUpdate: update,
   states = [],
   users = [],
   labels = [],
@@ -137,6 +140,13 @@ export const IssueContextMenu = observer(function IssueContextMenu({
   const { cycleStore, teamStore } = useStore();
   const issueRow = issueStore.findById(issueId);
   const parentExclusions = useParentExclusions(issueId);
+  // Reading a team from outside it: every edit is refused, so none is offered.
+  const readOnly = issueRow ? isOffTeam(issueRow.teamId) : false;
+  const onArchive = readOnly ? undefined : archive;
+  const onUnarchive = readOnly ? undefined : unarchive;
+  const archived = Boolean(issueRow?.archivedAt);
+  const onDelete = readOnly ? undefined : remove;
+  const onUpdate = readOnly ? undefined : update;
 
   useOutsideClick(menuRef, onClose, true, true);
 
@@ -161,10 +171,16 @@ export const IssueContextMenu = observer(function IssueContextMenu({
   }, [x, y, submenu]);
 
   // Keyboard: focus lands inside the menu on open (and when a submenu swaps the
-  // content), then Arrow/Home/End rove between the items.
+  // content), then Arrow/Home/End rove between the items. A panel that exists to
+  // be typed into marks its field `data-autofocus`; the Back button comes first in
+  // the DOM and would otherwise take what is typed.
   // biome-ignore lint/correctness/useExhaustiveDependencies: `submenu` re-focuses the first item of the new panel
   useLayoutEffect(() => {
-    menuRef.current?.querySelector<HTMLElement>('button:not([disabled])')?.focus();
+    const menu = menuRef.current;
+    (
+      menu?.querySelector<HTMLElement>('[data-autofocus]') ??
+      menu?.querySelector<HTMLElement>('button:not([disabled])')
+    )?.focus();
   }, [submenu]);
 
   const handleMenuKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
@@ -328,30 +344,34 @@ export const IssueContextMenu = observer(function IssueContextMenu({
         onClose();
       },
     },
-    snoozed
-      ? {
-          label: t('issues.snooze.unsnooze'),
-          onClick: () => {
-            void unsnooze(issueId);
-            onClose();
-          },
-        }
-      : {
-          label: t('issues.snooze.snooze'),
-          onClick: () => setSubmenu('snooze'),
-        },
+    ...(readOnly
+      ? []
+      : [
+          snoozed
+            ? {
+                label: t('issues.snooze.unsnooze'),
+                onClick: () => {
+                  void unsnooze(issueId);
+                  onClose();
+                },
+              }
+            : {
+                label: t('issues.snooze.snooze'),
+                onClick: () => setSubmenu('snooze'),
+              },
+        ]),
     {
       label: hasReminder ? t('reminders.menuItemChange') : t('reminders.menuItem'),
       onClick: () => setSubmenu('remind'),
     },
-    ...(onArchive || onDelete ? ([{ separator: true }] as MenuEntry[]) : []),
-    ...(onArchive
+    ...(onArchive || onUnarchive || onDelete ? ([{ separator: true }] as MenuEntry[]) : []),
+    ...((archived ? onUnarchive : onArchive)
       ? ([
           {
             danger: false,
-            label: t('issues.archive'),
+            label: t(archived ? 'issues.unarchive' : 'issues.archive'),
             onClick: () => {
-              onArchive();
+              (archived ? onUnarchive : onArchive)?.();
               onClose();
             },
           },
@@ -419,7 +439,7 @@ export const IssueContextMenu = observer(function IssueContextMenu({
         // phone (it covered the issue title and clipped its button): dock it as a
         // full-width bottom sheet. `!` beats the inline pointer position.
         submenu === 'remind' &&
-          'max-md:!inset-x-0 max-md:!bottom-0 max-md:!left-0 max-md:!top-auto max-md:w-full max-md:rounded-b-none max-md:pb-[env(safe-area-inset-bottom)]',
+          'md:w-72 max-md:!inset-x-0 max-md:!bottom-0 max-md:!left-0 max-md:!top-auto max-md:w-full max-md:rounded-b-none max-md:pb-[env(safe-area-inset-bottom)]',
       )}
       onKeyDown={handleMenuKeyDown}
       ref={menuRef}
@@ -480,20 +500,22 @@ export const IssueContextMenu = observer(function IssueContextMenu({
             )}
           >
             {submenu === 'status' &&
-              states.map(s => (
-                <button
-                  className={cn(POPOVER_ITEM_CLASS, s.id === currentStateId && 'bg-accent/50')}
-                  key={s.id}
-                  onClick={() => {
-                    onUpdate?.({ stateId: s.id });
-                    onClose();
-                  }}
-                  type="button"
-                >
-                  <StatusDot color={s.color} />
-                  <span className="truncate">{s.name}</span>
-                </button>
-              ))}
+              states
+                .filter(s => !s.archivedAt)
+                .map(s => (
+                  <button
+                    className={cn(POPOVER_ITEM_CLASS, s.id === currentStateId && 'bg-accent/50')}
+                    key={s.id}
+                    onClick={() => {
+                      onUpdate?.({ stateId: s.id });
+                      onClose();
+                    }}
+                    type="button"
+                  >
+                    <StatusDot color={s.color} />
+                    <span className="truncate">{s.name}</span>
+                  </button>
+                ))}
             {submenu === 'priority' &&
               PRIORITY_OPTIONS.map(p => {
                 const value = Number(p.value);

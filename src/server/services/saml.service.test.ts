@@ -21,10 +21,21 @@ import {
 // honours NX so a second claim on the same key answers `null` like the real
 // thing. `redisClaims` is cleared with the in-memory cache in beforeEach.
 const redisClaims = new Set<string>();
+const redisValues = new Map<string, string>();
 vi.mock('../lib/redis', () => ({
   redis: {
+    get: vi.fn(async (key: string) => redisValues.get(key) ?? null),
+    getdel: vi.fn(async (key: string) => {
+      const value = redisValues.get(key) ?? null;
+      redisValues.delete(key);
+      return value;
+    }),
     publish: vi.fn().mockResolvedValue(1),
-    set: vi.fn(async (key: string) => {
+    set: vi.fn(async (key: string, value: string, ...options: unknown[]) => {
+      if (!options.includes('NX')) {
+        redisValues.set(key, value);
+        return 'OK';
+      }
       if (redisClaims.has(key)) {
         return null;
       }
@@ -56,6 +67,40 @@ const { privateKey, certPem } = (() => {
   };
 })();
 
+/** Self-signed, valid until 2046. Only the certificates: the keys were discarded. */
+const IDP_CERTIFICATE = `-----BEGIN CERTIFICATE-----
+MIIDFTCCAf2gAwIBAgIUNR/TIRXtvlVm1+1abB3b6mhhhHswDQYJKoZIhvcNAQEL
+BQAwGjEYMBYGA1UEAwwPaWRwLmV4YW1wbGUuY29tMB4XDTI2MTIyMjA5NDYyN1oX
+DTQ2MTIxNzA5NDYyN1owGjEYMBYGA1UEAwwPaWRwLmV4YW1wbGUuY29tMIIBIjAN
+BgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEArSVIdXX3gzHLfJv3Q5RPn19NZ4EV
+f6Hh8Wu+Q9VZZ11s8hxmV8RtgfEw38joeUrigFAAg5RR+3pqezPKErmlhPio2yip
+vj6stKFzmrnF8GXmV2GpZm1AXC9B4I9iXRsUy73zbeQI+6gEHIhjv5/AkP0tlM17
+2IAVeN3VgwzCk8hDdqOeCX+/4xxnDPBQwjZM2oSHU21+RCkVvQnSO/FOIys/2lZo
+uXjFgNd8Ywoz+BF58yg9QKu/ca6RDt8HPv6sgCymJP4EcXAQHIqGnYk7cnkgcEnO
+FKl7hdM1fvsGEcJupS3PjcDNscz2OcNH3zda3DDScoGx4qoR8bKsmEUmTQIDAQAB
+o1MwUTAdBgNVHQ4EFgQU7+dbNCJ4MAI9I2Bxiu2JY6zn170wHwYDVR0jBBgwFoAU
+7+dbNCJ4MAI9I2Bxiu2JY6zn170wDwYDVR0TAQH/BAUwAwEB/zANBgkqhkiG9w0B
+AQsFAAOCAQEAScFhuCi8+hFBDSwNaPyzoKX2fKAxG4rTxXsyF5ShVgTDzJ7CICVj
+uOjhiFKQ/3zHvLYiWB/IxeUG/5w10bth+OK9VavAFB0OirBKIoyA5R3z6K57rnDl
+Mgn8Gzk3fTbtvCCbdnlgnOxYrTO4uZWuEO8CEvFbCQOfhfGq5jgtYbduVALUPRLk
+cTGawTe0tw6bBPWM1b+gLl4Gtn6sznJ5QXIA0S1Mp7bhxEVIR+jcKB3zXzlxlscz
+VTbdFY3H/z9IEGgvWZrslJQ/S1UzC1hknGQPLxUDeXWXKsz4ima2T4ZnwjEKQ+cf
+kZL8d6ttFtp1ZWUlRsFdVBEpFhHOI6ccUg==
+-----END CERTIFICATE-----
+`;
+const EC_CERTIFICATE = `-----BEGIN CERTIFICATE-----
+MIIBiDCCAS+gAwIBAgIUSdzlSobaKi07xcP9tM1R5VQ7sEYwCgYIKoZIzj0EAwIw
+GjEYMBYGA1UEAwwPaWRwLmV4YW1wbGUuY29tMB4XDTI2MTIyMjA5NDYyN1oXDTQ2
+MTIxNzA5NDYyN1owGjEYMBYGA1UEAwwPaWRwLmV4YW1wbGUuY29tMFkwEwYHKoZI
+zj0CAQYIKoZIzj0DAQcDQgAE3qbaSyvKbk7nAZhow7+uabkKHwTNkjsSMsXyB4ag
+gCUl/EOtMOabKk1h25JbDiAeQKcX2tVwdKl/OCbU/qd8raNTMFEwHQYDVR0OBBYE
+FNV4V9WZXjluTQIUslBlaS0Kpzy4MB8GA1UdIwQYMBaAFNV4V9WZXjluTQIUslBl
+aS0Kpzy4MA8GA1UdEwEB/wQFMAMBAf8wCgYIKoZIzj0EAwIDRwAwRAIgSRB4tIs8
+n9VqMoVlwQe1Q9hgdAaKaRZuFd1fRLDVhLMCIDsi/cXUgzVHDG+Gye851oBd3iOn
+J40RH+FUUjidG0t5
+-----END CERTIFICATE-----
+`;
+
 const SIGNATURE_ALGORITHM_URI: Record<'rsa-sha1' | 'rsa-sha256', string> = {
   'rsa-sha1': 'http://www.w3.org/2000/09/xmldsig#rsa-sha1',
   'rsa-sha256': 'http://www.w3.org/2001/04/xmldsig-more#rsa-sha256',
@@ -79,6 +124,8 @@ function signXml(
   opts: {
     digestAlg: 'sha1' | 'sha256';
     insertAfterXpath: string;
+    /** The signature's namespace prefix; '' declares it as the default namespace. */
+    prefix?: string;
     referenceXpath: string;
     sigAlg: 'rsa-sha1' | 'rsa-sha256';
     signKey: crypto.KeyObject;
@@ -96,11 +143,15 @@ function signXml(
   });
   signer.computeSignature(xml, {
     location: { action: 'after', reference: opts.insertAfterXpath },
-    prefix: 'ds',
+    prefix: opts.prefix ?? 'ds',
   });
   return signer.getSignedXml();
 }
 
+const NAMESPACES =
+  'xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" ' +
+  'xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" ' +
+  'xmlns:ds="http://www.w3.org/2000/09/xmldsig#"';
 const IDP_ENTITY_ID = 'https://idp.example.com/metadata';
 const SP_ENTITY_ID = 'https://sp.example.com/api/auth/saml/metadata?org=acme';
 
@@ -122,6 +173,7 @@ interface SignedResponseOptions {
   /** Pass null to omit the Conditions element entirely (fails closed). */
   notBefore?: string | null;
   notOnOrAfter?: string | null;
+  prefix?: string;
   sigAlg?: 'rsa-sha1' | 'rsa-sha256';
   signKey?: crypto.KeyObject;
   /** Pass null to omit SubjectConfirmationData entirely. */
@@ -207,6 +259,7 @@ function buildSignedResponse(opts: SignedResponseOptions = {}): string {
   let xml = signXml(unsignedResponse, {
     digestAlg,
     insertAfterXpath: "//*[local-name(.)='Issuer']",
+    prefix: opts.prefix,
     referenceXpath: "//*[local-name(.)='Assertion']",
     sigAlg,
     signKey,
@@ -244,6 +297,7 @@ describe('SamlService', () => {
     // tests to avoid cross-test contamination.
     resetSamlReplayCacheForTests();
     redisClaims.clear();
+    redisValues.clear();
   });
 
   // -------------------------------------------------------------------------
@@ -271,7 +325,7 @@ describe('SamlService', () => {
 
   describe('saveConfig', () => {
     const baseInput: SamlConfigInput = {
-      idpCert: 'CERT-PEM',
+      idpCert: IDP_CERTIFICATE,
       idpEntityId: IDP_ENTITY_ID,
       idpSsoUrl: 'https://idp.example.com/sso',
     };
@@ -287,7 +341,7 @@ describe('SamlService', () => {
             createdById: TEST_USER.id,
             emailAttribute: 'email',
             enabled: false,
-            idpCert: 'CERT-PEM',
+            idpCert: IDP_CERTIFICATE,
             jitProvisioning: true,
             nameAttribute: 'name',
             organizationId: TEST_ORG.id,
@@ -301,8 +355,6 @@ describe('SamlService', () => {
           where: { organizationId: TEST_ORG.id },
         }),
       );
-      // No cert lookup needed when cert is supplied.
-      expect(prisma.samlConfiguration.findUnique).not.toHaveBeenCalled();
     });
 
     it('preserves the existing cert when the input omits it', async () => {
@@ -314,10 +366,6 @@ describe('SamlService', () => {
         idpSsoUrl: 'https://idp.example.com/sso',
       });
 
-      expect(prisma.samlConfiguration.findUnique).toHaveBeenCalledWith({
-        select: { idpCert: true },
-        where: { organizationId: TEST_ORG.id },
-      });
       expect(prisma.samlConfiguration.upsert).toHaveBeenCalledWith(
         expect.objectContaining({
           create: expect.objectContaining({ idpCert: 'EXISTING-CERT' }),
@@ -326,7 +374,7 @@ describe('SamlService', () => {
       );
     });
 
-    it('falls back to empty cert when none supplied and none stored', async () => {
+    it('saves a draft that has no certificate yet', async () => {
       prisma.samlConfiguration.findUnique.mockResolvedValue(null);
       prisma.samlConfiguration.upsert.mockResolvedValue({ id: 'cfg-1' });
 
@@ -351,7 +399,6 @@ describe('SamlService', () => {
         enabled: true,
         jitProvisioning: false,
         nameAttribute: 'displayName',
-        ssoEnforced: true,
       });
 
       expect(prisma.samlConfiguration.upsert).toHaveBeenCalledWith(
@@ -361,10 +408,129 @@ describe('SamlService', () => {
             enabled: true,
             jitProvisioning: false,
             nameAttribute: 'displayName',
-            ssoEnforced: true,
           }),
         }),
       );
+    });
+
+    it('stores bare base64, as IdP consoles show it, as PEM', async () => {
+      const bare = IDP_CERTIFICATE.replace(/-----[^-]+-----/g, '').trim();
+      await service.saveConfig(TEST_ORG.id, TEST_USER.id, { ...baseInput, idpCert: bare });
+      const [[{ create }]] = prisma.samlConfiguration.upsert.mock.calls;
+      expect(create.idpCert).toBe(IDP_CERTIFICATE);
+    });
+
+    it.each([
+      ['text that is not a certificate', 'hello', 'certificate_invalid'],
+      ['a public key', certPem, 'certificate_invalid'],
+      ['two certificates', IDP_CERTIFICATE + IDP_CERTIFICATE, 'certificate_multiple'],
+      ['a certificate with a non-RSA key', EC_CERTIFICATE, 'certificate_key'],
+    ])('refuses %s', async (_what, idpCert, reason) => {
+      await expect(
+        service.saveConfig(TEST_ORG.id, TEST_USER.id, { ...baseInput, idpCert }),
+      ).rejects.toMatchObject({ name: 'SamlInvalidConfigError', reason });
+      expect(prisma.samlConfiguration.upsert).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['no certificate', '', 'certificate_missing'],
+      ['an unreadable stored certificate', 'JUNK', 'certificate_invalid'],
+    ])('refuses to enable with %s', async (_what, idpCert, reason) => {
+      prisma.samlConfiguration.findUnique.mockResolvedValue({ idpCert });
+      await expect(
+        service.saveConfig(TEST_ORG.id, TEST_USER.id, {
+          ...baseInput,
+          enabled: true,
+          idpCert: undefined,
+        }),
+      ).rejects.toMatchObject({ reason });
+      expect(prisma.samlConfiguration.upsert).not.toHaveBeenCalled();
+    });
+
+    describe('enforcement', () => {
+      const enforce = { ...baseInput, enabled: true, ssoEnforced: true };
+      const save = (input: SamlConfigInput) => service.saveConfig(TEST_ORG.id, TEST_USER.id, input);
+
+      it('needs single sign-on to be enabled', async () => {
+        await expect(save({ ...enforce, enabled: false })).rejects.toMatchObject({
+          reason: 'enforce_disabled',
+        });
+      });
+
+      it('needs a sign-in that worked with exactly these settings', async () => {
+        await expect(save(enforce)).rejects.toMatchObject({ reason: 'enforce_untested' });
+
+        await service.recordWorked(TEST_ORG.id, {
+          emailAttribute: 'email',
+          idpCert: IDP_CERTIFICATE,
+          idpEntityId: enforce.idpEntityId,
+          idpSsoUrl: enforce.idpSsoUrl,
+        });
+        await expect(save({ ...enforce, idpEntityId: 'https://other' })).rejects.toMatchObject({
+          reason: 'enforce_untested',
+        });
+        expect(prisma.samlConfiguration.upsert).not.toHaveBeenCalled();
+
+        await save(enforce);
+        expect(prisma.samlConfiguration.upsert).toHaveBeenCalledTimes(1);
+      });
+
+      describe('while it is already on', () => {
+        const stored = {
+          emailAttribute: 'email',
+          enabled: true,
+          idpCert: IDP_CERTIFICATE,
+          idpEntityId: enforce.idpEntityId,
+          idpSsoUrl: enforce.idpSsoUrl,
+          ssoEnforced: true,
+        };
+        beforeEach(() => {
+          prisma.samlConfiguration.findUnique.mockResolvedValue(stored);
+        });
+
+        it('lets edits through that cannot stop a sign-in', async () => {
+          await save({ ...enforce, idpCert: undefined, nameAttribute: 'fullName' });
+          await save({ ...enforce, jitProvisioning: false });
+          expect(prisma.samlConfiguration.upsert).toHaveBeenCalledTimes(2);
+        });
+
+        it.each<[string, Partial<SamlConfigInput>, { idpCert?: string }?]>([
+          ['certificate', {}, { idpCert: 'THE ONE IN USE' }],
+          ['email attribute', { emailAttribute: 'mail' }],
+          ['entity ID', { idpEntityId: 'https://other' }],
+          ['SSO URL', { idpSsoUrl: 'https://other.example.com/sso' }],
+        ])(
+          'asks before replacing the %s with an untested one',
+          async (_what, change, inUse = {}) => {
+            prisma.samlConfiguration.findUnique.mockResolvedValue({ ...stored, ...inUse });
+            await expect(save({ ...enforce, ...change })).rejects.toMatchObject({
+              reason: 'enforced_change_untested',
+            });
+            expect(prisma.samlConfiguration.upsert).not.toHaveBeenCalled();
+
+            await save({ ...enforce, ...change, untestedConfirmed: true });
+            expect(prisma.samlConfiguration.upsert).toHaveBeenCalledTimes(1);
+          },
+        );
+      });
+
+      it('cannot be switched on untested by confirming', async () => {
+        await expect(save({ ...enforce, untestedConfirmed: true })).rejects.toMatchObject({
+          reason: 'enforce_untested',
+        });
+      });
+    });
+  });
+
+  describe('test runs', () => {
+    it('are good for one answer, for the org they were made for', async () => {
+      const nonce = await service.allowTestRun(TEST_ORG.id);
+      expect(await service.claimTestRun(TEST_ORG.id, nonce)).toBe(true);
+      expect(await service.claimTestRun(TEST_ORG.id, nonce)).toBe(false);
+
+      const other = await service.allowTestRun(TEST_ORG.id);
+      expect(await service.claimTestRun('another-org', other)).toBe(false);
+      expect(await service.claimTestRun(TEST_ORG.id, 'made-up')).toBe(false);
     });
   });
 
@@ -503,6 +669,16 @@ describe('SamlService', () => {
       expect(claims.email).toBe('user@example.com');
     });
 
+    it('says so when the identity provider answers that the sign-in failed', async () => {
+      const xml = `<samlp:Response xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol"><samlp:Status><samlp:StatusCode Value="urn:oasis:names:tc:SAML:2.0:status:Responder"><samlp:StatusCode Value="urn:oasis:names:tc:SAML:2.0:status:AuthnFailed"/></samlp:StatusCode></samlp:Status></samlp:Response>`;
+      await expect(
+        service.parseAndValidateResponse(makeConfig(), Buffer.from(xml).toString('base64')),
+      ).rejects.toMatchObject({
+        code: 'refused',
+        message: expect.stringContaining('status:AuthnFailed'),
+      });
+    });
+
     it('throws when the Issuer does not match the configured IdP entity ID', async () => {
       const samlResponse = buildSignedResponse({ issuer: 'https://evil.example.com' });
       await expect(service.parseAndValidateResponse(makeConfig(), samlResponse)).rejects.toThrow(
@@ -546,7 +722,7 @@ describe('SamlService', () => {
 
     it('throws when the response is unsigned', async () => {
       const xml =
-        `<samlp:Response><saml:Issuer>${IDP_ENTITY_ID}</saml:Issuer>` +
+        `<samlp:Response ${NAMESPACES}><saml:Issuer>${IDP_ENTITY_ID}</saml:Issuer>` +
         `<saml:Assertion ID="_a"><saml:Subject><saml:NameID>x</saml:NameID></saml:Subject></saml:Assertion>` +
         `</samlp:Response>`;
       const encoded = Buffer.from(xml, 'utf8').toString('base64');
@@ -570,7 +746,7 @@ describe('SamlService', () => {
       const assertion =
         '<saml:Assertion ID="_a"><saml:Subject><saml:NameID>x@example.com</saml:NameID></saml:Subject></saml:Assertion>';
       const xml =
-        `<samlp:Response><saml:Issuer>${IDP_ENTITY_ID}</saml:Issuer>` +
+        `<samlp:Response ${NAMESPACES}><saml:Issuer>${IDP_ENTITY_ID}</saml:Issuer>` +
         `<ds:Signature><ds:SignedInfo>` +
         `<ds:SignatureMethod Algorithm="http://www.w3.org/2001/04/xmldsig-more#hmac-md5"/>` +
         `<ds:Reference URI="#_a"/></ds:SignedInfo>` +
@@ -842,7 +1018,7 @@ describe('SamlService', () => {
       signer.update(normalize(signedInfo), 'utf8');
       const signatureValue = signer.sign(privateKey, 'base64');
       const xml =
-        `<samlp:Response><saml:Issuer>${IDP_ENTITY_ID}</saml:Issuer>` +
+        `<samlp:Response ${NAMESPACES}><saml:Issuer>${IDP_ENTITY_ID}</saml:Issuer>` +
         `<ds:Signature>${signedInfo}<ds:SignatureValue>${signatureValue}</ds:SignatureValue></ds:Signature>` +
         assertion +
         `</samlp:Response>`;
@@ -865,7 +1041,7 @@ describe('SamlService', () => {
       signer.update(normalize(signedInfo), 'utf8');
       const signatureValue = signer.sign(privateKey, 'base64');
       const xml =
-        `<samlp:Response><saml:Issuer>${IDP_ENTITY_ID}</saml:Issuer>` +
+        `<samlp:Response ${NAMESPACES}><saml:Issuer>${IDP_ENTITY_ID}</saml:Issuer>` +
         `<ds:Signature>${signedInfo}<ds:SignatureValue>${signatureValue}</ds:SignatureValue></ds:Signature>` +
         assertion +
         `</samlp:Response>`;
@@ -895,13 +1071,246 @@ describe('SamlService', () => {
   });
 
   // -------------------------------------------------------------------------
+  // The prefix is the IdP's choice. Every accept and every refusal has to hold
+  // for each of them.
+  // -------------------------------------------------------------------------
+
+  describe.each([
+    ['ds:', 'ds'],
+    ['no prefix', ''],
+    ['another prefix', 'dsig'],
+  ])('signature written with %s', (_style, prefix) => {
+    const DSIG = 'http://www.w3.org/2000/09/xmldsig#';
+    const q = prefix ? `${prefix}:` : '';
+    const parse = (xml: string, config = makeConfig()) =>
+      service.parseAndValidateResponse(config, Buffer.from(xml, 'utf8').toString('base64'));
+    const signed = (opts: SignedResponseOptions = {}) =>
+      Buffer.from(buildSignedResponse({ ...opts, prefix }), 'base64').toString('utf8');
+    /** A signature element that nothing signed. */
+    const handmade = (signedInfo: string) =>
+      `<samlp:Response ${NAMESPACES}>` +
+      `<${q}Signature xmlns${prefix ? `:${prefix}` : ''}="${DSIG}">` +
+      `<${q}SignedInfo>${signedInfo}</${q}SignedInfo>` +
+      `<${q}SignatureValue>AAAA</${q}SignatureValue></${q}Signature>` +
+      '<saml:Assertion ID="_a"/></samlp:Response>';
+    const method = (uri = SIGNATURE_ALGORITHM_URI['rsa-sha256']) =>
+      `<${q}SignatureMethod Algorithm="${uri}"/>`;
+    const reference = (uri: string, digest = DIGEST_ALGORITHM_URI.sha256) =>
+      `<${q}Reference URI="${uri}"><${q}DigestMethod Algorithm="${digest}"/>` +
+      `<${q}DigestValue>AAAA</${q}DigestValue></${q}Reference>`;
+
+    it('accepts a valid response', async () => {
+      const xml = signed();
+      expect(xml).toContain(`<${q}SignedInfo`);
+      expect((await parse(xml)).email).toBe('user@example.com');
+    });
+
+    it('refuses changed content', async () => {
+      await expect(parse(signed().replace('Jane Doe', 'Evil Hacker'))).rejects.toMatchObject({
+        code: 'signature',
+        message: expect.stringMatching(/digest mismatch/),
+      });
+    });
+
+    it('refuses another key', async () => {
+      const { privateKey: signKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+      await expect(parse(signed({ signKey }))).rejects.toThrow(/signature is invalid/);
+    });
+
+    it('refuses a response with the signature removed', async () => {
+      const xml = signed().replace(new RegExp(`<${q}Signature[ >].*</${q}Signature>`), '');
+      await expect(parse(xml)).rejects.toMatchObject({ code: 'unsigned' });
+    });
+
+    it('refuses a second signature, whatever its own prefix', async () => {
+      const xml = signed();
+      for (const extra of [`<x:Signature xmlns:x="${DSIG}"/>`, `<Signature xmlns="${DSIG}"/>`]) {
+        await expect(
+          parse(xml.replace('</samlp:Response>', `${extra}</samlp:Response>`)),
+        ).rejects.toThrow(/more than one Signature/);
+      }
+    });
+
+    it('refuses a decoy assertion that reuses the signed ID', async () => {
+      const decoy =
+        '<x:Assertion xmlns:x="urn:oasis:names:tc:SAML:2.0:assertion" ID="_assert123"/>';
+      await expect(
+        parse(signed().replace('</samlp:Response>', `${decoy}</samlp:Response>`)),
+      ).rejects.toThrow(/signature-wrapping/);
+    });
+
+    it('ignores an unsigned assertion put next to the signed one', async () => {
+      const decoy = signed({ assertionId: '_other', email: 'attacker@evil.example.com' }).match(
+        /<saml:Assertion.*<\/saml:Assertion>/,
+      )?.[0];
+      expect(decoy).toContain('attacker@');
+      const xml = signed().replace('<samlp:Response ', '<samlp:Response data-x="" ');
+      const claims = await parse(
+        xml.replace(/(<samlp:Response[^>]*>)/, (_m, open) => `${open}${decoy}`),
+      );
+      expect(claims.email).toBe('user@example.com');
+    });
+
+    it.each(['saml:', 'x:', ''])(
+      'refuses a signed wrapper that holds a second assertion written as <%sAssertion>',
+      async decoyPrefix => {
+        const ns = 'urn:oasis:names:tc:SAML:2.0:assertion';
+        const declare = decoyPrefix ? `xmlns:${decoyPrefix.slice(0, -1)}` : 'xmlns';
+        const xml = signXml(
+          `<samlp:Response ${NAMESPACES}><saml:Issuer>${IDP_ENTITY_ID}</saml:Issuer>` +
+            `<saml:Extensions ID="_w"><saml:Assertion ID="_real"/>` +
+            `<${decoyPrefix}Assertion ${declare}="${ns}" ID="_decoy"/></saml:Extensions></samlp:Response>`,
+          {
+            digestAlg: 'sha256',
+            insertAfterXpath: "//*[local-name(.)='Issuer']",
+            prefix,
+            referenceXpath: "//*[local-name(.)='Extensions']",
+            sigAlg: 'rsa-sha256',
+            signKey: privateKey,
+          },
+        );
+        await expect(parse(xml)).rejects.toThrow(/exactly one Assertion/);
+      },
+    );
+
+    it('refuses two references', async () => {
+      const signer = new SignedXml({
+        canonicalizationAlgorithm: EXC_C14N,
+        privateKey,
+        signatureAlgorithm: SIGNATURE_ALGORITHM_URI['rsa-sha256'],
+      });
+      for (const name of ['Assertion', 'Extensions']) {
+        signer.addReference({
+          digestAlgorithm: DIGEST_ALGORITHM_URI.sha256,
+          transforms: [EXC_C14N],
+          xpath: `//*[local-name(.)='${name}']`,
+        });
+      }
+      signer.computeSignature(
+        `<samlp:Response ${NAMESPACES}><saml:Assertion ID="_a"/><saml:Extensions ID="_e"/></samlp:Response>`,
+        { prefix },
+      );
+      await expect(parse(signer.getSignedXml())).rejects.toThrow(/exactly one Reference/);
+    });
+
+    it.each([
+      ['no reference', method(), /no Reference URI/],
+      ['an empty reference URI', method() + reference(''), /no Reference URI/],
+      ['a reference to the whole document', method() + reference('#'), /no Reference URI/],
+      [
+        'no digest',
+        `${method()}<${q}Reference URI="#_a"></${q}Reference>`,
+        /missing a DigestMethod\/DigestValue/,
+      ],
+      [
+        'HMAC',
+        method('http://www.w3.org/2000/09/xmldsig#hmac-sha1') + reference('#_a'),
+        /Unsupported SAML signature algorithm/,
+      ],
+      [
+        'an algorithm that only mentions an allowed one',
+        method('http://evil.example/rsa-sha256') + reference('#_a'),
+        /Unsupported SAML signature algorithm/,
+      ],
+      [
+        'a weak digest',
+        method() + reference('#_a', 'http://www.w3.org/2001/04/xmldsig-more#md5'),
+        /Unsupported SAML digest algorithm/,
+      ],
+      ['two signature methods', method() + method() + reference('#_a'), /Unsupported SAML/],
+    ])('refuses %s', async (_what, signedInfo, message) => {
+      await expect(parse(handmade(signedInfo))).rejects.toThrow(message);
+    });
+
+    it('refuses a signature whose algorithm is declared twice under it', async () => {
+      // xml-crypto takes the first SignatureMethod anywhere below Signature.
+      const xml = signed().replace(
+        `<${q}SignedInfo`,
+        `<${q}Object><${q}SignatureMethod Algorithm="${SIGNATURE_ALGORITHM_URI['rsa-sha1']}"/></${q}Object><${q}SignedInfo`,
+      );
+      await expect(parse(xml)).rejects.toMatchObject({ code: 'signature' });
+    });
+
+    it('never reads what a second, unsigned SignedInfo points at', async () => {
+      const xml = signed();
+      const info = xml.match(new RegExp(`<${q}SignedInfo.*</${q}SignedInfo>`))?.[0] as string;
+      const digest = (doc: string) =>
+        doc.match(new RegExp(`<${q}DigestValue>(.*?)</${q}DigestValue>`))?.[1] as string;
+      const evil = signed({ assertionId: '_evil', email: 'attacker@evil.example.com' });
+      const forged = info.replace('#_assert123', '#_evil').replace(digest(info), digest(evil));
+      const assertion = evil.match(/<saml:Assertion.*<\/saml:Assertion>/)?.[0];
+      expect(forged).not.toBe(info);
+      expect(assertion).toContain('attacker@');
+      const hidden = (si: string) => `<${q}Object>${si}</${q}Object>`;
+      for (const both of [hidden(info) + forged, forged + hidden(info), forged + info]) {
+        const doc = xml.replace(info, both);
+        await expect(
+          parse(doc.replace('</samlp:Response>', `${assertion}</samlp:Response>`)),
+        ).rejects.toMatchObject({ name: 'SamlParseError' });
+      }
+      // The signed one is the one in place: only its content may count.
+      const doc = xml.replace(info, hidden(forged) + info);
+      const claims = await parse(
+        doc.replace('</samlp:Response>', `${assertion}</samlp:Response>`),
+      ).catch(() => null);
+      expect(claims?.email ?? 'user@example.com').toBe('user@example.com');
+    });
+
+    it('refuses a digest split by a comment', async () => {
+      const xml = signed({ email: 'attacker@evil.example.com' });
+      const own = xml.match(new RegExp(`<${q}DigestValue>(.*?)</${q}DigestValue>`))?.[1] as string;
+      const genuine = signed();
+      const digest = genuine.match(
+        new RegExp(`<${q}DigestValue>(.*?)</${q}DigestValue>`),
+      )?.[1] as string;
+      // Changed content whose digest is slipped in front of the signed one.
+      const forged = genuine
+        .replace(digest, `<!--${own}-->${digest}`)
+        .replace(/user@example.com/gi, 'attacker@evil.example.com');
+      await expect(parse(forged)).rejects.toMatchObject({ code: 'signature' });
+    });
+
+    it('is not fooled by a comment inside a signed value', async () => {
+      const xml = signed({ email: 'admin@example.com.evil.example' });
+      // Canonicalization drops comments, so the signature still verifies: the
+      // value read must be the whole text, not the part before the comment.
+      const commented = xml.replace('admin@example.com.evil', 'admin@example.com<!---->.evil');
+      expect(commented).not.toBe(xml);
+      expect((await parse(commented)).email).toBe('admin@example.com.evil.example');
+    });
+
+    it('refuses a DOCTYPE', async () => {
+      await expect(parse(`<!DOCTYPE x [<!ENTITY a "b">]>${signed()}`)).rejects.toThrow(
+        /Failed to parse/,
+      );
+    });
+  });
+
+  it('decodes XML entities in claims, once', async () => {
+    const claims = await service.parseAndValidateResponse(
+      makeConfig({ idpEntityId: 'https://idp.example.com/?a=1&b=2' }),
+      buildSignedResponse({
+        email: 'o&apos;brien@example.com',
+        issuer: 'https://idp.example.com/?a=1&amp;b=2',
+        name: 'Tom &amp; Jos&#233; &amp;lt;b&amp;gt;',
+        nameId: 'R&amp;D',
+      }),
+    );
+    expect(claims).toEqual({
+      email: "o'brien@example.com",
+      name: 'Tom & José &lt;b&gt;',
+      nameId: 'R&D',
+    });
+  });
+
+  // -------------------------------------------------------------------------
   // resolveSsoUser
   // -------------------------------------------------------------------------
 
   describe('resolveSsoUser', () => {
     const claims = { email: 'new@example.com', name: 'New Person', nameId: 'nid' };
     const JIT = { jitProvisioning: true };
-    const INVITE = { id: 'inv-1', organizationId: TEST_ORG.id, role: 'admin' };
+    const INVITE = { id: 'inv-1', organizationId: TEST_ORG.id, role: 'admin', teamIds: [] };
 
     function membershipRow(userId: string, role = 'member') {
       return { id: `mem-${userId}`, organizationId: TEST_ORG.id, role, userId };

@@ -12,6 +12,7 @@ import {
 const ORG = TEST_ORG.id;
 const scope: IssueVisibilityScope = {
   guestTeamIds: [],
+  hiddenProjectIds: [],
   hiddenTeamIds: [],
   userId: 'u1',
 };
@@ -84,7 +85,11 @@ describe('AnalyticsService project/insights', () => {
       prisma.project.findFirst.mockResolvedValue({ id: 'p1', targetDate: null });
       prisma.issue.findMany.mockResolvedValue([]);
       // sofia: not a member of public OPS (so it is NOT in hiddenTeamIds), not in private HR.
-      await service.projectBurnup(ORG, 'p1', { ...scope, hiddenTeamIds: ['team-private'] });
+      await service.projectBurnup(ORG, 'p1', {
+        ...scope,
+        hiddenProjectIds: [],
+        hiddenTeamIds: ['team-private'],
+      });
       const where = prisma.issue.findMany.mock.calls[0][0].where;
       expect(where.AND).toEqual([{ teamId: { notIn: ['team-private'] } }]);
       // there is no "member teams only" clause that would drop a public team
@@ -147,7 +152,11 @@ describe('AnalyticsService project/insights', () => {
 
     it('a non-member of a PUBLIC team still counts its issues; a hidden private team is excluded', async () => {
       prisma.issue.findMany.mockResolvedValue([]);
-      await service.insights(ORG, 'u1', 'count', 'status', { ...scope, hiddenTeamIds: ['priv'] });
+      await service.insights(ORG, 'u1', 'count', 'status', {
+        ...scope,
+        hiddenProjectIds: [],
+        hiddenTeamIds: ['priv'],
+      });
       const where = prisma.issue.findMany.mock.calls[0][0].where;
       expect(JSON.stringify(where)).toContain('"teamId":{"notIn":["priv"]}');
       expect(where.AND.at(-1).organizationId).toBe(ORG);
@@ -258,7 +267,11 @@ describe('AnalyticsService project/insights', () => {
       await service.insights(ORG, 'u1', 'count', 'status', scope);
       await service.insights(ORG, 'u1', 'count', 'status', scope);
       expect(prisma.issue.findMany).toHaveBeenCalledTimes(1);
-      await service.insights(ORG, 'u1', 'count', 'status', { ...scope, hiddenTeamIds: ['x'] });
+      await service.insights(ORG, 'u1', 'count', 'status', {
+        ...scope,
+        hiddenProjectIds: [],
+        hiddenTeamIds: ['x'],
+      });
       expect(prisma.issue.findMany).toHaveBeenCalledTimes(2);
       await service.insights(ORG, 'u2', 'count', 'status', { ...scope, userId: 'u2' });
       expect(prisma.issue.findMany).toHaveBeenCalledTimes(3);

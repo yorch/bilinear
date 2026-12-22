@@ -1,13 +1,16 @@
 import { GraphQLError } from 'graphql';
 import type { Initiative, InitiativeUpdate } from '../../../generated/prisma';
+import { isProjectVisible } from '../../lib/entity-visibility';
 import { logger } from '../../lib/logger';
 import { isOrgAdmin, requireAuth, requireOrgNotGuest } from '../../middleware/auth';
 import type {
   InitiativeCreateInput,
   InitiativeUpdateInput,
 } from '../../services/initiative.service';
+import { InitiativeProjectNotFoundError } from '../../services/initiative.service';
 import type { GraphQLContext } from '../context';
 import { syncInitiativeRollups } from '../initiative-rollup';
+import { getRequestVisibility } from '../request-visibility';
 import { mapServiceError } from '../types/errors';
 
 const INITIATIVE_ERROR_MAP = {
@@ -77,9 +80,14 @@ export const initiativeResolvers = {
       // were archived between link creation and this read.
       const ids = await ctx.services.initiative.getProjectIds(initiative.id);
       const projects = await Promise.all(ids.map(id => ctx.loaders.project.load(id)));
+      const visibility = await getRequestVisibility(ctx);
       return projects.filter(
         (p): p is NonNullable<typeof p> =>
-          p !== null && p.organizationId === ctx.orgId && !p.archivedAt && !p.trashed,
+          p !== null &&
+          p.organizationId === ctx.orgId &&
+          !p.archivedAt &&
+          !p.trashed &&
+          isProjectVisible(visibility, p.id),
       );
     },
 
@@ -101,6 +109,9 @@ export const initiativeResolvers = {
       requireOrgNotGuest(ctx);
 
       try {
+        if (!isProjectVisible(await getRequestVisibility(ctx), projectId)) {
+          throw new InitiativeProjectNotFoundError();
+        }
         const link = await ctx.services.initiative.addProject(ctx.orgId, initiativeId, projectId);
         // Cascade so ancestor initiatives also get their progress
         // recomputed AND broadcast — without this, parent rollups drift
@@ -178,7 +189,12 @@ export const initiativeResolvers = {
       requireOrgNotGuest(ctx);
 
       try {
-        const initiative = await ctx.services.initiative.create(ctx.orgId, ctx.userId, input);
+        const initiative = await ctx.services.initiative.create(
+          ctx.orgId,
+          ctx.userId,
+          input,
+          (await getRequestVisibility(ctx)).hiddenProjectIds,
+        );
         let sync = await ctx.services.sync.createSyncAction(
           ctx.orgId,
           'I',
@@ -255,7 +271,11 @@ export const initiativeResolvers = {
         });
       }
 
-      const removedId = await ctx.services.initiative.removeProject(initiativeId, projectId);
+      // Same outcome as a project that was never linked, which is all the caller
+      // may learn about a hidden one.
+      const removedId = isProjectVisible(await getRequestVisibility(ctx), projectId)
+        ? await ctx.services.initiative.removeProject(initiativeId, projectId)
+        : null;
       const { self, ancestors } =
         await ctx.services.initiative.recomputeProgressCascade(initiativeId);
       if (removedId) {

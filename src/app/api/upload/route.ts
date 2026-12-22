@@ -6,17 +6,20 @@ import { pipeline } from 'node:stream/promises';
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { env } from '@/server/lib/env';
+import { sniffFileType } from '@/server/lib/file-signature';
 import { prisma } from '@/server/lib/prisma';
 import { readBodyCapped } from '@/server/lib/request-security';
 import { getUploadDir } from '@/server/lib/upload-dir';
 import { UUID_RE } from '@/server/lib/uuid';
-import { requireAuthContext } from '@/server/middleware/auth';
+import { isOrgAdmin, requireAuthContext } from '@/server/middleware/auth';
 import { checkFixedWindow } from '@/server/middleware/rate-limit';
 import { apiScopesAllowWrite } from '@/server/services/auth.service';
 import {
   AVATAR_EXTENSIONS,
   AVATAR_KEY_PREFIX,
+  documentKeyPrefix,
   FileService,
+  LOGO_KEY_PREFIX,
   MAX_AVATAR_SIZE,
 } from '@/server/services/file.service';
 
@@ -49,8 +52,12 @@ function getAppUrl(): string {
  *   file     - the file blob (required)
  *   issueId  - UUID of the issue to attach to (optional)
  *   projectId - UUID of the project to attach to (optional)
+ *   documentId - UUID of the document whose text gets the image (optional; needs
+ *              the right to edit it, and is read by whoever may read it)
  *   purpose  - "avatar" for a profile picture: image types only, 2 MB cap,
  *              no parent; readable by co-members of the uploader's orgs
+ *              "logo" for a workspace logo (owner/admin): same types and cap,
+ *              readable by members once it is the workspace's logo
  *
  * Returns: { id, name, url, size, mimeType }
  */
@@ -113,10 +120,16 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const isAvatar = formData.get('purpose') === 'avatar';
+  const purpose = formData.get('purpose');
+  const isLogo = purpose === 'logo';
+  if (isLogo && !isOrgAdmin(authCtx)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+  }
+  // A picture with no parent: a profile avatar or a workspace logo.
+  const isAvatar = purpose === 'avatar' || isLogo;
   if (isAvatar && file.size > MAX_AVATAR_SIZE) {
     return NextResponse.json(
-      { error: `Avatar exceeds ${MAX_AVATAR_SIZE / 1024 / 1024} MB limit` },
+      { error: `Image exceeds ${MAX_AVATAR_SIZE / 1024 / 1024} MB limit` },
       { status: 413 },
     );
   }
@@ -124,30 +137,34 @@ export async function POST(req: NextRequest) {
   const issueId = isAvatar ? null : formData.get('issueId');
   const projectId = isAvatar ? null : formData.get('projectId');
 
-  for (const parentId of [issueId, projectId]) {
+  const documentId = isAvatar ? null : formData.get('documentId');
+
+  for (const parentId of [issueId, projectId, documentId]) {
     if (parentId !== null && !(typeof parentId === 'string' && UUID_RE.test(parentId))) {
-      return NextResponse.json({ error: 'Invalid issueId or projectId' }, { status: 400 });
+      return NextResponse.json(
+        { error: 'Invalid issueId, projectId or documentId' },
+        { status: 400 },
+      );
     }
   }
 
+  // A document's file has no other parent, whose readers would then get it too.
+  if (documentId && (issueId || projectId)) {
+    return NextResponse.json({ error: 'A file has one parent' }, { status: 400 });
+  }
+
   // Verify the caller can attach to the given issue/project (parallel lookups).
-  // The issue check is the same visibility rule reads apply (private team,
-  // guest narrowing) — org membership alone let any member attach a file to a
-  // private team's issue. Projects are org-wide entities, so org is the gate.
+  // Both apply the visibility rule reads apply (private team, guest narrowing).
   const fileService = new FileService(prisma);
-  const [issueOk, projectOk] = await Promise.all([
+  const [issueOk, projectOk, documentOk] = await Promise.all([
     typeof issueId === 'string' ? fileService.canAttachToIssue(issueId, orgId, userId) : true,
-    typeof projectId === 'string'
-      ? prisma.project
-          .findUnique({
-            select: { organizationId: true },
-            where: { id: projectId },
-          })
-          .then(r => r?.organizationId === orgId)
+    typeof projectId === 'string' ? fileService.canReadProject(projectId, orgId, userId) : true,
+    typeof documentId === 'string'
+      ? fileService.canAttachToDocument(documentId, orgId, userId)
       : true,
   ]);
 
-  if (!issueOk || !projectOk) {
+  if (!(issueOk && projectOk && documentOk)) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
   }
 
@@ -166,14 +183,41 @@ export async function POST(req: NextRequest) {
   }
 
   if (isAvatar && !(AVATAR_EXTENSIONS as readonly string[]).includes(rawExt)) {
-    return NextResponse.json({ error: 'Avatar must be a PNG, JPEG, GIF or WebP' }, { status: 400 });
+    return NextResponse.json({ error: 'Image must be a PNG, JPEG, GIF or WebP' }, { status: 400 });
   }
   if (isAvatar && !file.type.startsWith('image/')) {
-    return NextResponse.json({ error: 'Avatar must be an image' }, { status: 400 });
+    return NextResponse.json({ error: 'File must be an image' }, { status: 400 });
+  }
+
+  // The name and the declared type are the client's word. A picture that isn't one
+  // would show as a broken image to everybody who sees it.
+  let storedExt = rawExt;
+  let mimeType = file.type || 'application/octet-stream';
+  if (rawExt !== 'svg') {
+    const actual = sniffFileType(new Uint8Array(await file.slice(0, 1024).arrayBuffer()));
+    if (!actual || (actual.ext === 'pdf') !== (rawExt === 'pdf')) {
+      return NextResponse.json(
+        {
+          code: 'CONTENT_MISMATCH',
+          error: `The content of this file is not ${rawExt === 'pdf' ? 'a PDF' : 'a PNG, JPEG, GIF or WebP image'}`,
+        },
+        { status: 400 },
+      );
+    }
+    // A JPEG named .png is served as what it is.
+    storedExt = actual.ext;
+    mimeType = actual.mimeType;
   }
 
   const id = randomUUID();
-  const key = `${isAvatar ? AVATAR_KEY_PREFIX : ''}${id}.${rawExt}`;
+  const prefix = isLogo
+    ? LOGO_KEY_PREFIX
+    : isAvatar
+      ? AVATAR_KEY_PREFIX
+      : typeof documentId === 'string'
+        ? documentKeyPrefix(documentId)
+        : '';
+  const key = `${prefix}${id}.${storedExt}`;
   const filePath = join(uploadDir, key);
 
   try {
@@ -213,7 +257,7 @@ export async function POST(req: NextRequest) {
   const record = await fileService.createFile(userId, {
     issueId: typeof issueId === 'string' ? issueId : undefined,
     key,
-    mimeType: file.type || 'application/octet-stream',
+    mimeType,
     name: file.name,
     projectId: typeof projectId === 'string' ? projectId : undefined,
     size: file.size,

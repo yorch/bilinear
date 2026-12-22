@@ -14,6 +14,41 @@ describe('LabelService', () => {
     // (Organization.maxLabelGroupChildren) instead of the old hardcoded
     // constant; the fixture default matches that constant.
     prisma.organization.findUnique.mockResolvedValue(TEST_ORG);
+    prisma.issueLabel.findMany.mockResolvedValue([]);
+    prisma.issueLabel.findUnique.mockResolvedValue(TEST_LABEL);
+  });
+
+  describe('names', () => {
+    const input = { color: '#ef4444', name: ' BUG ', teamId: TEST_TEAM.id };
+
+    it('refuses a name already used in the team or the workspace, whatever its case', async () => {
+      prisma.issueLabel.findMany.mockResolvedValue([{ name: 'Bug', teamId: null }]);
+
+      await expect(service.create(TEST_ORG.id, TEST_USER.id, input)).rejects.toThrow(
+        'The workspace already has a label named "Bug"',
+      );
+      expect(prisma.issueLabel.findMany.mock.calls[0][0].where.OR).toEqual([
+        { teamId: TEST_TEAM.id },
+        { teamId: null },
+      ]);
+      expect(prisma.issueLabel.create).not.toHaveBeenCalled();
+    });
+
+    it('lets a label that already shares its name be edited, but not renamed onto another', async () => {
+      prisma.issueLabel.findUnique.mockResolvedValue({ name: 'Bug', teamId: null });
+      prisma.issueLabel.findMany.mockResolvedValue([
+        { name: 'bug', teamId: null },
+        { name: 'Chore', teamId: null },
+      ]);
+      prisma.issueLabel.update.mockResolvedValue(TEST_LABEL);
+
+      await service.update(TEST_LABEL.id, TEST_ORG.id, { color: '#22c55e', name: 'Bug' });
+      expect(prisma.issueLabel.update).toHaveBeenCalledTimes(1);
+      await expect(service.update(TEST_LABEL.id, TEST_ORG.id, { name: 'chore' })).rejects.toThrow(
+        'already has a label named "Chore"',
+      );
+      expect(prisma.issueLabel.update).toHaveBeenCalledTimes(1);
+    });
   });
 
   describe('create', () => {

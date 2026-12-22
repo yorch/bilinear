@@ -13,8 +13,9 @@ const USER_ID = '00000000-0000-0000-0000-000000000010';
 const USER_2_ID = '00000000-0000-0000-0000-000000000011';
 const TEAM_ID = '00000000-0000-0000-0000-000000000100';
 const DOC_ID = '00000000-0000-0000-0000-000000000200';
-const SCOPE = { hiddenTeamIds: [] as string[], orgId: ORG_ID };
+const SCOPE = { hiddenProjectIds: [] as string[], hiddenTeamIds: [] as string[], orgId: ORG_ID };
 const HIDDEN_TEAM = '00000000-0000-0000-0000-000000000666';
+const LOCKED_OUT = { ...SCOPE, hiddenTeamIds: [HIDDEN_TEAM] };
 
 const TEST_DOC = {
   archivedAt: null,
@@ -63,7 +64,7 @@ describe('DocumentService', () => {
   describe('findByOrg', () => {
     it('queries by org with no filters', async () => {
       prisma.document.findMany.mockResolvedValue([TEST_DOC]);
-      const result = await service.findByOrg(ORG_ID, {});
+      const result = await service.findByOrg(SCOPE, {});
       expect(result).toEqual([TEST_DOC]);
       expect(prisma.document.findMany).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -77,7 +78,7 @@ describe('DocumentService', () => {
 
     it('applies teamId filter when provided', async () => {
       prisma.document.findMany.mockResolvedValue([TEST_DOC]);
-      await service.findByOrg(ORG_ID, { teamId: TEAM_ID });
+      await service.findByOrg(SCOPE, { teamId: TEAM_ID });
       expect(prisma.document.findMany).toHaveBeenCalledWith(
         expect.objectContaining({
           where: expect.objectContaining({ teamId: TEAM_ID }),
@@ -88,7 +89,7 @@ describe('DocumentService', () => {
     it('applies projectId filter when provided', async () => {
       const PROJECT_ID = '00000000-0000-0000-0000-000000000300';
       prisma.document.findMany.mockResolvedValue([]);
-      await service.findByOrg(ORG_ID, { projectId: PROJECT_ID });
+      await service.findByOrg(SCOPE, { projectId: PROJECT_ID });
       expect(prisma.document.findMany).toHaveBeenCalledWith(
         expect.objectContaining({
           where: expect.objectContaining({ projectId: PROJECT_ID }),
@@ -100,7 +101,7 @@ describe('DocumentService', () => {
   describe('create', () => {
     it('creates a document with the given input', async () => {
       prisma.document.create.mockResolvedValue(TEST_DOC);
-      const result = await service.create(ORG_ID, USER_ID, {
+      const result = await service.create(SCOPE, USER_ID, {
         teamId: TEAM_ID,
         title: 'My Doc',
       });
@@ -118,7 +119,7 @@ describe('DocumentService', () => {
     it('supports optional id, content, icon, parentId, projectId', async () => {
       const CUSTOM_ID = '00000000-0000-0000-0000-000000000999';
       prisma.document.create.mockResolvedValue({ ...TEST_DOC, id: CUSTOM_ID });
-      await service.create(ORG_ID, USER_ID, {
+      await service.create(SCOPE, USER_ID, {
         content: '<p>Hello</p>',
         icon: '📄',
         id: CUSTOM_ID,
@@ -144,6 +145,26 @@ describe('DocumentService', () => {
         data: { title: 'Updated Title' },
         where: { id: DOC_ID },
       });
+    });
+
+    it('merges content that started from an older text, under the row lock', async () => {
+      prisma.document.findUnique.mockResolvedValue({
+        content: '<p>one</p><p>two</p><p>theirs</p>',
+      });
+      await service.update(
+        DOC_ID,
+        { content: '<p>one, mine</p><p>two</p>', contentBase: '<p>one</p><p>two</p>' },
+        SCOPE,
+      );
+      expect(prisma.document.update).toHaveBeenCalledWith({
+        data: { content: '<p>one, mine</p><p>two</p><p>theirs</p>' },
+        where: { id: DOC_ID },
+      });
+      const [lock] = prisma.$queryRaw.mock.calls[0];
+      expect(Array.from(lock as string[]).join('')).toContain('FOR UPDATE');
+      expect(prisma.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
+        prisma.document.findUnique.mock.invocationCallOrder[0],
+      );
     });
 
     it('can clear parentId by setting it to null', async () => {
@@ -183,7 +204,7 @@ describe('DocumentService', () => {
   describe('findByOrg includeArchived', () => {
     it('omits the archivedAt filter only when includeArchived is set', async () => {
       prisma.document.findMany.mockResolvedValue([]);
-      await service.findByOrg(ORG_ID, { includeArchived: true });
+      await service.findByOrg(SCOPE, { includeArchived: true });
       const where = (prisma.document.findMany.mock.calls[0] as [{ where: object }])[0].where;
       expect(where).not.toHaveProperty('archivedAt');
     });
@@ -214,18 +235,16 @@ describe('DocumentService', () => {
   describe('visibility (private teams)', () => {
     it('findByOrg excludes hidden-team rows but admits workspace-scoped (teamId null) rows', async () => {
       prisma.document.findMany.mockResolvedValue([]);
-      await service.findByOrg(ORG_ID, { includeArchived: true }, [HIDDEN_TEAM]);
+      await service.findByOrg(LOCKED_OUT, { includeArchived: true });
       const where = (prisma.document.findMany.mock.calls[0] as [{ where: object }])[0].where;
       expect(where).toMatchObject({
-        OR: [{ teamId: null }, { teamId: { notIn: [HIDDEN_TEAM] } }],
+        AND: [{ OR: [{ teamId: null }, { teamId: { notIn: [HIDDEN_TEAM] } }] }],
       });
     });
 
     it('findVisibleById hides a hidden-team doc and a cross-org doc', async () => {
       prisma.document.findUnique.mockResolvedValue({ ...TEST_DOC, teamId: HIDDEN_TEAM });
-      expect(
-        await service.findVisibleById(DOC_ID, { hiddenTeamIds: [HIDDEN_TEAM], orgId: ORG_ID }),
-      ).toBeNull();
+      expect(await service.findVisibleById(DOC_ID, LOCKED_OUT)).toBeNull();
       prisma.document.findUnique.mockResolvedValue({ ...TEST_DOC, organizationId: 'other' });
       expect(await service.findVisibleById(DOC_ID, SCOPE)).toBeNull();
       prisma.document.findUnique.mockResolvedValue(TEST_DOC);
@@ -234,12 +253,12 @@ describe('DocumentService', () => {
 
     it('create refuses a hidden team and a team from another org', async () => {
       await expect(
-        service.create(ORG_ID, USER_ID, { teamId: HIDDEN_TEAM, title: 'x' }, [HIDDEN_TEAM]),
+        service.create(LOCKED_OUT, USER_ID, { teamId: HIDDEN_TEAM, title: 'x' }),
       ).rejects.toThrow(DocumentNotFoundError);
       prisma.team.findUnique.mockResolvedValue({ organizationId: 'other' });
-      await expect(
-        service.create(ORG_ID, USER_ID, { teamId: TEAM_ID, title: 'x' }),
-      ).rejects.toThrow(DocumentNotFoundError);
+      await expect(service.create(SCOPE, USER_ID, { teamId: TEAM_ID, title: 'x' })).rejects.toThrow(
+        DocumentNotFoundError,
+      );
       expect(prisma.document.create).not.toHaveBeenCalled();
     });
   });
@@ -282,9 +301,9 @@ describe('DocumentService', () => {
 
     it('rejects a parent living in a hidden private team', async () => {
       tree([node(A, null), node(B, null, HIDDEN_TEAM)]);
-      await expect(
-        service.update(A, { parentId: B }, { hiddenTeamIds: [HIDDEN_TEAM], orgId: ORG_ID }),
-      ).rejects.toThrow(DocumentInvalidParentError);
+      await expect(service.update(A, { parentId: B }, LOCKED_OUT)).rejects.toThrow(
+        DocumentInvalidParentError,
+      );
     });
 
     it('rejects a parent from a different team', async () => {
@@ -304,7 +323,7 @@ describe('DocumentService', () => {
     it('validates the parent on create too', async () => {
       tree([node(B, null, HIDDEN_TEAM)]);
       await expect(
-        service.create(ORG_ID, USER_ID, { parentId: B, teamId: TEAM_ID, title: 'x' }),
+        service.create(SCOPE, USER_ID, { parentId: B, teamId: TEAM_ID, title: 'x' }),
       ).rejects.toThrow(DocumentInvalidParentError);
       expect(prisma.document.create).not.toHaveBeenCalled();
     });
@@ -377,7 +396,7 @@ describe('DocumentService', () => {
   describe('field validation', () => {
     it('rejects an over-long title as a validation error, not a database error', async () => {
       await expect(
-        service.create(ORG_ID, USER_ID, { teamId: TEAM_ID, title: 'x'.repeat(256) }),
+        service.create(SCOPE, USER_ID, { teamId: TEAM_ID, title: 'x'.repeat(256) }),
       ).rejects.toThrow(DocumentValidationError);
       await expect(service.update(DOC_ID, { title: 'x'.repeat(256) }, SCOPE)).rejects.toThrow(
         DocumentValidationError,

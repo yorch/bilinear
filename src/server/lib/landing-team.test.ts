@@ -9,11 +9,16 @@ const teams = [
 
 describe('pickLandingTeamKey', () => {
   it('skips an older private team the viewer is not in', () => {
-    expect(pickLandingTeamKey(teams, false)).toBe('ENG');
+    expect(pickLandingTeamKey(teams.slice(0, 2), false)).toBe('ENG');
   });
 
-  it('lets org admins land on the oldest team even when private', () => {
-    expect(pickLandingTeamKey(teams, true)).toBe('SEC');
+  it('prefers a team the viewer is on to an older one they can only read', () => {
+    expect(pickLandingTeamKey(teams, false)).toBe('OPS');
+    expect(pickLandingTeamKey(teams, true)).toBe('OPS');
+  });
+
+  it('lets org admins on no team land on the oldest even when private', () => {
+    expect(pickLandingTeamKey(teams.slice(0, 2), true)).toBe('SEC');
   });
 
   it('accepts a private team the viewer belongs to', () => {

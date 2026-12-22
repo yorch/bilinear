@@ -4,8 +4,6 @@ import {
   requireAuth,
   requireIssueAccessNotGuestOrOwn,
   requireOrgRole,
-  requireTeamMember,
-  requireTeamMemberNotGuest,
 } from '../../middleware/auth';
 import type {
   CustomFieldDefinitionCreateInput,
@@ -13,6 +11,7 @@ import type {
   CustomFieldValueInput,
 } from '../../services/custom-field.service';
 import type { GraphQLContext } from '../context';
+import { requireIssueReader, requireTeamConfigAccess, requireTeamReader } from '../team-access';
 import { mapServiceError } from '../types/errors';
 
 /** GraphQL input — `teamId` may be null for workspace-scoped definitions. */
@@ -37,7 +36,7 @@ const CUSTOM_FIELD_ERRORS = {
   NOT_FOUND: ['CustomFieldDefinitionNotFoundError'],
 } as const;
 
-/** `write` also refuses team guests: definitions are team configuration. */
+/** `write` also refuses guests: definitions are team configuration. */
 async function loadDefinition(
   id: string,
   ctx: GraphQLContext,
@@ -54,8 +53,11 @@ async function loadDefinition(
     // Workspace-scoped: only owners/admins can manage.
     requireOrgRole(ctx, ['owner', 'admin']);
   } else {
-    const guard = access === 'write' ? requireTeamMemberNotGuest : requireTeamMember;
-    await guard(ctx.prisma, existing.teamId, ctx.userId, ctx.orgId);
+    if (access === 'write') {
+      await requireTeamConfigAccess(ctx, existing.teamId);
+    } else {
+      await requireTeamReader(ctx, existing.teamId);
+    }
   }
   return existing;
 }
@@ -124,7 +126,7 @@ export const customFieldResolvers = {
         // Workspace-scoped: owner/admin only — these fields show on every team.
         requireOrgRole(ctx, ['owner', 'admin']);
       } else {
-        await requireTeamMemberNotGuest(ctx.prisma, input.teamId, ctx.userId, ctx.orgId);
+        await requireTeamConfigAccess(ctx, input.teamId);
         const team = await ctx.services.team.findById(input.teamId);
         if (!team || team.organizationId !== ctx.orgId) {
           throw new GraphQLError('Team not found', {
@@ -242,7 +244,7 @@ export const customFieldResolvers = {
       ctx: GraphQLContext,
     ) => {
       requireAuth(ctx);
-      await requireTeamMember(ctx.prisma, teamId, ctx.userId, ctx.orgId);
+      await requireTeamReader(ctx, teamId);
       return ctx.services.customField.findDefinitionsByTeamId(teamId, includeArchived ?? false);
     },
     customFieldValuesForIssue: async (
@@ -257,7 +259,7 @@ export const customFieldResolvers = {
           extensions: { code: 'NOT_FOUND' },
         });
       }
-      await requireIssueAccessNotGuestOrOwn(ctx.prisma, issue, ctx.userId, ctx.orgId);
+      await requireIssueReader(ctx, issue);
       return ctx.services.customField.findValuesByIssueIds([issueId]);
     },
     workspaceCustomFieldDefinitions: async (

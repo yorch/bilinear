@@ -6,11 +6,19 @@ export const AUDIT_ACTIONS = [
   'api_key.created',
   'api_key.revoked',
   'audit_log.exported',
+  'automation.created',
+  'automation.deleted',
+  'automation.disabled',
+  'automation.enabled',
+  'automation.updated',
   'auth.login',
-  'auth.login_failed',
   'auth.logout',
   'github.webhook_secret_revealed',
   'github.webhook_secret_rotated',
+  'impersonation.action',
+  'impersonation.ended',
+  'impersonation.started',
+  'import.completed',
   'issue.archived',
   'issue.bulk_updated',
   'issue.created',
@@ -21,20 +29,25 @@ export const AUDIT_ACTIONS = [
   'member.left',
   'member.removed',
   'member.role_changed',
-  'project.created',
-  'project.deleted',
+  'organization.updated',
   'saml.configured',
   'saml.disabled',
   'saml.enabled',
+  'scim.group_created',
+  'scim.group_deleted',
+  'scim.group_updated',
   'scim.token_created',
   'scim.token_revoked',
+  'scim.user_deprovisioned',
+  'scim.user_provisioned',
+  'scim.user_updated',
   'settings.config_changed',
-  'settings.security_changed',
   'team.created',
   'team.deleted',
   'webhook.archived',
   'webhook.created',
   'webhook.deleted',
+  'webhook.redelivered',
   'webhook.secret_rotated',
   'webhook.tested',
   'webhook.updated',
@@ -78,10 +91,56 @@ export function auditResourceLabel(
     translated === key
       ? resourceType.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/^./, c => c.toUpperCase())
       : translated;
-  if (!resourceId) {
+  // A setting's resource id is whom it applies to; which one is in the detail line.
+  if (!resourceId || resourceType === 'Setting') {
     return { id: null, type };
   }
   return { id: resolveName?.(resourceType, resourceId) ?? resourceId.slice(0, 8), type };
+}
+
+/**
+ * One line under the action for the rows whose label alone hides what happened:
+ * which settings changed, and what a platform admin did while impersonating.
+ */
+export function auditDetail(
+  t: (key: string, params?: Record<string, string | number>) => string,
+  action: string,
+  metadata: Record<string, unknown> | null | undefined,
+): string | null {
+  const strings = (value: unknown): string[] =>
+    Array.isArray(value) ? value.filter(v => typeof v === 'string') : [];
+  if (action === 'impersonation.action') {
+    const operations = strings(metadata?.operations).join(', ');
+    return operations && metadata?.failed === true
+      ? t('settings.auditLog.detail.failed', { operations })
+      : operations || null;
+  }
+  if (action === 'settings.config_changed' && typeof metadata?.key === 'string') {
+    const show = (value: unknown) =>
+      value === null || value === undefined
+        ? t('settings.auditLog.detail.unset')
+        : typeof value === 'string'
+          ? value
+          : JSON.stringify(value);
+    return `${metadata.key}: ${show(metadata.previousValue)} → ${show(metadata.value)}`;
+  }
+  const changed = strings(metadata?.changed).map(field => {
+    const key = `settings.auditLog.detail.fields.${field}`;
+    const label = t(key);
+    return label === key ? field : label;
+  });
+  return changed.length > 0
+    ? t('settings.auditLog.detail.changed', { fields: changed.join(', ') })
+    : null;
+}
+
+/** The platform admin behind an impersonated session's row; the row's user is who they acted as. */
+export function auditImpersonator(
+  action: string,
+  metadata: Record<string, unknown> | null | undefined,
+): string | null {
+  const name = action.startsWith('impersonation.') ? metadata?.impersonatorName : null;
+  return typeof name === 'string' && name ? name : null;
 }
 
 export interface AuditNameLookups {
@@ -90,10 +149,10 @@ export interface AuditNameLookups {
 }
 
 /**
- * Best human name for an audit row's resource. Members and teams come from the
- * client stores; a webhook has no store, but every webhook audit row records
- * its `name` in metadata (which also survives the webhook being deleted).
- * Null when nothing resolves, so the caller falls back to the short id.
+ * Best human name for an audit row's resource: the client stores' current name
+ * for members and teams, else the `name` the entry recorded, which also survives
+ * the thing being deleted. Null when nothing resolves, so the caller falls back
+ * to the short id.
  */
 export function resolveAuditResourceName(
   type: string,
@@ -101,17 +160,14 @@ export function resolveAuditResourceName(
   metadata: Record<string, unknown> | null | undefined,
   lookups: AuditNameLookups,
 ): string | null {
-  if (type === 'Team') {
-    return lookups.team(id);
-  }
-  if (type === 'OrganizationMember') {
-    return lookups.member(id);
-  }
-  if (type === 'Webhook') {
-    const name = metadata?.name;
-    return typeof name === 'string' && name.trim() ? name : null;
-  }
-  return null;
+  const found =
+    type === 'Team'
+      ? lookups.team(id)
+      : type === 'OrganizationMember' || type === 'User'
+        ? lookups.member(id)
+        : null;
+  const recorded = metadata?.name;
+  return found ?? (typeof recorded === 'string' && recorded.trim() ? recorded : null);
 }
 
 /** `YYYY-MM-DD` (a date input value) -> ISO instant at the start of that local day. */

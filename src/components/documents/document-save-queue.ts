@@ -103,11 +103,16 @@ export function createSaveQueue({ delayMs = 1000, onStatus, send }: SaveQueueOpt
     },
     /**
      * True while the field has a local edit the store has not caught up with:
-     * waiting on the debounce timer OR already sent and unacknowledged. A store
+     * waiting on the debounce timer, already sent and unacknowledged, or refused
+     * and up for a retry. A store
      * echo of an older save must not overwrite the textarea while this holds.
      */
     isDirty(field: SaveField) {
-      return timers[field] !== undefined || (inFlightByField[field] ?? 0) > 0;
+      return (
+        timers[field] !== undefined ||
+        (inFlightByField[field] ?? 0) > 0 ||
+        failedValues[field] !== undefined
+      );
     },
     /** Re-send every field whose last save failed. */
     retry() {

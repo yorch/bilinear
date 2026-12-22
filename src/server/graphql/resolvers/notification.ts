@@ -6,6 +6,7 @@ import { clampLimit } from '../../lib/pagination';
 import { requireAuth, requireIssueAccessNotGuestOrOwn } from '../../middleware/auth';
 import type { GraphQLContext } from '../context';
 import { getRequestVisibility } from '../request-visibility';
+import { requireIssueReader } from '../team-access';
 
 /** Shared tail of the single-row notification mutations: SyncAction + NOT_FOUND remap. */
 async function runOwnedNotificationMutation(
@@ -38,10 +39,21 @@ export const notificationResolvers = {
 
       await ctx.services.notification.markAllRead(ctx.userId, ctx.orgId);
 
-      // markAllRead is user-scoped and doesn't require cross-client broadcast;
-      // return current org sync cursor instead of creating a spurious SyncAction.
+      // The service announces the rows it changed; hand back the org's cursor.
       const lastSyncId = await ctx.services.sync.getLastSyncId(ctx.orgId);
 
+      return { lastSyncId: lastSyncId.toString(), success: true };
+    },
+
+    notificationMarkIssueRead: async (
+      _parent: unknown,
+      { issueId }: { issueId: string },
+      ctx: GraphQLContext,
+    ) => {
+      requireAuth(ctx);
+      // Only ever touches the caller's own rows, so the issue itself is not checked.
+      await ctx.services.notification.markIssueRead(ctx.userId, ctx.orgId, issueId);
+      const lastSyncId = await ctx.services.sync.getLastSyncId(ctx.orgId);
       return { lastSyncId: lastSyncId.toString(), success: true };
     },
 
@@ -217,7 +229,7 @@ export const notificationResolvers = {
           extensions: { code: 'NOT_FOUND' },
         });
       }
-      await requireIssueAccessNotGuestOrOwn(ctx.prisma, issue, ctx.userId, ctx.orgId);
+      await requireIssueReader(ctx, issue);
 
       return ctx.services.notification.isSubscribed(ctx.userId, issueId);
     },

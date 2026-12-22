@@ -2,7 +2,7 @@
 
 import { Link2 } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { CreateIssueInput } from '@/components/issues/create-issue-modal';
 import { IssueLink } from '@/components/issues/issue-link';
 import { IssuePicker } from '@/components/issues/issue-picker';
@@ -42,9 +42,13 @@ function getStateCategoryLabels(t: ReturnType<typeof useTranslations>): Record<s
 
 interface SubIssueListProps {
   parentIssueId: string;
+  readOnly?: boolean;
 }
 
-export const SubIssueList = observer(function SubIssueList({ parentIssueId }: SubIssueListProps) {
+export const SubIssueList = observer(function SubIssueList({
+  parentIssueId,
+  readOnly = false,
+}: SubIssueListProps) {
   const t = useTranslations();
   const STATE_CATEGORY_LABELS = useMemo(() => getStateCategoryLabels(t), [t]);
   const { issueStore, teamStore, workflowStateStore } = useStore();
@@ -74,7 +78,7 @@ export const SubIssueList = observer(function SubIssueList({ parentIssueId }: Su
   // valid — re-parenting a grandchild up to this issue is a legitimate move.
   //
   // Neither this nor the grouping below is memoized on `pool.size`: re-parenting,
-  // a status change and the temp-row -> server-row swap all leave the size alone.
+  // a status change and an optimistic row being confirmed all leave the size alone.
   // observer() re-renders on the rows read here, and one pass over the pool is cheap.
   const unlinkable = new Set<string>([parentIssueId]);
   let cursor = parentIssue?.parentId ?? null;
@@ -127,6 +131,7 @@ export const SubIssueList = observer(function SubIssueList({ parentIssueId }: Su
     <div>
       <SectionHeader
         action={
+          !readOnly &&
           !showCreateForm && (
             <>
               <IssuePicker
@@ -266,6 +271,9 @@ function CreateSubIssueForm({
   const [title, setTitle] = useState('');
   const inputRef = useRef<HTMLInputElement>(null);
 
+  // Without focus here, the title is typed into the page and fires its shortcuts.
+  useEffect(() => inputRef.current?.focus(), []);
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!title.trim()) {
@@ -281,7 +289,9 @@ function CreateSubIssueForm({
       projectId: parentProjectId ?? undefined,
       title: title.trim(),
     });
-    onClose();
+    // Stays open: sub-issues are usually added several at a time.
+    setTitle('');
+    inputRef.current?.focus();
   };
 
   return (
@@ -290,6 +300,7 @@ function CreateSubIssueForm({
       onSubmit={handleSubmit}
     >
       <input
+        aria-label={t('issueDetail.subIssues.titlePlaceholder')}
         className="flex-1 bg-transparent text-sm text-foreground placeholder:text-muted-foreground outline-none"
         onChange={e => setTitle(e.target.value)}
         onKeyDown={e => {

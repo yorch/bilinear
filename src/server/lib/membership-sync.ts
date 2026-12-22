@@ -1,4 +1,9 @@
-import type { OrganizationMember, OrganizationRole, PrismaClient } from '../../generated/prisma';
+import type {
+  OrganizationMember,
+  OrganizationRole,
+  PrismaClient,
+  TeamMembership,
+} from '../../generated/prisma';
 import { Prisma } from '../../generated/prisma';
 import type { SyncActionType, SyncService } from '../services/sync.service';
 import { USER_SYNC_OMIT } from '../services/sync.service';
@@ -122,6 +127,17 @@ export async function announceJoin(
     await sync.createSyncAction(orgId, 'I', 'User', user.id, user);
   }
   return emitMembership(sync, orgId, 'I', membership);
+}
+
+/** Announce new team memberships. After `announceJoin` when the person is new to the org too. */
+export async function announceTeamJoins(
+  sync: MembershipSyncEmitter,
+  orgId: string,
+  teamMemberships: TeamMembership[],
+): Promise<void> {
+  for (const row of teamMemberships) {
+    await sync.createSyncAction(orgId, 'I', 'TeamMembership', row.id, row);
+  }
 }
 
 /**

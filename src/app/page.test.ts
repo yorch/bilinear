@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
   claim: null as Record<string, string | null> | null,
+  findSuspendedOrgKey: vi.fn(),
   findUsableMembership: vi.fn(),
   gate: vi.fn(),
   getOrganizationForUser: vi.fn(),
@@ -15,6 +16,7 @@ vi.mock('../server/lib/prisma', () => ({ prisma: {} }));
 vi.mock('@/server/lib/session-claim', () => ({ readSessionClaim: async () => h.claim }));
 vi.mock('@/server/services/user.service', () => ({
   UserService: class {
+    findSuspendedOrgKey = h.findSuspendedOrgKey;
     findSsoGate = h.gate;
     findUsableMembership = h.findUsableMembership;
     getOrganizationForUser = h.getOrganizationForUser;
@@ -30,6 +32,12 @@ describe('RootPage', () => {
     h.findUsableMembership.mockResolvedValue(null);
     h.getOrganizationForUser.mockResolvedValue(null);
     h.gate.mockResolvedValue(null);
+    h.findSuspendedOrgKey.mockResolvedValue(null);
+  });
+
+  it('says the only workspace is suspended rather than offering to create one', async () => {
+    h.findSuspendedOrgKey.mockResolvedValue('acme');
+    await expect(RootPage()).rejects.toThrow('REDIRECT:/no-access?workspace=acme');
   });
 
   it('falls back to a workspace that still opens', async () => {

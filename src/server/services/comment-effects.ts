@@ -29,20 +29,23 @@ export async function announceComment(
   const { comment, orgId, teamId } = params;
   const sync = await deps.sync.createSyncAction(orgId, 'I', 'Comment', comment.id, comment);
 
-  const subscriberResult = await deps.notification
-    .notifyCommentSubscribers(orgId, comment.issueId, comment.authorId, comment.id)
-    .catch(err => {
-      log.error({ err }, 'Failed to notify comment subscribers');
-      return undefined;
-    });
-  notifyMentioned(deps, {
+  // Mentions first: someone @mentioned who also follows the issue is told about
+  // the mention, not about "a comment".
+  const mentioned = await notifyMentioned(deps, {
     comment,
     mentionedUserIds: mentionedUserIds(comment),
     orgId,
-    // The reply target already got an ISSUE_COMMENTED row above.
-    skipUserIds: subscriberResult?.replyToUserId ? [subscriberResult.replyToUserId] : [],
-    teamId,
   });
+  await deps.notification
+    .notifyCommentSubscribers(
+      orgId,
+      comment.issueId,
+      comment.authorId,
+      comment.id,
+      excerptOf(comment),
+      mentioned,
+    )
+    .catch(err => log.error({ err }, 'Failed to notify comment subscribers'));
 
   void deps.webhook
     .dispatchEvent(orgId, 'comment.created', comment, teamId)
@@ -50,25 +53,30 @@ export async function announceComment(
   return sync;
 }
 
-/** Fire-and-forget @mention notifications for a comment. */
-export function notifyMentioned(
+function excerptOf(comment: Comment): string | undefined {
+  return htmlExcerpt(comment.body, EXCERPT_LENGTH) || undefined;
+}
+
+/** @mention notifications for a comment. Never rejects; returns who was told. */
+export async function notifyMentioned(
   deps: Pick<CommentEffectsDeps, 'notification'>,
-  params: {
-    comment: Comment;
-    includeSubscribers?: boolean;
-    mentionedUserIds: string[];
-    orgId: string;
-    skipUserIds?: string[];
-    teamId: string;
-  },
-): void {
-  const { comment, ...rest } = params;
-  void deps.notification
-    .notifyMentions({
-      ...rest,
+  params: { comment: Comment; mentionedUserIds: string[]; orgId: string },
+): Promise<string[]> {
+  const { comment, mentionedUserIds, orgId } = params;
+  if (mentionedUserIds.length === 0) {
+    return [];
+  }
+  try {
+    return await deps.notification.notifyMentions({
       actorId: comment.authorId,
-      excerpt: htmlExcerpt(comment.body, EXCERPT_LENGTH) || undefined,
+      commentId: comment.id,
+      excerpt: excerptOf(comment),
       issueId: comment.issueId,
-    })
-    .catch(err => log.error({ err }, 'Failed to create mention notifications'));
+      mentionedUserIds,
+      orgId,
+    });
+  } catch (err) {
+    log.error({ err }, 'Failed to create mention notifications');
+    return [];
+  }
 }

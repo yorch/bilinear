@@ -15,7 +15,7 @@ import {
 import { observer } from 'mobx-react-lite';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   type InboxLane,
   partitionByLane,
@@ -43,6 +43,7 @@ import { PageHeader, Toolbar } from '@/components/ui/page-header';
 import { SelectPopover } from '@/components/ui/select-popover';
 import { RowsSkeleton } from '@/components/ui/skeleton';
 import { useFormatters } from '@/hooks/use-formatters';
+import { useHotkeys } from '@/hooks/use-hotkeys';
 import { useTranslations } from '@/hooks/use-translations';
 import type { DBNotification } from '@/lib/db';
 import { gql, gqlMutate } from '@/lib/graphql';
@@ -117,12 +118,15 @@ function getNotificationIcon(type: string) {
   }
 }
 
-function getNotificationLabelKey(type: string): string {
+function getNotificationLabelKey({ data, issueId, type }: DBNotification): string {
   switch (type) {
     case 'ISSUE_ASSIGNED':
       return 'notifications.labels.issueAssigned';
     case 'ISSUE_MENTIONED':
-      return 'notifications.labels.issueMentioned';
+      // A mention outside an issue is one in a document.
+      return !issueId && (data as { documentId?: unknown } | null)?.documentId
+        ? 'notifications.labels.documentMentioned'
+        : 'notifications.labels.issueMentioned';
     case 'ISSUE_COMMENTED':
       return 'notifications.labels.issueCommented';
     case 'ISSUE_STATUS_CHANGED':
@@ -175,6 +179,9 @@ const NotificationItem = observer(function NotificationItem({
   const actor = actorId ? userStore.findById(actorId) : null;
   const snoozed = isSnoozed(notification);
   const isReminder = type === 'REMINDER';
+  const labelKey = getNotificationLabelKey(notification);
+  const rawExcerpt = (notification.data as { excerpt?: unknown } | null)?.excerpt;
+  const excerpt = typeof rawExcerpt === 'string' ? rawExcerpt : '';
   const remindAt = isReminder ? reminderTime(notification) : null;
   const dataIssueId = (notification.data as { issueId?: unknown } | null)?.issueId;
   const target = resolveNotificationTarget(
@@ -219,14 +226,15 @@ const NotificationItem = observer(function NotificationItem({
         <p className="text-xs text-muted-foreground">
           {actor && !isReminder
             ? t('notifications.actorDidThing', {
-                action: t(getNotificationLabelKey(type)).toLowerCase(),
+                action: t(labelKey).toLowerCase(),
                 name: actor.displayName,
               })
-            : t(getNotificationLabelKey(type))}
+            : t(labelKey)}
         </p>
         {target ? (
           <Link
             className="mt-0.5 flex min-w-0 items-baseline gap-2 text-sm hover:underline"
+            data-inbox-link={id}
             href={target.href}
             // Following the notification is reading it. Without this the row
             // stayed unread after the user had opened the issue, and they had
@@ -250,6 +258,9 @@ const NotificationItem = observer(function NotificationItem({
                 : target.title || t('notifications.openLink')}
             </span>
           </Link>
+        ) : null}
+        {excerpt ? (
+          <p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">{excerpt}</p>
         ) : null}
         {remindAt ? (
           <p className="mt-0.5 text-xs text-muted-foreground">
@@ -357,6 +368,9 @@ const NotificationItem = observer(function NotificationItem({
 /** Which slice of the inbox the list is showing. */
 type InboxTab = 'all' | 'snoozed' | 'unread';
 
+/** Where the visitor left the inbox, so that J and K go on from there on return. */
+let lastOpened: { id: string; index: number } | null = null;
+
 export const NotificationInbox = observer(function NotificationInbox() {
   const store = useStore();
   const { notificationStore } = store;
@@ -364,17 +378,14 @@ export const NotificationInbox = observer(function NotificationInbox() {
   const { workspace } = useParams<{ workspace: string }>();
 
   const [tab, setTab] = useState<InboxTab>('all');
-  // Priority vs Other. Starts on Priority (SSR-safe) and adopts the last-used
-  // lane once mounted, so the hydration markup never depends on storage.
+  // Priority vs Other. Starts on Priority (SSR-safe); the lane to open on is
+  // picked once, below, when the rows are in.
   const [lane, setLaneState] = useState<InboxLane>('priority');
+  const lanePickedRef = useRef(false);
+  const listRef = useRef<HTMLDivElement>(null);
   const viewerId = store.userStore.currentUserId;
-  useEffect(() => {
-    const stored = readStoredLane(viewerId);
-    if (stored) {
-      setLaneState(stored);
-    }
-  }, [viewerId]);
   const setLane = (next: InboxLane) => {
+    lanePickedRef.current = true;
     setLaneState(next);
     writeStoredLane(next, viewerId);
   };
@@ -444,9 +455,7 @@ export const NotificationInbox = observer(function NotificationInbox() {
 
   // The shell's `useNotificationSync` already fetches on mount, on focus and
   // every minute, so the Inbox only reads the store (a second fetch here just
-  // doubled the request on every visit). New notifications do NOT arrive over
-  // WebSocket: a notification belongs to one recipient and SyncActions
-  // broadcast org-wide. A rejected first read must not render "You're all
+  // doubled the request on every visit). A rejected first read must not render "You're all
   // caught up" while assigned issues and @mentions are silently invisible.
   const loading = notificationStore.loadState === 'idle';
   const loadError = notificationStore.loadState === 'error';
@@ -551,6 +560,47 @@ export const NotificationInbox = observer(function NotificationInbox() {
     other: serverLane.other ?? pooledLaneUnread.other,
     priority: serverLane.priority ?? pooledLaneUnread.priority,
   };
+  // Open on the last-used lane unless that one has nothing to show and the other
+  // does. Once per visit: reading the last row of a lane must not flip it.
+  const loaded = notificationStore.loadState === 'loaded';
+  useEffect(() => {
+    if (!loaded || !viewerId || lanePickedRef.current) {
+      return;
+    }
+    lanePickedRef.current = true;
+    const preferred = readStoredLane(viewerId) ?? 'priority';
+    const other: InboxLane = preferred === 'priority' ? 'other' : 'priority';
+    const empty = (l: InboxLane) => laneUnread[l] === 0 && activeByLane[l].length === 0;
+    const useOther =
+      (laneUnread[preferred] === 0 && laneUnread[other] > 0) || (empty(preferred) && !empty(other));
+    setLaneState(useOther ? other : preferred);
+  });
+
+  // J / K move focus between the rows' links, so Enter opens one natively.
+  const moveFocus = (step: 1 | -1) => {
+    const links = [...(listRef.current?.querySelectorAll<HTMLElement>('[data-inbox-link]') ?? [])];
+    const at = links.indexOf(document.activeElement as HTMLElement);
+    let next = at === -1 ? (step === 1 ? 0 : links.length - 1) : at + step;
+    if (at === -1 && lastOpened) {
+      // A row that was opened is read now, so it has usually left its place to
+      // the row that came after it.
+      const { id, index } = lastOpened;
+      const stayed = links[index]?.dataset.inboxLink === id;
+      next = Math.min(step === 1 && !stayed ? index : index + step, links.length - 1);
+      lastOpened = null;
+    }
+    links[Math.max(0, next)]?.focus();
+  };
+  const rememberOpened = (e: React.MouseEvent) => {
+    const link = (e.target as Element).closest<HTMLElement>('[data-inbox-link]');
+    if (link) {
+      const links = [...(listRef.current?.querySelectorAll('[data-inbox-link]') ?? [])];
+      lastOpened = { id: link.dataset.inboxLink ?? '', index: links.indexOf(link) };
+    }
+  };
+  useHotkeys('j', () => moveFocus(1), { skipUnderOverlay: true });
+  useHotkeys('k', () => moveFocus(-1), { skipUnderOverlay: true });
+
   const laneSuffix = serverLane.priority === null && notificationStore.hasMore ? '+' : '';
   const active = activeByLane[lane];
   const unread = active.filter(n => !n.read);
@@ -636,7 +686,12 @@ export const NotificationInbox = observer(function NotificationInbox() {
         />
       </Toolbar>
 
-      <div {...tabPanelProps('inbox-tab', tab)} className="min-h-0 flex-1 overflow-y-auto">
+      <div
+        {...tabPanelProps('inbox-tab', tab)}
+        className="min-h-0 flex-1 overflow-y-auto"
+        onClickCapture={rememberOpened}
+        ref={listRef}
+      >
         {loading && <RowsSkeleton className="px-4 py-4" count={6} />}
 
         {/* Load failure — never render the empty state for a rejected read */}

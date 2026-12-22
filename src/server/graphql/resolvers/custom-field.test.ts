@@ -534,8 +534,11 @@ describe('customFieldResolvers', () => {
       );
     });
 
-    it('throws FORBIDDEN when the caller is not a member of the team', async () => {
+    it('throws FORBIDDEN when the caller is outside a private team', async () => {
       ctx.prisma.teamMembership.findUnique.mockResolvedValue(null);
+      ctx.prisma.team.findMany.mockResolvedValue([
+        { ...TEST_TEAM, memberships: [], private: true },
+      ]);
 
       await testAuthGuard(
         customFieldResolvers.Query.customFieldDefinitions,

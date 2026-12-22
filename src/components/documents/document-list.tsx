@@ -24,6 +24,7 @@ import { RowsSkeleton } from '@/components/ui/skeleton';
 import { UserAvatar } from '@/components/ui/user-avatar';
 import { useArchivedLoad } from '@/hooks/use-archived-load';
 import { useFormatters } from '@/hooks/use-formatters';
+import { useOrgRole } from '@/hooks/use-org-role';
 import { useTranslations } from '@/hooks/use-translations';
 import type { DBDocument } from '@/lib/db';
 import { createDocument, gqlMutate, gqlQuery } from '@/lib/graphql';
@@ -31,6 +32,7 @@ import { toIssueUsers } from '@/lib/issue-mappers';
 import { toast } from '@/lib/toast';
 import { TransactionQueue } from '@/lib/transaction-queue';
 import { cn, TOUCH_TARGET_SQUARE } from '@/lib/utils';
+import { canWriteToTeam } from '@/lib/viewer-team-roles';
 import { useStore } from '@/providers/store-provider';
 
 interface DocumentListProps {
@@ -82,7 +84,8 @@ export function useCreateDocument({ projectId, teamId }: DocumentListProps) {
     [projectId, router, t, teamId, workspace],
   );
 
-  return { create, creating };
+  // A team's documents are written by the people on it.
+  return { canCreate: !teamId || canWriteToTeam(teamId), create, creating };
 }
 
 type RowAction = { id: string; kind: 'archive' | 'delete' | 'rename'; title: string };
@@ -95,10 +98,11 @@ export const DocumentList = observer(function DocumentList({
   projectId,
 }: DocumentListProps) {
   const { workspace } = useParams<{ workspace: string }>();
-  const { documentStore, userStore } = useStore();
+  const { documentStore, projectStore, teamStore, userStore } = useStore();
+  const { isGuest } = useOrgRole();
   const t = useTranslations();
   const { formatRelativeTime } = useFormatters();
-  const { create, creating } = useCreateDocument({ projectId, teamId });
+  const { canCreate, create, creating } = useCreateDocument({ projectId, teamId });
   const txQueue = useMemo(() => new TransactionQueue(), []);
   const [action, setAction] = useState<RowAction | null>(null);
   const [view, setView] = useState<ListView>('active');
@@ -224,14 +228,16 @@ export const DocumentList = observer(function DocumentList({
       ) : (
         <EmptyState
           action={
-            <Button
-              className="min-w-32"
-              disabled={creating}
-              onClick={() => void create()}
-              size="sm"
-            >
-              {creating ? t('documents.creating') : t('documents.createFirst')}
-            </Button>
+            canCreate && (
+              <Button
+                className="min-w-32"
+                disabled={creating}
+                onClick={() => void create()}
+                size="sm"
+              >
+                {creating ? t('documents.creating') : t('documents.createFirst')}
+              </Button>
+            )
           }
           description={t('documents.emptyDescription')}
           icon={<FileText className="h-5 w-5" />}
@@ -243,9 +249,21 @@ export const DocumentList = observer(function DocumentList({
   }
 
   const meta = (doc: DBDocument) => {
+    // The workspace-wide list mixes all of them; elsewhere the page says it.
+    const scope =
+      teamId || projectId
+        ? null
+        : doc.projectId
+          ? projectStore.findById(doc.projectId)
+          : teamStore.findById(doc.teamId ?? '');
     const author = doc.creatorId ? userStore.findById(doc.creatorId) : null;
     return (
       <span className="flex shrink-0 items-center gap-2">
+        {scope && (
+          <span className="max-w-40 truncate text-xs text-muted-foreground max-sm:hidden">
+            {scope.name}
+          </span>
+        )}
         {author && <UserAvatar size="xs" user={toIssueUsers([author])[0]} />}
         <span className="font-mono text-xs tabular-nums text-muted-foreground">
           {formatRelativeTime(doc.updatedAt)}
@@ -261,6 +279,10 @@ export const DocumentList = observer(function DocumentList({
     // lists archived documents flat and only the Active view nests.
     const children = archivedView || seen.has(doc.id) ? [] : documentStore.getChildren(doc.id);
     const nextSeen = new Set(seen).add(doc.id);
+    const canEdit = !doc.teamId || canWriteToTeam(doc.teamId);
+    const isOwn = doc.creatorId === userStore.currentUser?.id;
+    // The server refuses a guest archiving or restoring someone else's document.
+    const canArchive = isOwn || !isGuest;
     return (
       <li key={doc.id}>
         <div
@@ -288,7 +310,7 @@ export const DocumentList = observer(function DocumentList({
             </span>
             {meta(doc)}
           </Link>
-          {archivedView ? (
+          {!canEdit || (archivedView && !canArchive) ? null : archivedView ? (
             <Button
               className="mr-1 shrink-0"
               disabled={restoringIds.has(doc.id)}
@@ -335,18 +357,20 @@ export const DocumentList = observer(function DocumentList({
                     <Pencil className="h-3.5 w-3.5" />
                     {t('documents.rename')}
                   </button>
-                  <button
-                    className={cn(POPOVER_ITEM_CLASS, 'text-foreground-secondary')}
-                    onClick={() => {
-                      close();
-                      setAction({ id: doc.id, kind: 'archive', title: displayTitle });
-                    }}
-                    type="button"
-                  >
-                    <Archive className="h-3.5 w-3.5" />
-                    {t('documents.archive')}
-                  </button>
-                  {doc.creatorId === userStore.currentUser?.id && (
+                  {canArchive && (
+                    <button
+                      className={cn(POPOVER_ITEM_CLASS, 'text-foreground-secondary')}
+                      onClick={() => {
+                        close();
+                        setAction({ id: doc.id, kind: 'archive', title: displayTitle });
+                      }}
+                      type="button"
+                    >
+                      <Archive className="h-3.5 w-3.5" />
+                      {t('documents.archive')}
+                    </button>
+                  )}
+                  {isOwn && (
                     <button
                       className={cn(POPOVER_ITEM_CLASS, 'text-danger-subtle-foreground')}
                       onClick={() => {

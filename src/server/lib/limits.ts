@@ -15,14 +15,16 @@ export const MAX_LIST_LIMIT = 200;
 /** Batch-size cap for bulk mutations (issuesBulkUpdate, favorite reorder). */
 export const MAX_BULK_OPERATION = 200;
 
-/** Character-length cap for rich-text bodies (issue description, comment body). */
-export const MAX_RICH_TEXT_LENGTH = 100_000;
+export { MAX_RICH_TEXT_LENGTH } from '@/lib/rich-text-limit';
 
 /** Lower bound of the issue priority scale (0 = none). */
 export const MIN_PRIORITY = 0;
 
 /** Upper bound of the issue priority scale (4 = low). */
 export const MAX_PRIORITY = 4;
+
+/** Character-length cap for why a workspace was suspended. The dialog's field has the same. */
+export const MAX_SUSPENSION_REASON_LENGTH = 500;
 
 /** Character-length cap for a webhook's display name. */
 export const MAX_WEBHOOK_NAME_LENGTH = 256;

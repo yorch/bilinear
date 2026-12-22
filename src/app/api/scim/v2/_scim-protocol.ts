@@ -21,7 +21,7 @@ export class ScimRequestError extends Error {
 }
 
 const DEFAULT_PAGE_SIZE = 100;
-const MAX_PAGE_SIZE = 200;
+export const MAX_PAGE_SIZE = 200;
 
 /** 1-based `startIndex` + `count`; anything that is not an integer takes the default. */
 export function parsePagination(params: URLSearchParams): { count: number; startIndex: number } {
@@ -90,12 +90,16 @@ export function parseActive(value: unknown): boolean | undefined {
   throw new ScimRequestError('active must be true or false');
 }
 
-/** A usable name from `name` (`{ formatted }`) or a bare string; undefined when absent or blank. */
+/**
+ * A usable name from `name` (`{ formatted }`, else given + family name) or a
+ * bare string such as `displayName`; undefined when absent or blank.
+ */
 export function parseName(value: unknown): string | undefined {
-  const raw =
-    typeof value === 'object' && value !== null
-      ? (value as { formatted?: unknown }).formatted
-      : value;
+  let raw = value;
+  if (typeof value === 'object' && value !== null) {
+    const { familyName, formatted, givenName } = value as Record<string, unknown>;
+    raw = formatted ?? [givenName, familyName].filter(p => typeof p === 'string').join(' ');
+  }
   if (typeof raw !== 'string') {
     return undefined;
   }

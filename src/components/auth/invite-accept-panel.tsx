@@ -49,6 +49,12 @@ export function InviteAcceptPanel({
   const [error, setError] = useState<string | null>(null);
   const [signingOut, setSigningOut] = useState(false);
 
+  // Only the invited address can accept, so sign-in starts with it filled in.
+  const signInHref = `/login?${new URLSearchParams({
+    email: invitedEmail,
+    next: `/invite/${token}`,
+  }).toString()}`;
+
   // Mailbox capitalization isn't meaningful to people, and the server
   // compares case-insensitively too — matching that here keeps the UI from
   // claiming a mismatch the server would happily accept.
@@ -83,7 +89,7 @@ export function InviteAcceptPanel({
     } catch (err) {
       log.error('Sign out failed', err);
     }
-    window.location.assign(`/login?next=${encodeURIComponent(`/invite/${token}`)}`);
+    window.location.assign(signInHref);
   }
 
   return (
@@ -132,9 +138,7 @@ export function InviteAcceptPanel({
             </Button>
           ) : (
             <Button asChild>
-              <Link href={`/login?next=${encodeURIComponent(`/invite/${token}`)}`}>
-                {t('invite.signInCta')}
-              </Link>
+              <Link href={signInHref}>{t('invite.signInCta')}</Link>
             </Button>
           )}
         </div>

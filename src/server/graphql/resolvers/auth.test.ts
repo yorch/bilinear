@@ -86,6 +86,34 @@ describe('authResolvers', () => {
     });
   });
 
+  describe('Mutation.emailLogin return path', () => {
+    it.each([
+      ['/acme/issue/A-1?tab=x', '/acme/issue/A-1?tab=x'],
+      ['//evil.example', null],
+      ['https://evil.example', null],
+      ['/.//evil.example', null],
+      // Would sign the reader in as whoever asked for the mail.
+      ['/verify?email=evil@example.com&code=123456', null],
+      ['/x/../%76erify?email=evil@example.com&code=123456', null],
+      ['/login?next=%2Fverify%3Femail%3Devil%40example.com%26code%3D123456', null],
+      ['/api/auth/refresh', null],
+      ['/login-team/inbox', '/login-team/inbox'],
+      ['/\\\\evil.example', null],
+      [`/${'a'.repeat(3000)}`, null],
+      [undefined, null],
+    ])('mails %s as %s', async (next, mailed) => {
+      const send = vi
+        .spyOn(ctx.services.auth, 'sendMagicLink')
+        .mockResolvedValue({ success: true });
+      await authResolvers.Mutation.emailLogin(
+        null,
+        { input: { email: TEST_USER.email, next } } as never,
+        ctx as never,
+      );
+      expect(send.mock.calls[0][1] ?? null).toBe(mailed);
+    });
+  });
+
   describe('Mutation.emailVerify', () => {
     it('throws INVALID_CODE when code is invalid', async () => {
       ctx.prisma.user.findUnique.mockResolvedValue(TEST_USER);

@@ -73,6 +73,11 @@ class Fingerprint {
     }
   }
 
+  /** Whether this has text that `other` lacks or differs from, or a value it lacks. */
+  addsTo(other: Fingerprint): boolean {
+    return this.text.join('') !== other.text.join('') || !this.values.isSubsetOf(other.values);
+  }
+
   digest(): string {
     return sha256(JSON.stringify([this.text.join(''), [...this.values].sort()]));
   }
@@ -86,9 +91,10 @@ const NODE_VALUES: Record<string, string> = {
   mention: 'id',
   mermaid: 'code',
   projectMention: 'id',
+  unsupported: 'html',
 };
 
-export function fingerprintDoc(doc: Y.Doc): string {
+function readDoc(doc: Y.Doc): Fingerprint {
   const out = new Fingerprint();
   // By shape, not `instanceof`: Yjs ships ESM and CJS builds, and a document
   // Hocuspocus created may come from the other one.
@@ -114,11 +120,17 @@ export function fingerprintDoc(doc: Y.Doc): string {
     }
   };
   visit(doc.getXmlFragment(FRAGMENT) as Partial<Y.XmlText & Y.XmlElement>);
-  return out.digest();
+  return out;
 }
 
-const TAG = /<(\/?)([a-z][a-z0-9-]*)((?:[^"'>]|"[^"]*"|'[^']*')*)>/gi;
-const ATTRIBUTE = /([^\s"'<>/=]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/g;
+export function fingerprintDoc(doc: Y.Doc): string {
+  return readDoc(doc).digest();
+}
+
+// No bare `<` inside a tag: without that, text full of them takes quadratic time.
+const TAG = /<(\/?)([a-z][a-z0-9-]*)((?:[^"'<>]|"[^"]*"|'[^']*')*)>/gi;
+// The lookbehind starts a name only where one begins, for the same reason.
+const ATTRIBUTE = /(?<![^\s"'<>/=])([^\s"'<>/=]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/g;
 const ENTITIES: Record<string, string> = {
   amp: '&',
   apos: "'",
@@ -138,11 +150,7 @@ function decode(text: string): string {
   });
 }
 
-/**
- * The same digest for editor HTML. A missed match (HTML the editor would
- * normalise further) is harmless where the contents agree anyway.
- */
-export function fingerprintHtml(html: string | null | undefined): string {
+function readHtml(html: string | null | undefined): Fingerprint {
   const out = new Fingerprint();
   const source = html ?? '';
   let from = 0;
@@ -181,12 +189,31 @@ export function fingerprintHtml(html: string | null | undefined): string {
       out.addValue('code', attrs.get('data-code'));
     } else if (type === 'embed') {
       out.addValue('url', attrs.get('data-url'));
+    } else if (type === 'unsupported') {
+      out.addValue('html', attrs.get('data-html'));
     } else if (tag === 'li' && attrs.get('data-checked') === 'true') {
       out.addText('[x]');
     }
   }
   text(source.length);
-  return out.digest();
+  return out;
+}
+
+/**
+ * The same digest for editor HTML. A missed match (HTML the editor would
+ * normalise further) is harmless where the contents agree anyway.
+ */
+export function fingerprintHtml(html: string | null | undefined): string {
+  return readHtml(html).digest();
+}
+
+/**
+ * Whether the document was edited after the HTML was last saved. A document that
+ * only lacks something the HTML has (an attribute the editor does not support,
+ * dropped when it was filled from the HTML) was not.
+ */
+export function isAheadOf(doc: Y.Doc, html: string | null | undefined): boolean {
+  return readDoc(doc).addsTo(readHtml(html));
 }
 
 /** How many past contents of an open document are remembered. */
@@ -218,6 +245,11 @@ export class HtmlBaseline {
       this.htmlHash = hashHtml(html);
     }
     return this.htmlHash;
+  }
+
+  /** Whether the column holds this session's own work, or what it started from. */
+  owns(html: string | null | undefined): boolean {
+    return this.settle(html) === hashHtml(html);
   }
 }
 

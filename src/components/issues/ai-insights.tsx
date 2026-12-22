@@ -54,6 +54,11 @@ export function AiInsights({ issueId }: AiInsightsProps) {
       .catch(() => setAvailable(false));
   }, [issueId]);
 
+  const failureText = (errors: unknown[], fallbackKey: string) => {
+    const { extensions } = errors[0] as { extensions?: { code?: string } };
+    return t(extensions?.code === 'RATELIMITED' ? 'issueDetail.ai.limitReached' : fallbackKey);
+  };
+
   const handleSummarize = async () => {
     setSummarizing(true);
     try {
@@ -62,7 +67,7 @@ export function AiInsights({ issueId }: AiInsightsProps) {
         { issueId },
       );
       if (res.errors?.length) {
-        toast.error(t('issueDetail.ai.couldNotSummarize'));
+        toast.error(failureText(res.errors, 'issueDetail.ai.couldNotSummarize'));
         return;
       }
       const result = (res.data as { aiSummarizeIssue?: { summary?: string } })?.aiSummarizeIssue;
@@ -82,7 +87,7 @@ export function AiInsights({ issueId }: AiInsightsProps) {
         { issueId },
       );
       if (res.errors?.length) {
-        toast.error(t('issueDetail.ai.couldNotFindDuplicates'));
+        toast.error(failureText(res.errors, 'issueDetail.ai.couldNotFindDuplicates'));
         return;
       }
       const result = (res.data as { aiFindDuplicateIssues?: { duplicates?: DuplicateIssue[] } })

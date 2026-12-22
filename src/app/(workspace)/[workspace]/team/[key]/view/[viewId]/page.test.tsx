@@ -1,7 +1,12 @@
 import { fireEvent, render, screen } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const viewer = vi.hoisted(() => ({ id: 'creator', layout: 'list' }));
+const viewer = vi.hoisted(() => ({
+  filters: undefined as unknown,
+  id: 'creator',
+  issues: undefined as unknown[] | undefined,
+  layout: 'list',
+}));
 const mutate = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/graphql', () => ({ gqlMutate: mutate }));
 // jsdom does not implement <dialog>'s showModal/close.
@@ -68,7 +73,6 @@ vi.mock('@/components/issues/view-toggle', () => ({ ViewToggle: () => null }));
 vi.mock('@/components/layouts/favorite-toggle', () => ({ FavoriteToggle: () => null }));
 vi.mock('@/components/roadmap/gantt-view', () => ({ GanttView: () => null }));
 vi.mock('@/components/shared/confirm-dialog', () => ({ ConfirmDialog: () => null }));
-vi.mock('@/components/shared/prompt-dialog', () => ({ PromptDialog: () => null }));
 
 const PAST = '2020-01-01';
 const issue = (id: string, stateId: string) => ({
@@ -94,31 +98,44 @@ vi.mock('@/providers/store-provider', () => ({
     customViewStore: {
       findById: () => ({
         creatorId: 'creator',
-        filters: { composition: 'and', conditions: [{ field: 'dueDate', operator: 'overdue' }] },
+        filters: viewer.filters ?? {
+          composition: 'and',
+          conditions: [{ field: 'dueDate', operator: 'overdue' }],
+        },
         id: 'v1',
         layout: viewer.layout,
         name: 'Overdue',
+        shared: false,
       }),
     },
     cycleStore: {
       all: [{ id: 'c1', name: 'Sprint 1', number: 1, teamId: 't1' }],
       findByTeamId: () => [{ id: 'c1', name: 'Sprint 1', number: 1, teamId: 't1' }],
     },
-    issueStore: { findByTeamId: () => [issue('open', 's-todo'), issue('done', 's-done')] },
+    issueStore: {
+      findByTeamId: () => viewer.issues ?? [issue('open', 's-todo'), issue('done', 's-done')],
+    },
     labelStore: { all: [] },
     projectStore: { all: [{ id: 'p1', name: 'Apollo' }] },
     syncStore: { status: 'ready' },
     teamStore: {
       all: [{ id: 't1', issueEstimationType: 'tShirt', key: 'ENG', name: 'Eng' }],
       findById: () => ({ id: 't1', key: 'ENG' }),
-      findByKey: () => ({ id: 't1', issueEstimationType: 'tShirt', key: 'ENG', name: 'Eng' }),
+      findByKey: () => ({
+        id: 't1',
+        issueEstimationType: 'tShirt',
+        key: 'ENG',
+        name: 'Eng',
+        triageEnabled: true,
+      }),
     },
     uiStore: { openCreateIssueModal: vi.fn() },
     userStore: { all: [], currentUser: { id: viewer.id } },
     workflowStateStore: {
-      findByTeamId: () => [
+      forIssues: () => [
         { id: 's-todo', name: 'Todo', position: 1, type: 'unstarted' },
         { id: 's-done', name: 'Done', position: 2, type: 'completed' },
+        { id: 's-triage', name: 'Triage', position: 0, type: 'triage' },
       ],
     },
   }),
@@ -169,5 +186,49 @@ describe('saved view ownership', () => {
     await vi.waitFor(() => expect(mutate).toHaveBeenCalled());
     expect(mutate.mock.calls[0]?.[0]).toContain('customViewCreate');
     expect(mutate.mock.calls[0]?.[1]).toMatchObject({ input: { layout: 'list', name: 'Mine' } });
+  });
+});
+
+describe('saved view contents', () => {
+  const status = (value: string) => ({
+    composition: 'and',
+    conditions: [{ field: 'status', operator: 'eq', value }],
+  });
+  beforeEach(() => {
+    viewer.id = 'creator';
+    viewer.layout = 'list';
+    viewer.filters = { composition: 'and', conditions: [] };
+    viewer.issues = [
+      { ...issue('late', 's-todo'), sortOrder: 9 },
+      { ...issue('early', 's-todo'), sortOrder: 2 },
+      issue('new', 's-triage'),
+    ];
+  });
+  afterEach(() => {
+    viewer.filters = undefined;
+    viewer.issues = undefined;
+  });
+
+  it('uses the board order and leaves triage out, like the team page', () => {
+    render(<CustomViewPage />);
+    expect(captured.list?.issues.map(i => i.id)).toEqual(['early', 'late']);
+  });
+
+  it('shows triage issues when the view filters for that status', () => {
+    viewer.filters = status('s-triage');
+    render(<CustomViewPage />);
+    expect(captured.list?.issues.map(i => i.id)).toEqual(['new']);
+  });
+
+  it('lets the creator share the view after saving it', async () => {
+    mutate.mockReset().mockResolvedValue({});
+    render(<CustomViewPage />);
+    fireEvent.click(screen.getByTitle('customViews.viewMenu'));
+    fireEvent.click(screen.getByText('customViews.edit'));
+    fireEvent.click(screen.getByRole('switch'));
+    fireEvent.submit(document.querySelector('form') as HTMLFormElement);
+    await vi.waitFor(() => expect(mutate).toHaveBeenCalled());
+    expect(mutate.mock.calls[0]?.[0]).toContain('customViewUpdate');
+    expect(mutate.mock.calls[0]?.[1]).toMatchObject({ input: { shared: true } });
   });
 });

@@ -3,6 +3,11 @@ import { describe, expect, it, vi } from 'vitest';
 import { IssueListView } from './issue-list-view';
 import type { IssueRowData } from './issue-row';
 
+vi.mock('@/lib/viewer-team-roles', async original => ({
+  ...(await original<typeof import('@/lib/viewer-team-roles')>()),
+  canWriteToTeam: () => true,
+  isTeamRolePending: () => false,
+}));
 vi.mock('@/hooks/use-translations', () => ({
   useTranslations: () => (key: string, params?: Record<string, unknown>) =>
     params ? `${key}:${JSON.stringify(params)}` : key,
@@ -37,6 +42,13 @@ vi.mock('./issue-row', () => ({
       />
     </div>
   ),
+}));
+const openCreate = vi.hoisted(() => vi.fn());
+vi.mock('@/providers/store-provider', () => ({
+  useStore: () => ({
+    teamStore: { all: [{ id: 't1' }] },
+    uiStore: { openCreateIssueModal: openCreate },
+  }),
 }));
 vi.mock('./issue-context-menu', () => ({ IssueContextMenu: () => null }));
 vi.mock('./bulk-action-bar', () => ({
@@ -94,6 +106,9 @@ describe('IssueListView', () => {
   it('keeps the create-an-issue copy when nothing is filtered', () => {
     renderList({ issues: [] });
     expect(screen.getByText('issues.noIssues')).toBeTruthy();
+    // A touch screen has no C key to press.
+    fireEvent.click(screen.getByRole('button', { name: 'issues.newIssue' }));
+    expect(openCreate).toHaveBeenCalled();
   });
 
   it('groups by priority with Urgent first and No priority last', () => {

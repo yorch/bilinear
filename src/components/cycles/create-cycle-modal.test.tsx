@@ -5,6 +5,9 @@ import { CreateCycleModal, defaultCycleRange, isValidCycleRange } from './create
 vi.mock('@/hooks/use-translations', () => ({
   useTranslations: () => (key: string) => key,
 }));
+vi.mock('@/hooks/use-formatters', () => ({
+  useFormatters: () => ({ formatDate: (value: string | Date) => String(value) }),
+}));
 
 const { gqlMutate } = vi.hoisted(() => ({ gqlMutate: vi.fn() }));
 vi.mock('@/lib/graphql', () => ({ gqlMutate }));
@@ -27,6 +30,32 @@ describe('cycle range helpers', () => {
     const { end, start } = defaultCycleRange(2, new Date(2026, 0, 5));
     expect(start).toBe('2026-01-05');
     expect(end).toBe('2026-01-18');
+  });
+
+  it('starts on the first day whose whole range is free', () => {
+    const at = (month: number, day: number, ms = 0) =>
+      new Date(2026, month, day, 0, 0, 0, ms).toISOString();
+    const cycles = [
+      // Runs through the last millisecond of Jan 11, as the form saves it.
+      { endsAt: at(0, 12, -1), startsAt: at(0, 1) },
+      // The week between the two is too short for a two-week cycle. Ends at the
+      // midnight that opens Jan 27, as a generated cycle does.
+      { endsAt: at(0, 27), startsAt: at(0, 19) },
+    ];
+    expect(defaultCycleRange(2, new Date(2026, 0, 5), cycles)).toEqual({
+      end: '2026-02-09',
+      start: '2026-01-27',
+    });
+    expect(defaultCycleRange(1, new Date(2026, 0, 5), cycles).start).toBe('2026-01-12');
+  });
+
+  it('starts today when today is free, up to the next cycle', () => {
+    const now = new Date(2026, 11, 22);
+    const next = {
+      endsAt: new Date(2027, 0, 11).toISOString(),
+      startsAt: new Date(2026, 11, 28).toISOString(),
+    };
+    expect(defaultCycleRange(2, now, [next])).toEqual({ end: '2026-12-27', start: '2026-12-22' });
   });
 
   it('accepts a same-day range and rejects a reversed one', () => {
@@ -76,6 +105,38 @@ describe('CreateCycleModal', () => {
     );
     await waitFor(() => expect(onCreated).toHaveBeenCalledWith(created));
     expect(onClose).toHaveBeenCalled();
+  });
+
+  it('names the cycle that is in the way instead of submitting', () => {
+    const cycles = [
+      {
+        endsAt: new Date(2026, 2, 15).toISOString(),
+        name: 'Sprint 8',
+        number: 8,
+        startsAt: new Date(2026, 2, 1).toISOString(),
+      },
+    ] as never;
+    render(
+      <CreateCycleModal
+        cycles={cycles}
+        onClose={() => {}}
+        onCreated={() => {}}
+        open
+        teamId="team-1"
+      />,
+    );
+    const setRange = (start: string, end: string) => {
+      fireEvent.change(screen.getByLabelText('cycles.create.startDate'), {
+        target: { value: start },
+      });
+      fireEvent.change(screen.getByLabelText('cycles.create.endDate'), { target: { value: end } });
+    };
+    setRange('2026-03-14', '2026-03-20');
+    expect(screen.getByText('cycles.create.overlaps')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'cycles.create.submit' })).toBeDisabled();
+    // Its end is exclusive: the day it ends on is free.
+    setRange('2026-03-15', '2026-03-20');
+    expect(screen.queryByText('cycles.create.overlaps')).toBeNull();
   });
 
   it('surfaces a rejected create inline instead of closing', async () => {

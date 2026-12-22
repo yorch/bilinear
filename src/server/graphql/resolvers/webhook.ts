@@ -124,6 +124,34 @@ export const webhookResolvers = {
       }
     },
 
+    webhookRedeliver: async (_parent: unknown, { id }: { id: string }, ctx: GraphQLContext) => {
+      requireOrgAdmin(ctx);
+      // Shares the test-event allowance: both send on demand.
+      const { exceeded } = await checkFixedWindow(
+        `rl:webhook-test:user:${ctx.userId}`,
+        WEBHOOK_TEST_LIMIT_PER_USER,
+        WEBHOOK_TEST_WINDOW_SECONDS,
+      );
+      if (exceeded) {
+        throw new GraphQLError('Too many test events. Wait a minute and try again.', {
+          extensions: { code: 'RATELIMITED' },
+        });
+      }
+      try {
+        const delivery = await ctx.services.webhook.redeliver(ctx.orgId, id);
+        const webhook = await ctx.services.webhook.findById(ctx.orgId, delivery.webhookId);
+        auditWebhook(
+          ctx,
+          'webhook.redelivered',
+          { id: delivery.webhookId, name: webhook?.name ?? '' },
+          { event: delivery.event, status: delivery.status },
+        );
+        return { delivery, success: delivery.status === 'success' };
+      } catch (err) {
+        mapWebhookError(err);
+      }
+    },
+
     webhookRotateSecret: async (_parent: unknown, { id }: { id: string }, ctx: GraphQLContext) => {
       requireOrgAdmin(ctx);
       try {

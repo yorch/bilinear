@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { testAuthGuard } from '../../../test/auth-guard-helper';
 import { createMockContext, type MockGraphQLContext } from '../../../test/context-mock';
-import { TEST_ISSUE } from '../../../test/fixtures';
+import { TEST_ISSUE, TEST_TEAM } from '../../../test/fixtures';
 import { NotificationNotFoundError } from '../../services/notification.service';
 import { notificationResolvers } from './notification';
 
@@ -195,9 +195,12 @@ describe('notificationResolvers', () => {
       );
     });
 
-    it('throws FORBIDDEN when the caller is not a member of the issue team', async () => {
+    it('throws FORBIDDEN when the caller is outside the private team of the issue', async () => {
       ctx.prisma.issue.findUnique.mockResolvedValue(TEST_ISSUE);
       ctx.prisma.teamMembership.findUnique.mockResolvedValue(null);
+      ctx.prisma.team.findMany.mockResolvedValue([
+        { ...TEST_TEAM, memberships: [], private: true },
+      ]);
 
       await testAuthGuard(
         notificationResolvers.Query.notificationIsSubscribed,

@@ -2,10 +2,11 @@
 
 import { lazy, Suspense } from 'react';
 import { DetailPanelSkeleton } from '@/components/ui/skeleton';
+import { loadIssueDetailPanel } from '@/lib/lazy-chunks';
 import type { IssueDetailPanelProps } from './issue-detail-panel';
 
 const IssueDetailPanel = lazy(() =>
-  import('./issue-detail-panel').then(m => ({ default: m.IssueDetailPanel })),
+  loadIssueDetailPanel().then(m => ({ default: m.IssueDetailPanel })),
 );
 
 /**

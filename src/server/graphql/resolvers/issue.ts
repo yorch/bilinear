@@ -1,14 +1,14 @@
 import { GraphQLError } from 'graphql';
 import type { Issue } from '../../../generated/prisma';
 import { toDateOnly } from '../../lib/date-only';
-import { isIssueVisible } from '../../lib/entity-visibility';
+import { isIssueVisible, isProjectVisible } from '../../lib/entity-visibility';
 import { childLogger } from '../../lib/logger';
+import { mentionedUserIdsFromHtml } from '../../lib/rich-text';
 import { UUID_RE } from '../../lib/uuid';
 import {
   isTeamGuest,
   requireAuth,
   requireIssueAccessNotGuestOrOwn,
-  requireTeamMember,
   requireTeamMemberNotGuest,
 } from '../../middleware/auth';
 import type { IssueCreateInput, IssueFilter, IssueUpdateInput } from '../../services/issue.service';
@@ -23,6 +23,7 @@ import {
 import { applyIssueUpdate, runIssueUpdateEffects } from '../../services/issue-update';
 import type { GraphQLContext } from '../context';
 import { getRequestVisibility } from '../request-visibility';
+import { requireIssueReader, requireTeamReader } from '../team-access';
 
 const log = childLogger({ module: 'resolver/issue' });
 
@@ -45,6 +46,18 @@ async function requireVisibleParent(
     !isIssueVisible(await getRequestVisibility(ctx), parent)
   ) {
     throw new GraphQLError(new IssueInvalidReferenceError('parentId').message, {
+      extensions: { code: 'BAD_USER_INPUT' },
+    });
+  }
+}
+
+/** The same for a project hidden behind private teams. */
+async function requireVisibleProject(
+  ctx: GraphQLContext,
+  projectId: string | null | undefined,
+): Promise<void> {
+  if (projectId && !isProjectVisible(await getRequestVisibility(ctx), projectId)) {
+    throw new GraphQLError(new IssueInvalidReferenceError('projectId').message, {
       extensions: { code: 'BAD_USER_INPUT' },
     });
   }
@@ -134,10 +147,10 @@ export const issueResolvers = {
         return null;
       }
       const project = await ctx.loaders.project.load(issue.projectId);
-      if (project && project.organizationId !== ctx.orgId) {
+      if (project?.organizationId !== ctx.orgId) {
         return null;
       }
-      return project;
+      return isProjectVisible(await getRequestVisibility(ctx), project.id) ? project : null;
     },
 
     reactions: async (issue: Issue, _args: unknown, ctx: GraphQLContext) =>
@@ -207,6 +220,7 @@ export const issueResolvers = {
       }
 
       await requireVisibleParent(ctx, input.parentId);
+      await requireVisibleProject(ctx, input.projectId);
 
       try {
         // Record the SyncAction inside the create transaction so a crash can
@@ -244,6 +258,20 @@ export const issueResolvers = {
           void ctx.services.notification
             .createForIssueAssignment(ctx.orgId, issue.id, input.assigneeId, ctx.userId)
             .catch(err => log.error({ err }, 'Failed to create issue assignment notification'));
+        }
+        const mentionedUserIds = mentionedUserIdsFromHtml(issue.description ?? '');
+        if (mentionedUserIds.length > 0) {
+          void ctx.services.notification
+            .notifyDescriptionMentions({
+              actorId: ctx.userId,
+              description: issue.description ?? '',
+              issue,
+              mentionedUserIds,
+              orgId: ctx.orgId,
+              // The assignee has just been told about this issue.
+              skipUserIds: issue.assigneeId ? [issue.assigneeId] : [],
+            })
+            .catch(err => log.error({ err }, 'Failed to create mention notifications'));
         }
 
         void ctx.services.webhook
@@ -482,6 +510,7 @@ export const issueResolvers = {
       }
 
       await requireVisibleParent(ctx, input.parentId);
+      await requireVisibleProject(ctx, input.projectId);
 
       // Record one SyncAction per row INSIDE the bulk transaction so the
       // markers can't survive a rollback of the batch; publish after commit.
@@ -620,6 +649,9 @@ export const issueResolvers = {
       if (input.parentId !== existing.parentId) {
         await requireVisibleParent(ctx, input.parentId);
       }
+      if (input.projectId !== existing.projectId) {
+        await requireVisibleProject(ctx, input.projectId);
+      }
 
       try {
         const { droppedLabelNames, issue, syncActions } = await applyIssueUpdate(ctx.services, {
@@ -678,8 +710,14 @@ export const issueResolvers = {
       // history, so a link minted before a team was re-keyed still resolves.
       const issue = UUID_RE.test(id)
         ? await ctx.services.issue.findById(id)
-        : await ctx.services.issue.findByIdentifier(ctx.orgId, id);
-      if (!issue || issue.organizationId !== ctx.orgId) {
+        : await ctx.services.issue.findByIdentifier(ctx.orgId, id.toUpperCase());
+      // Identifiers are countable (`SEC-1`, `SEC-2`, …), so an issue the caller
+      // may not see has to read exactly like one that does not exist.
+      if (
+        !issue ||
+        issue.organizationId !== ctx.orgId ||
+        !isIssueVisible(await getRequestVisibility(ctx), issue)
+      ) {
         throw new GraphQLError('Issue not found', {
           extensions: { code: 'NOT_FOUND' },
         });
@@ -688,7 +726,7 @@ export const issueResolvers = {
       // only" restriction as the top-level `issues` query and every other
       // per-issue mutation — a plain requireTeamMember let a guest read
       // any issue on their team by id.
-      await requireIssueAccessNotGuestOrOwn(ctx.prisma, issue, ctx.userId, ctx.orgId);
+      await requireIssueReader(ctx, issue);
       return issue;
     },
 
@@ -714,7 +752,7 @@ export const issueResolvers = {
           { extensions: { code: 'BAD_USER_INPUT' } },
         );
       }
-      await requireTeamMember(ctx.prisma, filter.teamId, ctx.userId, ctx.orgId);
+      await requireTeamReader(ctx, filter.teamId);
 
       // Guest visibility: a guest sees only issues they created or are
       // assigned to. Member/admin/owner roles see everything. Applied as

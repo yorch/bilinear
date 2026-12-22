@@ -35,6 +35,18 @@ function str(value: unknown): string | null {
   return typeof value === 'string' && value ? value : null;
 }
 
+/** The ids of every row a notification may be about, whether or not they resolve. */
+export function notificationEntityIds({
+  data,
+  issueId,
+}: Pick<DBNotification, 'data' | 'issueId'>): string[] {
+  const payload = (data ?? {}) as Record<string, unknown>;
+  return [
+    issueId,
+    ...['issueId', 'projectId', 'documentId', 'initiativeId', 'entityId'].map(key => payload[key]),
+  ].flatMap(id => str(id) ?? []);
+}
+
 /**
  * Where a notification should take the reader.
  *
@@ -45,12 +57,10 @@ function str(value: unknown): string | null {
  * unlinked, titleless row. Returns null when nothing resolves, so the row can
  * say what it knows without a dead link.
  *
- * NOTE: as of writing no server producer sets `projectId` / `documentId` /
- * `initiativeId` / `entityType` on a notification (every producer in
- * `notification.service.ts` and the reminder sweep sets `issueId`), so the
- * non-issue branches are forward-looking. They are kept and covered by tests;
- * ids from the payload are validated as UUIDs because they are interpolated
- * into an href.
+ * NOTE: a mention in a document sets `documentId`; no server producer sets
+ * `projectId` / `initiativeId` / `entityType` yet, so those branches are
+ * forward-looking. Ids from the payload are validated as UUIDs because they are
+ * interpolated into an href.
  */
 export function resolveNotificationTarget(
   notification: Pick<DBNotification, 'data' | 'issueId'>,

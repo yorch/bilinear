@@ -5,11 +5,13 @@ import { PropertyPlaceholder } from '@/components/properties/property-placeholde
 import { resolveCssVar } from '@/components/teams/color-swatch-picker';
 import { ColorDot } from '@/components/ui/color-dot';
 import { SearchableSelectPopover } from '@/components/ui/searchable-select-popover';
+import { useOrgRole } from '@/hooks/use-org-role';
 import { useTranslations } from '@/hooks/use-translations';
 import type { DBIssueLabel } from '@/lib/db';
 import { gqlMutate } from '@/lib/graphql';
 import { toast } from '@/lib/toast';
 import { cn, getErrorMessage, TOUCH_TARGET } from '@/lib/utils';
+import { canWriteToTeam } from '@/lib/viewer-team-roles';
 import { useStore } from '@/providers/store-provider';
 
 interface IssueLabel {
@@ -153,7 +155,12 @@ function CreateLabelRow({
 }) {
   const t = useTranslations();
   const { labelStore } = useStore();
+  const { isGuest } = useOrgRole();
 
+  // Labels are team configuration, which guests may use but not add to.
+  if (isGuest || !canWriteToTeam(teamId)) {
+    return null;
+  }
   if (!name || existing.some(l => l.name.toLowerCase() === name.toLowerCase())) {
     return null;
   }

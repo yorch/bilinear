@@ -6,6 +6,8 @@ import { Fragment, useState } from 'react';
 import {
   AUDIT_ACTIONS,
   auditActionLabel,
+  auditDetail,
+  auditImpersonator,
   auditResourceLabel,
   endOfDayIso,
   resolveAuditResourceName,
@@ -24,6 +26,7 @@ import { RowsSkeleton } from '@/components/ui/skeleton';
 import { useDocumentTitle } from '@/hooks/use-document-title';
 import { useFormatters } from '@/hooks/use-formatters';
 import { useLoadMore } from '@/hooks/use-load-more';
+import { useRetryOnRoleChange } from '@/hooks/use-retry-on-role-change';
 import { useRetryableFetch } from '@/hooks/use-retryable-fetch';
 import { useTranslations } from '@/hooks/use-translations';
 import { downloadCsv } from '@/lib/csv-export';
@@ -181,6 +184,7 @@ const AuditLogPage = observer(function AuditLogPage() {
     [appliedAction, appliedUserId, appliedFrom, appliedTo],
     { entries: [], hasMore: false, nextCursor: null },
   );
+  useRetryOnRoleChange(cause, load);
 
   const { entries, hasMore } = page;
 
@@ -377,6 +381,8 @@ const AuditLogPage = observer(function AuditLogPage() {
                         resolveResourceName(type, id, entry.metadata),
                       )
                     : null;
+                  const detail = auditDetail(t, entry.action, entry.metadata);
+                  const impersonator = auditImpersonator(entry.action, entry.metadata);
                   const meta = entry.metadata && Object.keys(entry.metadata).length > 0;
                   return (
                     <Fragment key={entry.id}>
@@ -410,6 +416,11 @@ const AuditLogPage = observer(function AuditLogPage() {
                               {auditActionLabel(t, entry.action)}
                             </Badge>
                           </div>
+                          {detail && (
+                            <p className="mt-1 ml-5 text-xs text-muted-foreground wrap-anywhere">
+                              {detail}
+                            </p>
+                          )}
                         </td>
                         <td className="px-4 py-2">
                           {entry.user ? (
@@ -418,6 +429,11 @@ const AuditLogPage = observer(function AuditLogPage() {
                                 {entry.user.displayName}
                               </p>
                               <p className="text-xs text-muted-foreground">{entry.user.email}</p>
+                              {impersonator && (
+                                <p className="text-xs text-warning-subtle-foreground">
+                                  {t('settings.auditLog.detail.byAdmin', { name: impersonator })}
+                                </p>
+                              )}
                             </div>
                           ) : entry.userId ? (
                             <span className="font-mono text-xs text-muted-foreground">

@@ -19,14 +19,16 @@ import { PageHeader, Toolbar } from '@/components/ui/page-header';
 import { ProgressBar } from '@/components/ui/progress-bar';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { useFormatters } from '@/hooks/use-formatters';
+import { useOrgRole } from '@/hooks/use-org-role';
 import { useRetryableFetch } from '@/hooks/use-retryable-fetch';
 import { useTranslations } from '@/hooks/use-translations';
-import { getCycleDisplayName } from '@/lib/cycle-utils';
+import { formatCycleRange, getCycleDisplayName } from '@/lib/cycle-utils';
 import type { DBCycle } from '@/lib/db';
 import { gqlQuery } from '@/lib/graphql';
 import { CYCLES_PROGRESS_QUERY } from '@/lib/graphql-queries';
 import { toast } from '@/lib/toast';
 import { cn, TOUCH_TARGET } from '@/lib/utils';
+import { canWriteToTeam } from '@/lib/viewer-team-roles';
 import { useStore } from '@/providers/store-provider';
 
 interface CycleListViewProps {
@@ -57,10 +59,12 @@ export const CycleListView = observer(function CycleListView({
   const [view, setView] = useState<'active' | 'archived'>('active');
 
   const team = teamStore.findById(teamId);
+  const { isGuest } = useOrgRole();
+  const canEdit = canWriteToTeam(teamId) && !isGuest;
   const cyclesEnabled = team?.cyclesEnabled ?? false;
   const settingsHref = `/${workspaceKey}/team/${teamKey}/settings`;
 
-  const newCycleButton = (
+  const newCycleButton = canEdit && (
     <Button
       disabled={!cyclesEnabled}
       onClick={() => setCreating(true)}
@@ -74,7 +78,7 @@ export const CycleListView = observer(function CycleListView({
     </Button>
   );
 
-  const disabledHint = !cyclesEnabled && (
+  const disabledHint = canEdit && !cyclesEnabled && (
     <p className="text-xs text-muted-foreground">
       {t('cycles.create.disabledHint')}{' '}
       <Link className="text-brand-subtle-foreground hover:underline" href={settingsHref}>
@@ -142,6 +146,7 @@ export const CycleListView = observer(function CycleListView({
       </Toolbar>
 
       <CreateCycleModal
+        cycles={cycleStore.findByTeamId(teamId)}
         defaultDurationWeeks={readTeamExtras(team).cycleDuration ?? 2}
         onClose={() => setCreating(false)}
         onCreated={cycle => {
@@ -159,15 +164,15 @@ export const CycleListView = observer(function CycleListView({
         ) : hasNoCycles ? (
           <EmptyState
             action={
-              cyclesEnabled ? (
-                newCycleButton
-              ) : (
-                // A disabled "New cycle" next to a hint reads as a broken
-                // button; the actionable thing is turning cycles on.
-                <Button asChild size="sm">
-                  <Link href={settingsHref}>{t('cycles.list.enableCycles')}</Link>
-                </Button>
-              )
+              cyclesEnabled
+                ? newCycleButton
+                : // A disabled "New cycle" next to a hint reads as a broken
+                  // button; the actionable thing is turning cycles on.
+                  canEdit && (
+                    <Button asChild size="sm">
+                      <Link href={settingsHref}>{t('cycles.list.enableCycles')}</Link>
+                    </Button>
+                  )
             }
             description={t('cycles.list.emptyDescription')}
             icon={<RefreshCw className="h-5 w-5" />}
@@ -251,25 +256,13 @@ const CycleGroup = observer(function CycleGroup({
   const { formatDate } = useFormatters();
   const [showAll, setShowAll] = useState(false);
   const { archive } = useCycleArchive();
+  const { isGuest } = useOrgRole();
   // Enabling cycles generates a dozen-plus upcoming cycles at once; showing all
   // of them pushes Completed off-screen and adds nothing, so only the next few
   // render until asked.
   const limit = status === 'upcoming' && !showAll ? UPCOMING_PREVIEW : cycles.length;
   const visible = cycles.slice(0, limit);
   const hidden = cycles.length - visible.length;
-  const thisYear = new Date().getFullYear();
-
-  const formatRange = (cycle: DBCycle) => {
-    const start = new Date(cycle.startsAt);
-    const end = new Date(cycle.endsAt);
-    // Year only when it disambiguates: a range crossing New Year or one that
-    // isn't in the current year ("Dec 21 – Jan 4" reads as the wrong Jan).
-    const withYear = start.getFullYear() !== end.getFullYear() || end.getFullYear() !== thisYear;
-    const opts: Intl.DateTimeFormatOptions = withYear
-      ? { day: 'numeric', month: 'short', year: 'numeric' }
-      : { day: 'numeric', month: 'short' };
-    return `${formatDate(cycle.startsAt, opts)} \u2013 ${formatDate(cycle.endsAt, opts)}`;
-  };
 
   return (
     <CollapsibleGroup count={cycles.length} defaultCollapsed={defaultCollapsed} title={title}>
@@ -289,27 +282,29 @@ const CycleGroup = observer(function CycleGroup({
               key={cycle.id}
             >
               <Link
-                className="flex min-w-0 flex-1 items-center gap-3 px-3 py-2.5"
+                // Below `md` the progress and badge take a second line: beside the
+                // name they left it no width at all on a phone.
+                className="flex min-w-0 flex-1 items-center gap-3 px-3 py-2.5 max-md:flex-wrap max-md:gap-y-1.5"
                 href={`/${workspaceKey}/team/${teamKey}/cycles/${cycle.id}`}
               >
                 <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded bg-muted text-muted-foreground">
                   <RefreshCw className="h-3.5 w-3.5" />
                 </span>
 
-                <div className="flex min-w-0 flex-1 flex-col">
+                <div className="flex min-w-0 flex-1 flex-col max-md:basis-[calc(100%-2.25rem)]">
                   <span className="truncate text-sm font-medium text-foreground">
                     {getCycleDisplayName(cycle, t)}
                   </span>
                   <div className="mt-0.5 flex items-center gap-2">
                     <span className="flex items-center gap-1 text-xs text-muted-foreground">
                       <Calendar className="h-3 w-3" />
-                      {formatRange(cycle)}
+                      {formatCycleRange(cycle, formatDate)}
                     </span>
                   </div>
                 </div>
 
                 {stats !== undefined && stats.scope > 0 && (
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-2 max-md:ml-9">
                     <ProgressBar className="h-1.5 w-16" value={progress} />
                     <span className="text-xs tabular-nums text-muted-foreground">
                       {completedCount}/{stats.scope}
@@ -320,25 +315,31 @@ const CycleGroup = observer(function CycleGroup({
                 {/* The group header already says Upcoming / Completed; a pill per
                   row repeated it. Active keeps one, with the time left. */}
                 {status === 'active' && (
-                  <Badge tone="success" variant="pill">
+                  <Badge
+                    className={stats !== undefined && stats.scope > 0 ? undefined : 'max-md:ml-9'}
+                    tone="success"
+                    variant="pill"
+                  >
                     {t('cycles.list.daysLeft', { count: daysLeft ?? 0 })}
                   </Badge>
                 )}
               </Link>
               {/* Outside the link: a button nested in an anchor is invalid and
                 would navigate. Revealed on hover, always present on touch. */}
-              <button
-                aria-label={t('cycles.list.archiveAria', { name: getCycleDisplayName(cycle, t) })}
-                className={cn(
-                  'shrink-0 rounded p-1 text-muted-foreground opacity-0 transition-opacity hover:bg-muted hover:text-foreground-secondary focus-visible:opacity-100 group-hover:opacity-100 max-md:opacity-100',
-                  TOUCH_TARGET,
-                )}
-                onClick={() => void archive(cycle)}
-                title={t('cycles.list.archive')}
-                type="button"
-              >
-                <Archive className="h-3.5 w-3.5" />
-              </button>
+              {canWriteToTeam(cycle.teamId) && !isGuest && (
+                <button
+                  aria-label={t('cycles.list.archiveAria', { name: getCycleDisplayName(cycle, t) })}
+                  className={cn(
+                    'shrink-0 rounded p-1 text-muted-foreground opacity-0 transition-opacity hover:bg-muted hover:text-foreground-secondary focus-visible:opacity-100 group-hover:opacity-100 max-md:opacity-100',
+                    TOUCH_TARGET,
+                  )}
+                  onClick={() => void archive(cycle)}
+                  title={t('cycles.list.archive')}
+                  type="button"
+                >
+                  <Archive className="h-3.5 w-3.5" />
+                </button>
+              )}
             </div>
           );
         })}

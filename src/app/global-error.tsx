@@ -1,6 +1,7 @@
 'use client';
 
 import { useReportRenderError } from '@/hooks/use-report-render-error';
+import { retryRender } from '@/lib/lazy-chunks';
 
 /**
  * Last-resort boundary for errors thrown in the ROOT layout itself
@@ -79,7 +80,11 @@ export default function GlobalError({
         </p>
         {error.digest ? <p className="ge-ref">Error ref: {error.digest}</p> : null}
         <div className="ge-actions">
-          <button className="ge-btn ge-btn-primary" onClick={() => reset()} type="button">
+          <button
+            className="ge-btn ge-btn-primary"
+            onClick={() => retryRender(error, reset)}
+            type="button"
+          >
             Try again
           </button>
           {/* A plain anchor: the router may be what failed to start. */}

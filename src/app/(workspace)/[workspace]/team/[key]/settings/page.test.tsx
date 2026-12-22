@@ -1,4 +1,4 @@
-import { act, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { runInAction } from 'mobx';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { RootStore } from '@/stores/root-store';
@@ -10,13 +10,23 @@ vi.mock('@/hooks/use-translations', () => ({
 vi.mock('@/hooks/use-document-title', () => ({ useDocumentTitle: () => {} }));
 vi.mock('next/navigation', () => ({
   useParams: () => ({ key: 'ENG', workspace: 'acme' }),
-  useRouter: () => ({ push: vi.fn() }),
+  useRouter: () => ({ push }),
 }));
-const { storeHolder } = vi.hoisted(() => ({ storeHolder: {} as { current: RootStore } }));
+const { push, storeHolder } = vi.hoisted(() => ({
+  push: vi.fn(),
+  storeHolder: {} as { current: RootStore },
+}));
+
+HTMLDialogElement.prototype.showModal = vi.fn(function (this: HTMLDialogElement) {
+  this.setAttribute('open', '');
+});
+HTMLDialogElement.prototype.close = vi.fn(function (this: HTMLDialogElement) {
+  this.removeAttribute('open');
+});
 vi.mock('@/providers/store-provider', () => ({ useStore: () => storeHolder.current }));
 vi.mock('@/lib/graphql', () => ({
   gql: vi.fn().mockResolvedValue({ data: {} }),
-  gqlMutate: vi.fn(),
+  gqlMutate: vi.fn().mockResolvedValue({}),
   gqlQuery: vi.fn().mockResolvedValue(null),
   isPermissionError: () => false,
 }));
@@ -53,5 +63,51 @@ describe('team settings with an empty team pool', () => {
   it('says not found once the data is in', async () => {
     await renderWith('connected');
     expect(screen.getByText('settings.team.notFound')).toBeInTheDocument();
+  });
+});
+
+describe('team settings with a team', () => {
+  async function renderTeam(role: string) {
+    runInAction(() => {
+      const store = storeHolder.current;
+      store.userStore.pool.set('me', { displayName: 'Me', id: 'me' } as never);
+      store.userStore.setCurrentUserId('me');
+      store.organizationMemberStore.applySyncAction('I', 'om', {
+        id: 'om',
+        role,
+        userId: 'me',
+      } as never);
+      store.teamStore.applySyncAction('I', 't1', {
+        cyclesEnabled: false,
+        id: 't1',
+        key: 'ENG',
+        name: 'Engineering',
+        triageEnabled: false,
+      } as never);
+    });
+    await renderWith('connected');
+  }
+  const nameField = () => screen.getByLabelText('settings.team.teamName');
+  const back = () => screen.getByRole('link', { name: 'settings.team.back' });
+
+  it('holds a click on a link while changes are unsaved', async () => {
+    await renderTeam('admin');
+    fireEvent.change(nameField(), { target: { value: 'Platform' } });
+
+    // A section link stays on the page, so it is not in the way.
+    fireEvent.click(screen.getByRole('link', { name: 'settings.team.members' }));
+    expect(screen.queryByText('settings.team.leaveUnsavedMessage')).toBeNull();
+
+    expect(fireEvent.click(back())).toBe(false);
+    expect(screen.getByText('settings.team.leaveUnsavedMessage')).toBeInTheDocument();
+    expect(push).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'settings.team.leaveUnsavedConfirm' }));
+    expect(push.mock.lastCall?.[0]).toBe('/acme/team/ENG');
+  });
+
+  it('is read-only for a workspace guest', async () => {
+    await renderTeam('guest');
+    expect(nameField()).toBeDisabled();
+    expect(screen.getByText('settings.team.readOnlyNotice')).toBeInTheDocument();
   });
 });

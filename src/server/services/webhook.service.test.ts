@@ -242,6 +242,43 @@ describe('WebhookService', () => {
     });
   });
 
+  describe('redeliver', () => {
+    const found = { ...TEST_DELIVERY, webhook: TEST_WEBHOOK_IP };
+
+    it('requeues a finished delivery under its own id and sends it', async () => {
+      prisma.webhookDelivery.findFirst.mockResolvedValue(found);
+      prisma.webhookDelivery.updateMany.mockResolvedValue({ count: 1 });
+      prisma.webhookDelivery.findUnique.mockResolvedValue(TEST_DELIVERY);
+      const spy = vi.spyOn(service, 'processDelivery').mockResolvedValue();
+
+      await service.redeliver(TEST_ORG.id, TEST_DELIVERY.id);
+
+      expect(prisma.webhookDelivery.findFirst.mock.calls[0]?.[0].where).toEqual({
+        id: TEST_DELIVERY.id,
+        webhook: { organizationId: TEST_ORG.id },
+      });
+      expect(spy).toHaveBeenCalledWith(TEST_DELIVERY.id);
+    });
+
+    it('does not send one that is still queued', async () => {
+      prisma.webhookDelivery.findFirst.mockResolvedValue(found);
+      prisma.webhookDelivery.updateMany.mockResolvedValue({ count: 0 });
+      prisma.webhookDelivery.findUnique.mockResolvedValue(TEST_DELIVERY);
+      const spy = vi.spyOn(service, 'processDelivery').mockResolvedValue();
+
+      await service.redeliver(TEST_ORG.id, TEST_DELIVERY.id);
+
+      expect(spy).not.toHaveBeenCalled();
+    });
+
+    it("refuses another workspace's delivery", async () => {
+      prisma.webhookDelivery.findFirst.mockResolvedValue(null);
+      await expect(service.redeliver(TEST_ORG.id, 'nope')).rejects.toBeInstanceOf(
+        WebhookNotFoundError,
+      );
+    });
+  });
+
   describe('signPayload / verifySignature', () => {
     it('produces a hex SHA-256 HMAC', () => {
       const sig = signPayload('hello', 'secret');
@@ -499,6 +536,28 @@ describe('WebhookService', () => {
       expect(prisma.webhook.findMany).toHaveBeenCalledTimes(1);
       expect(prisma.webhookDelivery.createMany).toHaveBeenCalledTimes(1);
       expect(prisma.webhookDelivery.createMany.mock.calls[0][0].data).toHaveLength(50);
+    });
+
+    it('a bulk change does not send everything at once', async () => {
+      prisma.webhook.findMany.mockResolvedValue([TEST_WEBHOOK]);
+      prisma.webhookDelivery.createMany.mockResolvedValue({ count: 200 });
+      let running = 0;
+      let most = 0;
+      const send = vi.spyOn(service, 'processDelivery').mockImplementation(async () => {
+        most = Math.max(most, ++running);
+        await new Promise(resolve => setImmediate(resolve));
+        running--;
+        throw new Error('one failure must not stop the rest');
+      });
+
+      await service.dispatchEvents(
+        TEST_ORG.id,
+        'issue.updated',
+        Array.from({ length: 200 }, (_, i) => ({ data: { id: `issue-${i}` }, teamId: 'team-1' })),
+      );
+
+      await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(200));
+      expect(most).toBeLessThanOrEqual(20);
     });
 
     it('batches deliveries with createMany and fires processDelivery per row', async () => {

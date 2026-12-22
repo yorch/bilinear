@@ -11,6 +11,7 @@ import {
 import { InvalidScopeError, SettingNotWritableError, UnknownSettingError } from '../../config';
 import { requireDefinition } from '../../config/reader';
 import { childLogger } from '../../lib/logger';
+import { UUID_RE } from '../../lib/uuid';
 import { requirePlatformAdmin, requireTeamMember, requireUserId } from '../../middleware/auth';
 import type { GraphQLContext } from '../context';
 
@@ -45,7 +46,9 @@ async function callerRole(ctx: GraphQLContext): Promise<SettingRole> {
  *
  * A caller may never name another org's id: config is tenant data, and letting
  * `scopeId` through unchecked would turn a read into a cross-tenant leak. Team
- * ids are verified to belong to the caller's org for the same reason.
+ * ids are verified to belong to the caller's org for the same reason. The one
+ * exception is a platform admin, who edits a workspace's limits from the
+ * console; `role` only says so after `requirePlatformAdmin` passed.
  *
  * The platform branch is guarded here rather than left to the knob's
  * `editableBy`, because the two authorize different things. `editableBy` is a
@@ -86,6 +89,18 @@ async function resolveScopeId(
   }
   if (scope === 'org') {
     if (requested && requested !== ctx.orgId) {
+      if (role === 'platform-admin') {
+        const org = UUID_RE.test(requested)
+          ? await ctx.prisma.organization.findUnique({
+              select: { id: true },
+              where: { id: requested },
+            })
+          : null;
+        if (!org) {
+          throw new GraphQLError('Workspace not found', { extensions: { code: 'NOT_FOUND' } });
+        }
+        return org.id;
+      }
       throw new GraphQLError('Cannot access another organization’s settings', {
         extensions: { code: 'FORBIDDEN' },
       });
@@ -186,10 +201,13 @@ async function propagate(
   if (scope !== 'org' && scope !== 'team') {
     return null;
   }
-  if (!ctx.orgId) {
+  // Org scope may name a workspace other than the session's own (a platform
+  // admin editing its limits), so the broadcast follows the setting.
+  const orgId = scope === 'org' ? scopeId : ctx.orgId;
+  if (!orgId) {
     return null;
   }
-  const sync = await ctx.services.sync.createSyncAction(ctx.orgId, 'U', 'Setting', scopeId, {
+  const sync = await ctx.services.sync.createSyncAction(orgId, 'U', 'Setting', scopeId, {
     scope,
     scopeId,
   });
@@ -366,7 +384,8 @@ function idsFor(ctx: GraphQLContext, scope: SettingScope, scopeId: string) {
  * `previousValue` is what makes a mis-set knob recoverable: restoring it is a
  * lookup rather than a guess. Platform-scope writes go to `PlatformAuditLog`
  * because `AuditLogEntry` is org-scoped and a platform change belongs to no
- * single tenant.
+ * single tenant. A platform admin changing someone else's workspace is recorded
+ * in both: it is a console action, and that workspace's own admins see it too.
  */
 async function recordAudit(
   ctx: GraphQLContext,
@@ -377,7 +396,8 @@ async function recordAudit(
   value: unknown,
 ): Promise<void> {
   const metadata = { key, previousValue: previousValue ?? null, scope, scopeId, value };
-  if (scope === 'platform') {
+  const foreignOrg = scope === 'org' && scopeId !== ctx.orgId;
+  if (scope === 'platform' || foreignOrg) {
     // Fire-and-forget like the platform-admin console's own `audit()` helper,
     // but with the rejection handled — a bare `void` on a rejected promise is
     // an unhandled rejection, which in Node crashes the process by default.
@@ -387,22 +407,22 @@ async function recordAudit(
         actorId: ctx.userId ?? null,
         ipAddress: ctx.clientIp,
         metadata,
-        targetId: null,
-        targetType: 'Setting',
+        targetId: foreignOrg ? scopeId : null,
+        targetType: foreignOrg ? 'Organization' : 'Setting',
       })
       .catch((err: unknown) => {
         log.error({ err, key }, 'Platform audit for config change failed');
       });
-    return;
   }
-  if (!ctx.orgId) {
+  const orgId = scope === 'org' ? scopeId : ctx.orgId;
+  if (scope === 'platform' || !orgId) {
     return;
   }
   await ctx.services.auditLog.log({
     action: 'settings.config_changed',
     ipAddress: ctx.clientIp,
     metadata,
-    orgId: ctx.orgId,
+    orgId,
     resourceId: scopeId,
     resourceType: 'Setting',
     userId: ctx.userId ?? null,

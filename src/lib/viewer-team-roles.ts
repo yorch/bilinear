@@ -18,6 +18,8 @@ type TeamRole = 'admin' | 'guest' | 'member';
  * sync stream's client cache, so `useViewerTeamRoleSync` fetches them.
  */
 const roles = observable.map<string, TeamRole | null>();
+/** False until the first lookup has ended, whether or not it worked. */
+const settled = observable.box(false);
 let latestRequest = 0;
 
 /** Re-read the viewer's memberships; `teamIds` are the teams the client knows. */
@@ -37,21 +39,44 @@ export async function loadViewerTeamRoles(teamIds: readonly string[]): Promise<v
     // Only hides controls the server refuses anyway; keep what is known.
     log.warn('Could not load team roles', err);
   }
+  if (request === latestRequest) {
+    runInAction(() => settled.set(true));
+  }
 }
 
 export function clearViewerTeamRoles(): void {
   latestRequest++;
-  runInAction(() => roles.clear());
+  runInAction(() => {
+    roles.clear();
+    settled.set(false);
+  });
 }
 
 /**
  * Whether the viewer may create issues in, or move them to, the team: members
- * who are not guests, org admins included. True until known, so controls do not
- * flicker away for members while it loads.
+ * who are not guests, org admins included. False while the first lookup is on
+ * its way: a control that appears late is better than one that is taken away or
+ * refused. True for a team that lookup did not cover, and after a failed one.
  */
 export function canWriteToTeam(teamId: string): boolean {
   const role = roles.get(teamId);
-  return role !== null && role !== 'guest';
+  return role !== null && role !== 'guest' && !isTeamRolePending(teamId);
+}
+
+/**
+ * True only once it is known that the viewer is not on the team. They may still
+ * read a public one.
+ */
+export function isOffTeam(teamId: string): boolean {
+  return roles.get(teamId) === null;
+}
+
+/**
+ * True while the first lookup is still on its way, for reads and controls that
+ * would be refused. Not after a failed one: then the server decides.
+ */
+export function isTeamRolePending(teamId: string): boolean {
+  return !roles.has(teamId) && !settled.get();
 }
 
 /** True only for a known guest of the team. */

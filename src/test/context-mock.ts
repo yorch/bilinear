@@ -1,9 +1,11 @@
 import { ConfigService } from '../server/config/config.service';
 import { createLoaders, type Loaders } from '../server/graphql/loaders';
+import { getRequestVisibility } from '../server/graphql/request-visibility';
 import { AnalyticsService } from '../server/services/analytics.service';
 import { AuditLogService } from '../server/services/audit-log.service';
 import { AuthService } from '../server/services/auth.service';
 import { AutomationService } from '../server/services/automation.service';
+import { FileService } from '../server/services/file.service';
 import { InitiativeService } from '../server/services/initiative.service';
 import { IssueService } from '../server/services/issue.service';
 import { IssueActivityService } from '../server/services/issue-activity.service';
@@ -108,6 +110,7 @@ export interface MockGraphQLContext {
     auditLog: AuditLogService;
     auth: AuthService;
     automation: AutomationService;
+    file: FileService;
     initiative: InitiativeService;
     issue: IssueService;
     issueActivity: IssueActivityService;
@@ -137,11 +140,11 @@ export function createMockContext(
   const userService = new UserService(prisma as never);
 
   const orgId = overrides.orgId !== undefined ? overrides.orgId : TEST_ORG.id;
-  return {
+  const ctx: MockGraphQLContext = {
     clientIp: null,
     config: new ConfigService(prisma as never),
     impersonatorId: null,
-    loaders: createLoaders(prisma as never, orgId),
+    loaders: createLoaders(prisma as never, orgId, () => getRequestVisibility(ctx as never)),
     orgId,
     orgRole: overrides.orgRole !== undefined ? overrides.orgRole : 'owner',
     prisma,
@@ -151,6 +154,7 @@ export function createMockContext(
       auth: new AuthService(prisma as never, userService),
       // Bare: no resolver test runs a rule's actions, which are what use deps.
       automation: new AutomationService(prisma as never, {} as never),
+      file: new FileService(prisma as never),
       initiative: new InitiativeService(prisma as never),
       issue: new IssueService(prisma as never),
       issueActivity: new IssueActivityService(prisma as never),
@@ -172,4 +176,5 @@ export function createMockContext(
     },
     userId: overrides.userId !== undefined ? overrides.userId : TEST_USER.id,
   };
+  return ctx;
 }

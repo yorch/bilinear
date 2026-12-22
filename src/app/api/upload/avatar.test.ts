@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 // FileService against each other: upload as one user, then GET as others.
 const files: Array<Record<string, unknown>> = [];
 const members: Array<{ organizationId: string; userId: string }> = [];
+const logos: Array<{ orgId: string; url: string }> = [];
 const auth = { ctx: { orgId: 'org-a', userId: 'user-a' } as Record<string, unknown> };
 
 vi.hoisted(() => {
@@ -24,6 +25,21 @@ vi.mock('@/server/lib/prisma', () => ({
         files.find(f => f.key === where.key) ?? null,
     },
     issue: { findFirst: async () => null, findUnique: async () => null },
+    // Whoever names the file as its logo, with the asking user as a member.
+    organization: {
+      findFirst: async ({
+        where,
+      }: {
+        where: { logoUrl: string; members: { some: { userId: string } } };
+      }) =>
+        logos.find(
+          l =>
+            l.url === where.logoUrl &&
+            members.some(
+              m => m.organizationId === l.orgId && m.userId === where.members.some.userId,
+            ),
+        ) ?? null,
+    },
     organizationMember: {
       findFirst: async ({ where }: { where: { organizationId: string; userId: string } }) =>
         members.find(m => m.organizationId === where.organizationId && m.userId === where.userId) ??
@@ -33,6 +49,7 @@ vi.mock('@/server/lib/prisma', () => ({
   },
 }));
 vi.mock('@/server/middleware/auth', () => ({
+  isOrgAdmin: (ctx: { orgRole?: string }) => ctx.orgRole === 'admin',
   requireAuthContext: async () => ({ ctx: auth.ctx }),
 }));
 vi.mock('@/server/middleware/rate-limit', () => ({
@@ -110,11 +127,22 @@ describe('avatar upload round trip', () => {
     expect(svg.status).toBe(400);
     const wrongMime = await POST(uploadReq(new File([PNG], 'a.png', { type: 'text/html' })));
     expect(wrongMime.status).toBe(400);
+    const text = await POST(uploadReq(new File(['hello'], 'a.png', { type: 'image/png' })));
+    expect(text.status).toBe(400);
+    expect(await text.json()).toMatchObject({ code: 'CONTENT_MISMATCH' });
     const big = await POST(
       uploadReq(new File([new Uint8Array(2 * 1024 * 1024 + 1)], 'a.png', { type: 'image/png' })),
     );
     expect(big.status).toBe(413);
     expect(files).toHaveLength(0);
+  });
+
+  it('stores a picture as the type it really is', async () => {
+    const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0]);
+    const res = await POST(uploadReq(new File([jpeg], 'me.png', { type: 'image/png' })));
+    const { mimeType, url } = (await res.json()) as { mimeType: string; url: string };
+    expect(mimeType).toBe('image/jpeg');
+    expect((await get(url)).headers.get('content-type')).toBe('image/jpeg');
   });
 
   it('ignores issue/project ids on an avatar upload', async () => {
@@ -126,5 +154,42 @@ describe('avatar upload round trip', () => {
     );
     expect(res.status).toBe(200);
     expect(files[0].issueId).toBeNull();
+  });
+});
+
+describe('workspace logo upload round trip', () => {
+  const logo = () => new File([PNG], 'logo.png', { type: 'image/png' });
+
+  beforeEach(() => {
+    files.length = 0;
+    logos.length = 0;
+    members.length = 0;
+    members.push(
+      { organizationId: 'org-a', userId: 'user-a' },
+      { organizationId: 'org-a', userId: 'user-b' },
+      { organizationId: 'org-c', userId: 'user-c' },
+    );
+    auth.ctx = { orgId: 'org-a', orgRole: 'admin', userId: 'user-a' };
+  });
+
+  it('is served to members once it is the logo, and to nobody else', async () => {
+    const res = await POST(uploadReq(logo(), { purpose: 'logo' }));
+    expect(res.status).toBe(200);
+    const { url } = (await res.json()) as { url: string };
+    logos.push({ orgId: 'org-a', url });
+
+    auth.ctx = { orgId: 'org-a', userId: 'user-b' };
+    expect((await get(url)).status).toBe(200);
+    auth.ctx = { orgId: 'org-c', userId: 'user-c' };
+    expect((await get(url)).status).toBe(404);
+  });
+
+  it('refuses a non-admin and a file that is not a picture', async () => {
+    auth.ctx = { orgId: 'org-a', orgRole: 'member', userId: 'user-b' };
+    expect((await POST(uploadReq(logo(), { purpose: 'logo' }))).status).toBe(403);
+    auth.ctx = { orgId: 'org-a', orgRole: 'admin', userId: 'user-a' };
+    const pdf = new File([PNG], 'x.pdf', { type: 'application/pdf' });
+    expect((await POST(uploadReq(pdf, { purpose: 'logo' }))).status).toBe(400);
+    expect(files).toHaveLength(0);
   });
 });

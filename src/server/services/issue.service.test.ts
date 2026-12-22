@@ -411,6 +411,31 @@ describe('IssueService', () => {
       );
     });
 
+    it('merges a description that started from an older text', async () => {
+      prisma.issue.findUnique.mockResolvedValue({
+        ...TEST_ISSUE,
+        description: '<p>one</p><p>theirs</p>',
+        labelAssignments: [],
+      });
+      prisma.issue.update.mockResolvedValue(TEST_ISSUE);
+
+      await service.update(TEST_ISSUE.id, {
+        description: '<p>mine</p><p>one</p>',
+        descriptionBase: '<p>one</p>',
+      });
+
+      const { data } = prisma.issue.update.mock.calls[0][0];
+      expect(data.description).toBe('<p>mine</p><p>one</p><p>theirs</p>');
+      expect(data).not.toHaveProperty('descriptionBase');
+    });
+
+    it('caps the merge base like the description itself', async () => {
+      const descriptionBase = 'x'.repeat(100_001);
+      await expect(
+        service.update(TEST_ISSUE.id, { description: '<p>a</p>', descriptionBase }),
+      ).rejects.toThrow('descriptionBase');
+    });
+
     it('syncs labels when labelIds provided', async () => {
       const labelId = '00000000-0000-0000-0000-000000000500';
       prisma.issue.findUnique.mockResolvedValue({

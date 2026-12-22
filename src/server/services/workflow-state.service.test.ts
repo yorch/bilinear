@@ -15,6 +15,8 @@ describe('WorkflowStateService', () => {
   beforeEach(() => {
     prisma = createMockPrisma();
     service = new WorkflowStateService(prisma as never);
+    prisma.workflowState.findMany.mockResolvedValue([]);
+    prisma.issue.count.mockResolvedValue(0);
   });
 
   describe('create', () => {
@@ -113,7 +115,45 @@ describe('WorkflowStateService', () => {
     });
   });
 
+  describe('names', () => {
+    const [state] = DEFAULT_WORKFLOW_STATES;
+
+    it('refuses a name the team already uses, whatever its case', async () => {
+      prisma.workflowState.findMany.mockResolvedValue([{ name: 'In Review' }]);
+
+      await expect(
+        service.create({
+          color: '#000',
+          name: 'in review ',
+          teamId: TEST_TEAM.id,
+          type: 'started',
+        }),
+      ).rejects.toThrow('This team already has a state named "In Review"');
+      expect(prisma.workflowState.create).not.toHaveBeenCalled();
+    });
+
+    it('lets a state that already shares its name be edited, but not renamed onto another', async () => {
+      prisma.workflowState.findUnique.mockResolvedValue({ name: 'Todo', teamId: TEST_TEAM.id });
+      prisma.workflowState.findMany.mockResolvedValue([{ name: 'todo' }, { name: 'Done' }]);
+      prisma.workflowState.update.mockResolvedValue(state);
+
+      await service.update(state.id, { color: '#fff', name: 'Todo' });
+      expect(prisma.workflowState.update).toHaveBeenCalledTimes(1);
+      await expect(service.update(state.id, { name: 'DONE' })).rejects.toThrow('named "Done"');
+      expect(prisma.workflowState.update).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe('archive', () => {
+    it('refuses while issues are in the state, archived ones included, and no target is given', async () => {
+      prisma.issue.count.mockResolvedValueOnce(2).mockResolvedValueOnce(3);
+
+      await expect(service.archive(DEFAULT_WORKFLOW_STATES[0])).rejects.toThrow(
+        'still holds 5 issues. Choose a state to move them to.',
+      );
+      expect(prisma.workflowState.update).not.toHaveBeenCalled();
+    });
+
     it('archives a non-required state type', async () => {
       const backlogState = DEFAULT_WORKFLOW_STATES[0]; // backlog type
       prisma.workflowState.update.mockResolvedValue({
@@ -122,7 +162,7 @@ describe('WorkflowStateService', () => {
       });
 
       const result = await service.archive(backlogState);
-      expect(result.archivedAt).not.toBeNull();
+      expect(result.state.archivedAt).not.toBeNull();
     });
 
     it('archives a completed state when another completed state exists', async () => {
@@ -134,7 +174,7 @@ describe('WorkflowStateService', () => {
       });
 
       const result = await service.archive(completedState);
-      expect(result.archivedAt).not.toBeNull();
+      expect(result.state.archivedAt).not.toBeNull();
     });
 
     it('throws LastRequiredStateError when archiving the only completed state', async () => {

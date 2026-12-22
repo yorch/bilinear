@@ -111,8 +111,9 @@ describe('formatDueDate', () => {
     expect(formatDueDate(undefined)).toBe('');
   });
 
-  it('formats a date as "MMM d"', () => {
+  it('formats day and month in the order of the locale', () => {
     expect(formatDueDate('2026-06-15T12:00:00')).toBe('Jun 15');
     expect(formatDueDate('2026-01-03T12:00:00')).toBe('Jan 3');
+    expect(formatDueDate('2026-12-23', 'es-ES')).toBe('23 dic');
   });
 });

@@ -2,20 +2,23 @@
 
 import { observer } from 'mobx-react-lite';
 import dynamic from 'next/dynamic';
-import { useParams, useRouter } from 'next/navigation';
-import { useCallback } from 'react';
+import { useParams } from 'next/navigation';
+import { useCallback, useEffect } from 'react';
 import { GlobalCreateIssueModal } from '@/components/issues/global-create-issue-modal';
 import { ConnectionToasts } from '@/components/layouts/connection-toasts';
 import { ShortcutHelpModal } from '@/components/layouts/shortcut-help-modal';
 import { useNotificationSync } from '@/components/notifications/use-notification-sync';
 import { CreateTeamModal } from '@/components/teams/create-team-modal';
 import { useChord, useHotkeys } from '@/hooks/use-hotkeys';
+import { useOfflineLinkGuard, useOfflineSafeRouter } from '@/hooks/use-offline-navigation';
 import { useRecentItems } from '@/hooks/use-recent-items';
 import { useTranslations } from '@/hooks/use-translations';
 import { useViewerTeamRoleSync } from '@/hooks/use-viewer-team-role-sync';
+import { afterHydration } from '@/lib/after-hydration';
 import type { DBTeam, DBWorkflowState } from '@/lib/db';
 import { gql } from '@/lib/graphql';
 import { TEAM_CREATE_MUTATION } from '@/lib/graphql-queries';
+import { loadCommandPalette, preloadLazyChunks } from '@/lib/lazy-chunks';
 import { toast } from '@/lib/toast';
 import { gqlError } from '@/lib/utils';
 import { useStore } from '@/providers/store-provider';
@@ -23,7 +26,7 @@ import { useStore } from '@/providers/store-provider';
 // Lazy-load CommandPalette: its bundle only ships to the browser after the
 // user first opens the palette (Cmd+K). ssr:false because it has
 // no meaningful server rendering — it's a popover gated by uiStore state.
-const CommandPalette = dynamic(() => import('@/components/command-palette/command-palette'), {
+const CommandPalette = dynamic(loadCommandPalette, {
   ssr: false,
 });
 
@@ -43,10 +46,13 @@ export const WorkspaceClient = observer(function WorkspaceClient({
   const params = useParams<{ key?: string; workspace: string }>();
   const workspaceKey = params.workspace;
   const { items: recentItems } = useRecentItems(workspaceKey);
-  const router = useRouter();
+  const router = useOfflineSafeRouter();
 
   useNotificationSync();
   useViewerTeamRoleSync();
+  useOfflineLinkGuard();
+
+  useEffect(() => afterHydration(preloadLazyChunks), []);
 
   useHotkeys(['meta+k', 'ctrl+k'], () => uiStore.toggleCommandPalette(), { allowInInput: true }, [
     uiStore,

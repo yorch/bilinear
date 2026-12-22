@@ -18,6 +18,7 @@ import {
   AlreadyMemberError,
   hashInviteToken,
   InvalidInviteEmailError,
+  InvalidInviteTeamError,
   InviteEmailFailedError,
   InviteEmailMismatchError,
   InviteNotFoundError,
@@ -104,6 +105,28 @@ describe('OrganizationInviteService.create', () => {
     );
   });
 
+  it('refuses a team that is gone or belongs to another workspace', async () => {
+    prisma.team.count.mockResolvedValue(1);
+    await expect(
+      svc.create({ ...OWNER, email: 'a@example.com', role: 'member', teamIds: ['t1', 't2'] }),
+    ).rejects.toBeInstanceOf(InvalidInviteTeamError);
+    expect(prisma.team.count).toHaveBeenCalledWith({
+      where: { archivedAt: null, id: { in: ['t1', 't2'] }, organizationId: TEST_ORG.id },
+    });
+    expect(sendInviteEmail).not.toHaveBeenCalled();
+  });
+
+  it('keeps the chosen teams on the invitation', async () => {
+    prisma.team.count.mockResolvedValue(1);
+    const invite = await svc.create({
+      ...OWNER,
+      email: 'a@example.com',
+      role: 'member',
+      teamIds: ['t1', 't1'],
+    });
+    expect(invite.teamIds).toEqual(['t1']);
+  });
+
   it('lowercases the email so acceptance can compare case-insensitively', async () => {
     const invite = await svc.create({ ...OWNER, email: '  Mixed@Case.COM ', role: 'member' });
 
@@ -166,6 +189,17 @@ describe('OrganizationInviteService.create', () => {
       TooManyInvitesError,
     );
   });
+
+  it('names the limit that applies to the workspace, not the default', async () => {
+    prisma.organizationInvite.count.mockResolvedValue(1);
+    const limited = new OrganizationInviteService(
+      prisma as never,
+      { getInt: async () => 1 } as never,
+    );
+    await expect(limited.create({ ...OWNER, email: 'a@b.com', role: 'member' })).rejects.toThrow(
+      'at most 1 pending invitation.',
+    );
+  });
 });
 
 describe('OrganizationInviteService.accept', () => {
@@ -178,6 +212,7 @@ describe('OrganizationInviteService.accept', () => {
     organization: { id: TEST_ORG.id, name: 'Acme', urlKey: 'acme' },
     organizationId: TEST_ORG.id,
     role: 'admin',
+    teamIds: [] as string[],
   };
 
   const newMembership = {
@@ -198,17 +233,39 @@ describe('OrganizationInviteService.accept', () => {
   });
 
   it('grants the invited role and marks the invitation spent', async () => {
-    const result = await svc.accept('raw-token', TEST_USER.id);
+    const result = await svc.accept({ token: 'raw-token' }, TEST_USER.id);
 
     expect(result).toEqual({
       created: true,
       membership: newMembership,
       organization: liveInvite.organization,
       role: 'admin',
+      teamMemberships: [],
     });
     expect(prisma.organizationMember.create).toHaveBeenCalledWith({
       data: { organizationId: TEST_ORG.id, role: 'admin', userId: TEST_USER.id },
     });
+  });
+
+  it('joins the invited teams that still exist', async () => {
+    prisma.organizationInvite.findFirst.mockResolvedValue({
+      ...liveInvite,
+      teamIds: ['t1', 'gone'],
+    });
+    prisma.team.findMany.mockResolvedValue([{ id: 't1' }]);
+    prisma.teamMembership.createManyAndReturn.mockResolvedValue([{ id: 'tm-1', teamId: 't1' }]);
+
+    const result = await svc.accept({ id: 'invite-1' }, TEST_USER.id);
+
+    expect(prisma.organizationInvite.findFirst.mock.calls[0][0].where).toMatchObject({
+      acceptedAt: null,
+      id: 'invite-1',
+      revokedAt: null,
+    });
+    expect(result.teamMemberships).toEqual([{ id: 'tm-1', teamId: 't1' }]);
+    expect(prisma.teamMembership.createManyAndReturn).toHaveBeenCalledWith(
+      expect.objectContaining({ data: [{ teamId: 't1', userId: TEST_USER.id }] }),
+    );
   });
 
   it('claims atomically so two concurrent acceptances cannot both win', async () => {
@@ -216,7 +273,9 @@ describe('OrganizationInviteService.accept', () => {
     // find-then-write — a lost race reports count 0.
     prisma.organizationInvite.updateMany.mockResolvedValue({ count: 0 });
 
-    await expect(svc.accept('raw-token', TEST_USER.id)).rejects.toBeInstanceOf(InviteNotFoundError);
+    await expect(svc.accept({ token: 'raw-token' }, TEST_USER.id)).rejects.toBeInstanceOf(
+      InviteNotFoundError,
+    );
     expect(prisma.organizationMember.create).not.toHaveBeenCalled();
   });
 
@@ -224,7 +283,7 @@ describe('OrganizationInviteService.accept', () => {
     // Otherwise the link is a bearer token: whoever receives a forwarded
     // copy of the email joins the workspace.
     prisma.user.findUnique.mockResolvedValue({ email: 'someone-else@example.com' });
-    await expect(svc.accept('raw-token', TEST_USER.id)).rejects.toBeInstanceOf(
+    await expect(svc.accept({ token: 'raw-token' }, TEST_USER.id)).rejects.toBeInstanceOf(
       InviteEmailMismatchError,
     );
     expect(prisma.organizationInvite.updateMany).not.toHaveBeenCalled();
@@ -232,13 +291,15 @@ describe('OrganizationInviteService.accept', () => {
 
   it('matches the email case-insensitively', async () => {
     prisma.user.findUnique.mockResolvedValue({ email: 'Invited@Example.com' });
-    await expect(svc.accept('raw-token', TEST_USER.id)).resolves.toBeDefined();
+    await expect(svc.accept({ token: 'raw-token' }, TEST_USER.id)).resolves.toBeDefined();
   });
 
   it('rejects a token with no live invitation behind it', async () => {
     prisma.organizationInvite.findFirst.mockResolvedValue(null);
 
-    await expect(svc.accept('bad-token', TEST_USER.id)).rejects.toBeInstanceOf(InviteNotFoundError);
+    await expect(svc.accept({ token: 'bad-token' }, TEST_USER.id)).rejects.toBeInstanceOf(
+      InviteNotFoundError,
+    );
   });
 
   it('leaves an existing membership untouched rather than re-roling it', async () => {
@@ -247,7 +308,7 @@ describe('OrganizationInviteService.accept', () => {
     const existing = { ...newMembership, role: 'owner' };
     prisma.organizationMember.findUnique.mockResolvedValue(existing);
 
-    const result = await svc.accept('raw-token', TEST_USER.id);
+    const result = await svc.accept({ token: 'raw-token' }, TEST_USER.id);
 
     expect(prisma.organizationMember.create).not.toHaveBeenCalled();
     expect(result.membership).toEqual(existing);

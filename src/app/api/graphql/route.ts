@@ -8,6 +8,7 @@ import depthLimit from 'graphql-depth-limit';
 import { NextRequest } from 'next/server';
 import type { GraphQLContext } from '@/server/graphql/context';
 import { createContext } from '@/server/graphql/context';
+import { impersonationAuditPlugin } from '@/server/graphql/impersonation-audit';
 import { resolvers } from '@/server/graphql/resolvers';
 import { typeDefs } from '@/server/graphql/schema';
 import { env } from '@/server/lib/env';
@@ -172,6 +173,7 @@ const server = new ApolloServer<GraphQLContext>({
   },
   plugins: [
     observabilityPlugin,
+    impersonationAuditPlugin,
     {
       // Origin allow-list: even with csrfPrevention, lock down the set of
       // origins that can hit /api/graphql. Locks out third-party sites
@@ -182,7 +184,7 @@ const server = new ApolloServer<GraphQLContext>({
         const origin = request.http?.headers.get('origin') ?? null;
         if (!isOriginStringAllowed(origin)) {
           throw new GraphQLError('Origin not allowed', {
-            extensions: { code: 'FORBIDDEN' },
+            extensions: { code: 'FORBIDDEN', http: { status: 403 } },
           });
         }
         return {};
@@ -201,7 +203,7 @@ const server = new ApolloServer<GraphQLContext>({
             const scopes = contextValue.apiKeyScopes ?? null;
             if (scopes !== null && !apiScopesAllowWrite(scopes)) {
               throw new GraphQLError('API key lacks the "write" scope', {
-                extensions: { code: 'FORBIDDEN' },
+                extensions: { code: 'FORBIDDEN', http: { status: 403 } },
               });
             }
           },
@@ -271,6 +273,9 @@ async function handleRequest(req: NextRequest): Promise<Response> {
   }
   if (ctx.userId) {
     bindings.userId = ctx.userId;
+  }
+  if (ctx.impersonatorId) {
+    bindings.impersonatorId = ctx.impersonatorId;
   }
 
   return runWithRequestContext(bindings, async () => {

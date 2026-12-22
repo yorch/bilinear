@@ -10,6 +10,7 @@ import {
   verifyRefreshToken,
 } from '../lib/jwt';
 import {
+  AccountSuspendedError,
   AuthService,
   apiScopesAllowWrite,
   InvalidCodeError,
@@ -769,5 +770,21 @@ describe('AuthService.verifyMagicLink', () => {
     );
 
     expect(findOrCreate).not.toHaveBeenCalled();
+  });
+
+  it('says the account is suspended only once the code has been proven', async () => {
+    const suspended = { ...TEST_USER, active: false };
+    vi.spyOn(userService, 'findByEmail').mockResolvedValue(suspended as never);
+    vi.spyOn(userService, 'findById').mockResolvedValue(suspended as never);
+    prisma.user.findUnique.mockResolvedValue(suspended);
+    prisma.authToken.updateMany.mockResolvedValue({ count: 0 });
+    await expect(service.verifyMagicLink(TEST_USER.email, '999999')).rejects.toBeInstanceOf(
+      InvalidCodeError,
+    );
+    prisma.authToken.updateMany.mockResolvedValue({ count: 1 });
+    await expect(service.verifyMagicLink(TEST_USER.email, '123456')).rejects.toBeInstanceOf(
+      AccountSuspendedError,
+    );
+    expect(prisma.authToken.create).not.toHaveBeenCalled();
   });
 });

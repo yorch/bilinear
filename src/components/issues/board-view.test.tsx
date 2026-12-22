@@ -1,11 +1,15 @@
 import type { DndContext } from '@dnd-kit/core';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { BoardView } from './board-view';
+import { BoardView, boardKeyboardCoordinates } from './board-view';
 import type { IssueRowData } from './issue-row';
 
 type DndProps = React.ComponentProps<typeof DndContext>;
-const dnd = vi.hoisted(() => ({ dropIds: [] as string[], props: {} as unknown }));
+const dnd = vi.hoisted(() => ({
+  dropIds: [] as string[],
+  overlay: {} as { dropAnimation?: unknown },
+  props: {} as unknown,
+}));
 vi.mock('@dnd-kit/core', async importActual => {
   const actual = await importActual<typeof import('@dnd-kit/core')>();
   return {
@@ -13,6 +17,10 @@ vi.mock('@dnd-kit/core', async importActual => {
     DndContext: (props: DndProps) => {
       dnd.props = props;
       return <actual.DndContext {...props} />;
+    },
+    DragOverlay: (props: React.ComponentProps<typeof actual.DragOverlay>) => {
+      dnd.overlay = props;
+      return <actual.DragOverlay {...props} />;
     },
     useDroppable: (args: Parameters<typeof actual.useDroppable>[0]) => {
       dnd.dropIds.push(String(args.id));
@@ -183,4 +191,140 @@ it('says "no match" with a way to clear when filters empty the board', () => {
   fireEvent.click(screen.getByRole('button', { name: 'issues.clearFilters' }));
   expect(onClearFilters).toHaveBeenCalled();
   expect(screen.queryByText('issues.noIssues')).toBeNull();
+});
+
+describe('BoardView with an archived state', () => {
+  const archived = {
+    archivedAt: '2026-01-01',
+    color: 'c',
+    id: 'old',
+    name: 'Old',
+    position: 3,
+    type: 'started',
+  };
+  const all = [...(states as unknown as object[]), archived] as never;
+
+  it('draws it while it holds an issue, which can leave but not be joined', () => {
+    render(board({ issues: [issue('A'), issue('B', { stateId: 'old' })], states: all }));
+    expect(openButton('B')).toBeVisible();
+    drop('A', 'B');
+    expect(onUpdate).not.toHaveBeenCalled();
+    drop('B', 'A');
+    expect(onUpdate).toHaveBeenCalledWith('B', expect.objectContaining({ stateId: 'todo' }));
+  });
+
+  it('does not draw it once it is empty', () => {
+    render(board({ states: all }));
+    expect(screen.queryByText('Old')).toBeNull();
+  });
+});
+
+describe('BoardView announcements', () => {
+  const say = (kind: 'onDragOver' | 'onDragStart', activeId: string, overId?: string) =>
+    (dnd.props as DndProps).accessibility?.announcements?.[kind]?.({
+      active: { id: activeId },
+      over: overId ? { id: overId } : null,
+    } as never);
+
+  it('names the issue, the column and the position, never an internal id', () => {
+    render(board());
+    expect(say('onDragStart', 'A')).toContain('ENG-A');
+    const over = say('onDragOver', 'A', 'D');
+    expect(over).toContain('ENG-A');
+    expect(over).toContain('Done');
+    expect(over).toContain('issues.drag.position');
+  });
+});
+
+describe('BoardView in a scrolled pane', () => {
+  it('does not animate the drop, which would scroll the pane to the card', () => {
+    render(board());
+    expect(dnd.overlay.dropAnimation).toBeNull();
+  });
+
+  it('keeps the headings in view, with no scroller between them and the pane', () => {
+    render(<div data-testid="pane">{board()}</div>);
+    let node = screen.getByText('Done').parentElement;
+    expect(node).toHaveClass('sticky', 'top-0');
+    while (node && node.dataset.testid !== 'pane') {
+      expect(node.className).not.toMatch(/overflow-/);
+      node = node.parentElement;
+    }
+    expect(node).not.toBeNull();
+  });
+});
+
+describe('dragging a card with the arrow keys', () => {
+  const rect = (left: number, top: number, width: number, height: number) => ({
+    bottom: top + height,
+    height,
+    left,
+    right: left + width,
+    top,
+    width,
+  });
+  const targets = [
+    ['col-1', rect(0, 0, 300, 600), true],
+    ['A', rect(10, 10, 280, 100), false],
+    ['B', rect(10, 120, 280, 100), false],
+    ['col-2', rect(320, 0, 300, 600), true],
+    ['C', rect(330, 10, 280, 100), false],
+    ['D', rect(330, 120, 280, 100), false],
+    ['col-3', rect(640, 0, 300, 600), true],
+    // The next swimlane.
+    ['low-2', rect(320, 700, 300, 600), true],
+  ] as const;
+  const press = (code: string, collisionRect: ReturnType<typeof rect>) =>
+    boardKeyboardCoordinates(
+      new KeyboardEvent('keydown', { code }) as never,
+      {
+        context: {
+          active: { id: 'B' },
+          collisionRect,
+          droppableContainers: {
+            getEnabled: () =>
+              targets.map(([id, , isColumn]) => ({
+                data: { current: isColumn ? { type: 'column' } : {} },
+                id,
+              })),
+          },
+          droppableRects: new Map(targets.map(([id, r]) => [id, r])),
+        },
+      } as never,
+    );
+
+  it('goes to the next column with the first press, at the same height', () => {
+    expect(press('ArrowRight', rect(10, 120, 280, 100))).toEqual({ x: 330, y: 120 });
+    expect(press('ArrowRight', rect(330, 120, 280, 100))).toEqual({ x: 650, y: 0 });
+    expect(press('ArrowLeft', rect(650, 0, 280, 100))).toEqual({ x: 330, y: 10 });
+  });
+
+  it('stays put at the edge of the board', () => {
+    expect(press('ArrowLeft', rect(10, 120, 280, 100))).toBeUndefined();
+  });
+});
+
+describe('BoardView with a long column', () => {
+  it('mounts only the cards near the viewport', () => {
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        disconnect() {}
+        observe() {}
+        unobserve() {}
+      },
+    );
+    const many = Array.from({ length: 300 }, (_, i) =>
+      issue('A', { id: `n${i}`, identifier: `ENG-${i}`, title: `Card ${i}` }),
+    );
+    // A page scrolls the board; the virtual column needs that ancestor.
+    const { container } = render(
+      <div style={{ overflowY: 'auto' }}>{board({ issues: many })}</div>,
+    );
+    expect(container.textContent).toContain('300');
+    expect(screen.queryAllByRole('button', { name: /issues.openIssueNamed/ }).length).toBeLessThan(
+      100,
+    );
+    vi.unstubAllGlobals();
+  });
 });

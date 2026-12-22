@@ -1,26 +1,29 @@
 'use client';
 
 import { useEffect } from 'react';
+import { useVisibilityRefresh } from '@/hooks/use-visibility-refresh';
+import { afterHydration } from '@/lib/after-hydration';
 import type { DBNotification } from '@/lib/db';
 import { gqlMutate } from '@/lib/graphql';
 import { useStore } from '@/providers/store-provider';
 import type { LaneUnread, NotificationStore } from '@/stores/notification-store';
 import { classifyNotification } from './notification-priority';
 import { NOTIFICATIONS_PAGE_QUERY, NOTIFICATIONS_WITH_COUNT_QUERY } from './notification-queries';
+import { notificationEntityIds } from './notification-target';
 
 /**
  * Keeps `notificationStore` warm for the whole shell, so the Inbox unread
  * badge is correct on every page and not only after the Inbox has been opened.
  *
- * Notifications are not delivered over WebSocket (a notification belongs to
- * one recipient, and SyncActions broadcast org-wide), so this is a fetch on
- * mount plus a refresh whenever the tab becomes visible again and once a minute
- * while it stays visible. Each result reconciles the pool (rows the server
+ * New notifications arrive over the WebSocket like any other row (delivered to
+ * their owner only). This fetch provides what that stream does not: the first
+ * page and the server's exact counts, refreshed when the tab becomes visible
+ * again and once a minute, which also covers a dropped connection. Each result reconciles the pool (rows the server
  * dropped, e.g. snoozed elsewhere, leave the badge count). Failures are
  * silent here: the Inbox reads `loadState` from the store and owns the error UI.
  */
 const PAGE_LIMIT = 50;
-/** Background refresh while the tab stays visible (notifications aren't pushed). */
+/** Background refresh while the tab stays visible (a backstop for the live stream). */
 const REFRESH_INTERVAL_MS = 60_000;
 
 function parseLaneCounts(raw: unknown): LaneUnread | undefined {
@@ -77,6 +80,20 @@ export function useNotificationSync(): void {
   const { notificationStore } = store;
   const viewerId = store.userStore.currentUserId;
 
+  // A mention's text must go with the row it was written in. Dropped here too:
+  // the fetch only answers for the first page, and not for snoozed rows.
+  useVisibilityRefresh(
+    ({ notificationStore: inbox }) => inbox.all.flatMap(notificationEntityIds),
+    lost => {
+      notificationStore.dropMany(
+        notificationStore.all
+          .filter(n => notificationEntityIds(n).some(id => lost.has(id)))
+          .map(n => n.id),
+      );
+      void fetchNotifications(notificationStore);
+    },
+  );
+
   useEffect(() => {
     // The store counts per-lane unread locally between fetches, so it needs
     // the same lane rule the Inbox renders with.
@@ -94,11 +111,13 @@ export function useNotificationSync(): void {
         load();
       }
     };
-    load();
+    // The Inbox renders from this store, so its first render must not see rows.
+    const cancelFirstLoad = afterHydration(load);
     const timer = setInterval(onVisible, REFRESH_INTERVAL_MS);
     document.addEventListener('visibilitychange', onVisible);
     return () => {
       cancelled = true;
+      cancelFirstLoad();
       clearInterval(timer);
       document.removeEventListener('visibilitychange', onVisible);
     };

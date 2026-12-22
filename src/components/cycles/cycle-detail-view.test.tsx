@@ -51,10 +51,15 @@ describe('CycleDetailView', () => {
       Promise.resolve(field === 'cycle' ? { progress: 0.5, scope: 4 } : null),
     );
     gql.mockClear();
+    gqlQuery.mockResolvedValueOnce([{ role: 'member', teamId: 't1' }]);
+    await loadViewerTeamRoles(['t1']);
     render(<CycleDetailView cycleId="c1" teamKey="ENG" workspaceKey="acme" />);
     await act(async () => {});
   });
-  afterEach(cleanup);
+  afterEach(() => {
+    cleanup();
+    clearViewerTeamRoles();
+  });
 
   it('links an issue to the issue, not the team list', () => {
     expect(screen.getByRole('link', { name: 'Fix it' }).getAttribute('href')).toContain('i1');
@@ -80,6 +85,52 @@ describe('CycleDetailView', () => {
     } finally {
       clearViewerTeamRoles();
     }
+  });
+
+  it('offers a workspace guest nothing that changes the cycle', async () => {
+    cleanup();
+    const store = holder.current as RootStore;
+    store.userStore.pool.set('me', { displayName: 'Me', id: 'me' } as never);
+    store.userStore.setCurrentUserId('me');
+    store.organizationMemberStore.applySyncAction('I', 'om', {
+      id: 'om',
+      role: 'guest',
+      userId: 'me',
+    } as never);
+    render(<CycleDetailView cycleId="c1" teamKey="ENG" workspaceKey="acme" />);
+    await act(async () => {});
+
+    expect(screen.queryByRole('button', { name: 'cycles.detail.rollOver' })).toBeNull();
+    expect(screen.queryByTitle('cycles.detail.moreActions')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Sprint' })).toBeDisabled();
+    // Their own issues are still theirs to plan.
+    expect(screen.getByTitle('cycles.detail.removeFromCycle')).toBeInTheDocument();
+  });
+
+  it('offers to roll a completed cycle over again only while it holds unfinished work', async () => {
+    cleanup();
+    const store = holder.current as RootStore;
+    store.cycleStore.optimisticUpdate('c1', { completedAt: new Date().toISOString() });
+    render(<CycleDetailView cycleId="c1" teamKey="ENG" workspaceKey="acme" />);
+    await act(async () => {});
+    expect(screen.getByRole('button', { name: 'cycles.detail.rollOver' })).toBeInTheDocument();
+    await act(async () => store.issueStore.optimisticUpdate('i1', { cycleId: null }));
+    expect(screen.queryByRole('button', { name: 'cycles.detail.rollOver' })).toBeNull();
+  });
+
+  it('says when a completed cycle counted issues it no longer lists, and keeps its done work', async () => {
+    cleanup();
+    const store = holder.current as RootStore;
+    store.workflowStateStore.upsertMany([{ id: 's', teamId: 't1', type: 'completed' }] as never);
+    render(<CycleDetailView cycleId="c1" teamKey="ENG" workspaceKey="acme" />);
+    await act(async () => {});
+    expect(screen.queryByText('cycles.detail.leftSinceCompleted')).toBeNull();
+    expect(screen.getByTitle('cycles.detail.removeFromCycle')).toBeInTheDocument();
+    await act(async () =>
+      store.cycleStore.optimisticUpdate('c1', { completedAt: new Date().toISOString() }),
+    );
+    expect(screen.getByText('cycles.detail.leftSinceCompleted')).toBeInTheDocument();
+    expect(screen.queryByTitle('cycles.detail.removeFromCycle')).toBeNull();
   });
 
   it('asks before rolling over', () => {

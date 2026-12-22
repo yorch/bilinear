@@ -90,7 +90,7 @@ export const ORGANIZATION_CREATE_MUTATION = `
   }
 `;
 
-const INVITE_FIELDS = 'id email role expiresAt';
+const INVITE_FIELDS = 'id email role expiresAt teams { id name }';
 
 /**
  * Owner/admin-only, so it is issued separately and only once the roster has
@@ -112,8 +112,8 @@ export const UPDATE_ORG_MEMBER_ROLE_MUTATION = `
 `;
 
 export const ORGANIZATION_INVITE_CREATE_MUTATION = `
-  mutation OrganizationInviteCreate($email: String!, $role: OrganizationRole!) {
-    organizationInviteCreate(email: $email, role: $role) {
+  mutation OrganizationInviteCreate($email: String!, $role: OrganizationRole!, $teamIds: [ID!]) {
+    organizationInviteCreate(email: $email, role: $role, teamIds: $teamIds) {
       success
       invite { ${INVITE_FIELDS} }
     }
@@ -127,14 +127,20 @@ export const ORGANIZATION_INVITE_REVOKE_MUTATION = `
 `;
 
 export const ORGANIZATION_INVITE_ACCEPT_MUTATION = `
-  mutation OrganizationInviteAccept($token: String!) {
-    organizationInviteAccept(token: $token) {
+  mutation OrganizationInviteAccept($token: String, $id: ID) {
+    organizationInviteAccept(token: $token, id: $id) {
       success
       accessToken
       refreshToken
       expiresIn
       organization { id name urlKey }
     }
+  }
+`;
+
+export const TEAM_JOIN_MUTATION = `
+  mutation TeamJoin($teamId: ID!) {
+    teamJoin(teamId: $teamId) { success lastSyncId }
   }
 `;
 
@@ -149,8 +155,10 @@ export const VIEWER_ORGANIZATIONS_QUERY = `
     viewerOrganizations {
       id
       name
+      logoUrl
       role
       current
+      sessionBound
     }
   }
 `;
@@ -276,6 +284,8 @@ export const ISSUE_ACTIVITIES_QUERY = `
       field
       oldValue
       newValue
+      oldStateName
+      newStateName
       createdAt
       actor {
         id

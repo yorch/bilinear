@@ -55,11 +55,13 @@ export function TeamMemberManagement({
   onUpdateRole,
 }: TeamMemberManagementProps) {
   const t = useTranslations();
-  const ROLE_LABELS: Record<TeamRole, string> = {
-    admin: t('teams.roleAdmin'),
+  const ROLE_LABELS: Record<Exclude<TeamRole, 'admin'>, string> = {
     guest: t('teams.roleGuest'),
     member: t('teams.roleMember'),
   };
+  // A team grants its admins nothing beyond a member; what manages a team is the
+  // owner flag. So the stored value is accepted but neither offered nor named.
+  const shownRole = (role: TeamRole) => (role === 'admin' ? 'member' : role);
   const [addOpen, setAddOpen] = useState(false);
   const [search, setSearch] = useState('');
   const [adding, setAdding] = useState(false);
@@ -170,14 +172,16 @@ export function TeamMemberManagement({
                       ariaLabel={t('teams.memberRole')}
                       disabled={isLoading}
                       onChange={role => handleUpdateRole(member.membershipId, role as TeamRole)}
-                      options={(Object.keys(ROLE_LABELS) as TeamRole[]).map(r => ({
+                      options={(['member', 'guest'] as const).map(r => ({
                         label: ROLE_LABELS[r],
                         value: r,
                       }))}
-                      value={member.role}
+                      value={shownRole(member.role)}
                     />
                   ) : (
-                    <Badge tone={roleTone(member.role)}>{ROLE_LABELS[member.role]}</Badge>
+                    <Badge tone={roleTone(shownRole(member.role))}>
+                      {ROLE_LABELS[shownRole(member.role)]}
+                    </Badge>
                   )}
                 </div>
               )}

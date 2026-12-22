@@ -115,6 +115,7 @@ function estimateOptions(estimationType?: string): ValueOption[] {
 interface FilterPillProps extends FilterLookups {
   condition: FilterCondition;
   customFields?: DBCustomFieldDefinition[];
+  index: number;
   labels: IssueLabel[];
   onEdit: () => void;
   onRemove: () => void;
@@ -124,6 +125,7 @@ interface FilterPillProps extends FilterLookups {
 
 function FilterPill({
   condition,
+  index,
   states,
   users,
   labels,
@@ -181,7 +183,10 @@ function FilterPill({
   const valueLabel = isValueless(condition.operator) ? '' : rawValues.map(labelOf).join(', ');
 
   return (
-    <span className="inline-flex items-center gap-1 rounded-full border border-border bg-card px-2.5 py-0.5 text-xs text-foreground-secondary">
+    <span
+      className="inline-flex items-center gap-1 rounded-full border border-border bg-card px-2.5 py-0.5 text-xs text-foreground-secondary"
+      data-pill={index}
+    >
       <button
         aria-label={t('issues.editFilter')}
         className="inline-flex items-center gap-1 rounded-full hover:text-foreground"
@@ -345,6 +350,11 @@ function AddFilterForm({
   const filterFields = useFilterFields();
   const operators = useOperators();
   const formRef = useRef<HTMLDivElement>(null);
+
+  // The button that opened the form is gone, and the focus with it.
+  useEffect(() => {
+    formRef.current?.querySelector('button')?.focus();
+  }, []);
 
   // Dismiss on Escape or a press outside the form. A nested field / operator /
   // value popover owns its own Escape, so while one is open the form leaves the
@@ -645,6 +655,23 @@ export function FilterBuilder({
   const t = useTranslations();
   const [showAddForm, setShowAddForm] = useState(false);
   const [editingIndex, setEditingIndex] = useState<number | null>(null);
+  const addButtonRef = useRef<HTMLButtonElement>(null);
+  const pillsRef = useRef<HTMLDivElement>(null);
+  // Which pill the focus goes to once the control that had it is gone: the one
+  // that was being edited, or none, which means the Filter button.
+  const refocus = useRef<{ pill: number | null } | null>(null);
+
+  useEffect(() => {
+    const target = refocus.current;
+    refocus.current = null;
+    if (target && document.activeElement === document.body) {
+      const pill =
+        target.pill === null
+          ? null
+          : pillsRef.current?.querySelector<HTMLElement>(`[data-pill="${target.pill}"] button`);
+      (pill ?? addButtonRef.current)?.focus();
+    }
+  });
 
   const handleRemove = (index: number) => {
     const conditions = filterSet.conditions.filter((_, i) => i !== index);
@@ -652,6 +679,7 @@ export function FilterBuilder({
   };
 
   const handleAdd = (condition: FilterCondition) => {
+    refocus.current = { pill: editingIndex };
     onChange({
       ...filterSet,
       conditions:
@@ -664,6 +692,7 @@ export function FilterBuilder({
   };
 
   const closeForm = () => {
+    refocus.current = { pill: editingIndex };
     setShowAddForm(false);
     setEditingIndex(null);
   };
@@ -678,6 +707,7 @@ export function FilterBuilder({
       <button
         className="flex items-center gap-1 rounded-md px-2 py-1 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
         onClick={() => setShowAddForm(true)}
+        ref={addButtonRef}
         type="button"
       >
         <Plus className="h-3 w-3" />
@@ -704,7 +734,7 @@ export function FilterBuilder({
   );
 
   return (
-    <div className="flex min-h-8 flex-wrap items-center gap-2">
+    <div className="flex min-h-8 flex-wrap items-center gap-2" ref={pillsRef}>
       {filterSet.conditions.length > 1 && (
         <button
           className="rounded-full bg-brand-subtle px-2 py-0.5 text-xs font-medium text-brand-subtle-foreground transition-colors hover:bg-brand-subtle/80"
@@ -729,6 +759,7 @@ export function FilterBuilder({
             customFields={customFields}
             cycles={cycles}
             estimationType={estimationType}
+            index={index}
             key={`${condition.field}-${condition.customFieldId ?? ''}-${condition.operator}-${String(condition.value)}`}
             labels={labels}
             onEdit={() => {
@@ -737,6 +768,7 @@ export function FilterBuilder({
             }}
             onRemove={() => {
               closeForm();
+              refocus.current = { pill: null };
               handleRemove(index);
             }}
             projects={projects}
@@ -756,6 +788,7 @@ export function FilterBuilder({
             TOUCH_TARGET,
           )}
           onClick={() => setShowAddForm(true)}
+          ref={addButtonRef}
           title={t('issues.addFilter')}
           type="button"
         >

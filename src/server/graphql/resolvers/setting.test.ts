@@ -117,6 +117,58 @@ describe('settingResolvers', () => {
       expect(ctx.prisma.setting.upsert).not.toHaveBeenCalled();
     });
 
+    describe('a platform admin and another workspace', () => {
+      const OTHER_ORG = '99999999-9999-4999-8999-999999999999';
+      const input = { key: 'limits.maxExportRows', scope: 'org', scopeId: OTHER_ORG, value: 50 };
+
+      beforeEach(() => {
+        asPlatformAdmin();
+        // The console also works for an admin with no workspace of their own.
+        ctx.orgId = null as unknown as string;
+        ctx.prisma.setting.findUnique.mockResolvedValue(null);
+        ctx.prisma.organization.findUnique.mockImplementation(async ({ where }) =>
+          where.id === OTHER_ORG ? { id: OTHER_ORG } : null,
+        );
+      });
+
+      it('changes only the one setting, there, and tells that workspace', async () => {
+        const sync = vi.spyOn(ctx.services.sync, 'createSyncAction');
+        const orgLog = vi.spyOn(ctx.services.auditLog, 'log').mockResolvedValue(undefined);
+        const platformLog = vi
+          .spyOn(ctx.services.platformAdmin, 'recordAudit')
+          .mockResolvedValue(undefined);
+
+        await set(input);
+
+        expect(ctx.prisma.setting.upsert).toHaveBeenCalledTimes(1);
+        expect(ctx.prisma.setting.upsert.mock.calls[0][0].create).toMatchObject({
+          key: 'limits.maxExportRows',
+          scopeId: OTHER_ORG,
+        });
+        expect(sync.mock.calls.map(c => c[0])).toEqual([OTHER_ORG]);
+        expect(orgLog.mock.calls.map(c => c[0].orgId)).toEqual([OTHER_ORG]);
+        expect(platformLog).toHaveBeenCalledWith(
+          expect.objectContaining({ targetId: OTHER_ORG, targetType: 'Organization' }),
+        );
+      });
+
+      it.each(['not-a-uuid', '88888888-8888-4888-8888-888888888888'])(
+        'answers NOT_FOUND for %s',
+        async scopeId => {
+          await expect(set({ ...input, scopeId })).rejects.toMatchObject({
+            extensions: { code: 'NOT_FOUND' },
+          });
+          expect(ctx.prisma.setting.upsert).not.toHaveBeenCalled();
+        },
+      );
+
+      it('is refused while impersonating', async () => {
+        ctx.impersonatorId = 'admin-1';
+        await expect(set(input)).rejects.toBeInstanceOf(GraphQLError);
+        expect(ctx.prisma.setting.upsert).not.toHaveBeenCalled();
+      });
+    });
+
     it('refuses a user scopeId belonging to someone else', async () => {
       await expect(
         list({ scope: 'user', scopeId: '99999999-9999-9999-9999-999999999999' }),

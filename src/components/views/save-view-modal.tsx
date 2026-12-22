@@ -24,6 +24,8 @@ export interface SaveViewInput {
 }
 
 interface SaveViewModalProps {
+  /** Edit this view's name, description and sharing instead of saving a new one. */
+  editing?: { description?: string | null; name: string; shared: boolean };
   initialFilters?: FilterSet;
   initialGroupBy?: string;
   initialLayout?: string;
@@ -37,6 +39,7 @@ interface SaveViewModalProps {
 }
 
 export function SaveViewModal({
+  editing,
   open,
   onClose,
   onSubmit,
@@ -55,11 +58,12 @@ export function SaveViewModal({
   const [submitError, setSubmitError] = useState('');
 
   // Reset form on open
+  // biome-ignore lint/correctness/useExhaustiveDependencies: seeded once per open; a synced change to the view must not overwrite what is being typed
   useEffect(() => {
     if (open) {
-      setName('');
-      setDescription('');
-      setShared(false);
+      setName(editing?.name ?? '');
+      setDescription(editing?.description ?? '');
+      setShared(editing?.shared ?? false);
       setSubmitting(false);
       setSubmitError('');
     }
@@ -94,10 +98,12 @@ export function SaveViewModal({
 
   const canSubmit = name.trim().length > 0 && !submitting;
 
+  const title = t(editing ? 'customViews.edit' : 'properties.saveView.title');
+
   return (
-    <ModalDialog aria-label={t('properties.saveView.title')} onClose={onClose} open={open}>
+    <ModalDialog aria-label={title} onClose={onClose} open={open}>
       <form className="flex flex-col" onSubmit={handleSubmit}>
-        <ModalHeader title={t('properties.saveView.title')} />
+        <ModalHeader title={title} />
 
         <div className="flex flex-col gap-4 px-5 py-4">
           {summary && <p className="text-xs text-muted-foreground">{summary}</p>}
@@ -145,7 +151,11 @@ export function SaveViewModal({
           onCancel={onClose}
           submitDisabled={!canSubmit}
           submitError={submitError}
-          submitLabel={submitting ? t('common.saving') : t('properties.saveView.saveView')}
+          submitLabel={
+            submitting
+              ? t('common.saving')
+              : t(editing ? 'common.save' : 'properties.saveView.saveView')
+          }
         />
       </form>
     </ModalDialog>

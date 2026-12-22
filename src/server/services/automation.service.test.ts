@@ -25,7 +25,7 @@ describe('AutomationService', () => {
         createForIssueAssignments: vi.fn(),
         createForStatusChanges: vi.fn(),
         notifyCommentSubscribers: vi.fn().mockResolvedValue({ count: 0 }),
-        notifyMentions: vi.fn().mockResolvedValue(undefined),
+        notifyMentions: vi.fn().mockResolvedValue([]),
       },
       sync: { createSyncAction: vi.fn(), publish: vi.fn(), recordSyncAction: vi.fn() },
       webhook: {
@@ -90,6 +90,38 @@ describe('AutomationService', () => {
         AutomationRuleNotFoundError,
       );
     });
+
+    it('does not edit a deleted rule', async () => {
+      prisma.automationRule.findFirst.mockResolvedValue(null);
+      await expect(service.update('rule-1', 'org-1', { name: 'x' })).rejects.toBeInstanceOf(
+        AutomationRuleNotFoundError,
+      );
+      expect(prisma.automationRule.findFirst.mock.calls[0][0].where).toMatchObject({
+        archivedAt: null,
+      });
+    });
+
+    it('makes whoever rewrites the comment its author, and nobody else', async () => {
+      const comment = (body: string) => ({ config: { body }, type: 'post_comment' as const });
+      prisma.automationRule.findFirst.mockResolvedValue({
+        actions: [comment('Thanks!')],
+        createdById: 'author-1',
+        id: 'rule-1',
+      });
+      prisma.automationRule.update.mockResolvedValue({});
+
+      await service.update('rule-1', 'org-1', { actions: [comment('I quit')] }, 'editor-1');
+      await service.update(
+        'rule-1',
+        'org-1',
+        { actions: [comment('Thanks!')], name: 'x' },
+        'editor-1',
+      );
+      await service.update('rule-1', 'org-1', { enabled: false }, 'editor-1');
+
+      const authors = prisma.automationRule.update.mock.calls.map(c => c[0].data.createdById);
+      expect(authors).toEqual(['editor-1', undefined, undefined]);
+    });
   });
 
   describe('introspection', () => {
@@ -148,6 +180,23 @@ describe('AutomationService', () => {
         data: { lastRunAt: expect.any(Date), runCount: { increment: 1 } },
         where: { id: 'rule-1' },
       });
+    });
+
+    it.each([
+      ['a status of another team', 'set_state', { stateId: 'other' }],
+      ['an assignee outside the team', 'set_assignee', { assigneeId: 'outsider' }],
+      ['a label the write refuses', 'add_label', { labelId: 'foreign' }],
+    ])('does not count a run for %s', async (_l, type, config) => {
+      prisma.automationRule.findMany.mockResolvedValue([
+        { actions: [{ config, type }], conditions: null, id: 'r', triggerType: 'issue_created' },
+      ]);
+      prisma.workflowState.findFirst.mockResolvedValue(null);
+      prisma.teamMembership.findFirst.mockResolvedValue(null);
+      deps.issue.update.mockRejectedValue(new Error('Label not found'));
+
+      await service.evaluateForIssue('org-1', { issue, type: 'issue_created' }, 'user-1');
+
+      expect(prisma.automationRule.update).not.toHaveBeenCalled();
     });
 
     it('skips a rule whose stored actions fail validation instead of executing them', async () => {

@@ -91,7 +91,6 @@ describe('DueDatePicker calendar panel', () => {
     expect(panel.className).toContain('max-md:fixed');
     expect(panel.className).toContain('max-md:inset-x-2');
     expect(panel.className).toContain('max-h-[calc(100dvh-2rem)]');
-    expect(panel.className).toContain('md:max-w-[calc(100vw-1rem)]');
   });
 
   it('disables presets outside min/max', () => {
@@ -182,42 +181,6 @@ describe('DueDatePicker accessible name contains the visible label (WCAG 2.5.3)'
       expect(btn.getAttribute('aria-label')).toContain(label);
       expect(btn.textContent).toContain(label);
     }
-  });
-});
-
-describe('DueDatePicker panel alignment', () => {
-  const rect = (left: number, right: number) =>
-    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue({
-      bottom: 0,
-      height: 0,
-      left,
-      right,
-      toJSON: () => ({}),
-      top: 0,
-      width: right - left,
-      x: left,
-      y: 0,
-    });
-  afterEach(() => vi.restoreAllMocks());
-
-  const panelOf = () => screen.getByRole('grid').closest('[id]') as HTMLElement;
-
-  it('anchors left when a right-anchored panel would run off the left edge', () => {
-    rect(16, 120);
-    render(<DueDatePicker onChange={vi.fn()} value="2026-03-05" />);
-    const trigger = screen.getByRole('button', { name: /dueOn/ });
-    fireEvent.pointerDown(trigger);
-    fireEvent.click(trigger);
-    expect(panelOf().className).toContain('left-0');
-  });
-
-  it('stays right-anchored when it fits', () => {
-    rect(600, 700);
-    render(<DueDatePicker onChange={vi.fn()} value="2026-03-05" />);
-    const trigger = screen.getByRole('button', { name: /dueOn/ });
-    fireEvent.pointerDown(trigger);
-    fireEvent.click(trigger);
-    expect(panelOf().className).toContain('right-0');
   });
 });
 

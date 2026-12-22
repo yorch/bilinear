@@ -46,7 +46,7 @@ function makeCtx(): Ctx {
 /** The caller is a member of every team EXCEPT the private one, which they cannot see. */
 function outsideThePrivateTeam(ctx: Ctx) {
   ctx.prisma.team.findMany.mockResolvedValue([
-    { id: PRIVATE_TEAM, memberships: [], organizationId: TEST_ORG.id },
+    { id: PRIVATE_TEAM, memberships: [], organizationId: TEST_ORG.id, private: true },
   ]);
   ctx.prisma.teamMembership.findUnique.mockImplementation(
     async ({ where }: { where: { teamId_userId: { teamId: string } } }) =>
@@ -104,6 +104,18 @@ describe('issueActivities', () => {
       ctx as never,
     );
     expect(rows).toHaveLength(1);
+  });
+
+  it('names the statuses of an entry, archived ones too', async () => {
+    ctx.prisma.workflowState.findMany.mockImplementation(async ({ where }: { where: object }) =>
+      'archivedAt' in where ? [] : [{ archivedAt: new Date(), id: 'old', name: 'In Review' }],
+    );
+    const entry = { field: 'stateId', newValue: 'gone', oldValue: 'old' } as never;
+    const { newStateName, oldStateName } = issueActivityResolvers.IssueActivity;
+    expect(await oldStateName(entry, {}, ctx as never)).toBe('In Review');
+    expect(await newStateName(entry, {}, ctx as never)).toBeNull();
+    const title = { field: 'title', newValue: 'b', oldValue: 'old' } as never;
+    expect(await oldStateName(title, {}, ctx as never)).toBeNull();
   });
 
   it('redacts the private team key from a team-move entry for a viewer outside that team', async () => {

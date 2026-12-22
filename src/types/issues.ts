@@ -5,6 +5,7 @@
  */
 
 export interface WorkflowState {
+  archivedAt?: string | null;
   color: string;
   id: string;
   name: string;

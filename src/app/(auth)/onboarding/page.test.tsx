@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const findMember = vi.fn();
+const listForEmail = vi.fn();
 vi.mock('next/headers', () => ({ headers: async () => new Headers({ host: 'localhost' }) }));
 vi.mock('next/navigation', () => ({ redirect: vi.fn() }));
 vi.mock('@/lib/page-metadata', () => ({ titleMetadata: async () => ({}) }));
@@ -11,16 +12,21 @@ vi.mock('@/server/lib/prisma', () => ({
 vi.mock('@/server/lib/session-claim', () => ({
   readSessionClaim: async () => ({ orgId: null, userId: 'u1' }),
 }));
+vi.mock('@/server/services/organization-invite.service', () => ({
+  OrganizationInviteService: class {
+    listForEmail = (...a: unknown[]) => listForEmail(...a);
+  },
+}));
 vi.mock('@/server/services/user.service', () => ({
   UserService: class {
-    findById = async () => ({ name: 'Ada' });
+    findById = async () => ({ email: 'ada@x.com', name: 'Ada' });
     findUsableMembership = async () => null;
   },
 }));
 
 import OnboardingPage from './page';
 
-type Props = { resume: unknown };
+type Props = { email: unknown; invites: unknown; resume: unknown };
 async function render(search: { org?: string; step?: string }) {
   const el = (await OnboardingPage({ searchParams: Promise.resolve(search) })) as {
     props: Props;
@@ -31,6 +37,17 @@ async function render(search: { org?: string; step?: string }) {
 describe('OnboardingPage resume', () => {
   beforeEach(() => {
     findMember.mockReset();
+    listForEmail.mockReset().mockResolvedValue([]);
+  });
+
+  it('names the account and lists the invitations waiting for it, without their roles or tokens', async () => {
+    listForEmail.mockResolvedValue([
+      { id: 'i1', organization: { name: 'Acme' }, role: 'admin', tokenHash: 'h' },
+    ]);
+    const el = (await OnboardingPage({ searchParams: Promise.resolve({}) })) as { props: Props };
+    expect(listForEmail).toHaveBeenCalledWith('ada@x.com');
+    expect(el.props.email).toBe('ada@x.com');
+    expect(el.props.invites).toEqual([{ id: 'i1', organizationName: 'Acme' }]);
   });
 
   it('restores a step only for a workspace the viewer owns', async () => {

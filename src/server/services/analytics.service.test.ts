@@ -222,68 +222,85 @@ describe('AnalyticsService', () => {
   });
 
   describe('cycleScopeAndCarryover', () => {
-    it('subtracts carryover from raw scope-creep and derives percentages', async () => {
-      prisma.cycle.findUnique.mockResolvedValue({ carryoverCount: 2 });
-      // total, scopeCreep, completed (order matches the Promise.all array)
-      prisma.issue.count
-        .mockResolvedValueOnce(10)
-        .mockResolvedValueOnce(5)
-        .mockResolvedValueOnce(7);
+    const startsAt = new Date('2026-03-01T00:00:00Z');
+    const CYCLE = {
+      carriedIssueIds: [] as string[],
+      carryoverCount: 0,
+      completionSnapshot: null as unknown,
+      endsAt: new Date('2026-03-15T00:00:00Z'),
+      id: 'c1',
+      startsAt,
+    };
+    const hoursIn = (hours: number) => new Date(startsAt.getTime() + hours * 3_600_000);
+    const issue = (id: string, addedToCycleAt: Date | null, done = false) => ({
+      addedToCycleAt,
+      canceledAt: null,
+      completedAt: done ? hoursIn(48) : null,
+      estimate: null,
+      id,
+      state: { type: done ? 'completed' : 'started' },
+    });
 
-      const result = await service.cycleScopeAndCarryover('c1');
+    it('puts every issue in exactly one of planned, added later and carried over', async () => {
+      prisma.cycle.findUnique.mockResolvedValue({
+        ...CYCLE,
+        // Three were carried in; one of them has left the cycle since.
+        carriedIssueIds: ['carried-1', 'carried-2', 'gone'],
+        carryoverCount: 3,
+      });
+      prisma.issue.findMany.mockResolvedValue([
+        issue('before', hoursIn(-48), true),
+        issue('unstamped', null),
+        // Planning runs through the first day.
+        issue('first-day', hoursIn(10)),
+        issue('late', hoursIn(24)),
+        issue('carried-1', hoursIn(1)),
+        issue('carried-2', hoursIn(30), true),
+      ]);
 
-      expect(result).toEqual({
+      expect(await service.cycleScopeAndCarryover('c1')).toEqual({
         carryoverCount: 2,
-        carryoverPct: 20,
-        completedCount: 7,
-        // planned = total - scopeCreep = 10 - 5 = 5
-        plannedCount: 5,
-        // trueScopeCreep = max(0, 5 - 2) = 3
-        scopeCreepCount: 3,
-        scopeCreepPct: 30,
+        carryoverPct: (2 / 6) * 100,
+        completedCount: 2,
+        plannedCount: 3,
+        scopeCreepCount: 1,
+        scopeCreepPct: (1 / 6) * 100,
+        totalCount: 6,
+      });
+    });
+
+    it('never reports more carried-over issues than there are, when only a count was kept', async () => {
+      prisma.cycle.findUnique.mockResolvedValue({ ...CYCLE, carryoverCount: 5 });
+      prisma.issue.findMany.mockResolvedValue([issue('a', hoursIn(1)), issue('b', null)]);
+
+      expect(await service.cycleScopeAndCarryover('c1')).toMatchObject({
+        carryoverCount: 1,
+        plannedCount: 1,
+        scopeCreepCount: 0,
+        totalCount: 2,
+      });
+    });
+
+    it('answers for a completed cycle from its record', async () => {
+      prisma.cycle.findUnique.mockResolvedValue({
+        ...CYCLE,
+        completionSnapshot: { carriedOver: 1, completed: 6, planned: 7, scope: 10, scopeCreep: 2 },
+      });
+
+      expect(await service.cycleScopeAndCarryover('c1')).toMatchObject({
+        completedCount: 6,
+        plannedCount: 7,
         totalCount: 10,
       });
+      expect(prisma.issue.findMany).not.toHaveBeenCalled();
     });
 
-    it('only counts issues added after the cycle started as scope creep', async () => {
-      const startsAt = new Date('2026-03-01T00:00:00Z');
-      prisma.cycle.findUnique.mockResolvedValue({ carryoverCount: 0, startsAt });
-      prisma.issue.count.mockResolvedValue(0);
-
-      await service.cycleScopeAndCarryover('c1');
-
-      expect(prisma.issue.count).toHaveBeenCalledWith({
-        where: expect.objectContaining({ addedToCycleAt: { gt: startsAt }, cycleId: 'c1' }),
-      });
-    });
-
-    it('clamps negative scope-creep to zero when carryover exceeds added issues', async () => {
-      prisma.cycle.findUnique.mockResolvedValue({ carryoverCount: 5 });
-      prisma.issue.count.mockResolvedValueOnce(8).mockResolvedValueOnce(2).mockResolvedValueOnce(4);
-
-      const result = await service.cycleScopeAndCarryover('c1');
-
-      expect(result.scopeCreepCount).toBe(0);
-      expect(result.scopeCreepPct).toBe(0);
-      // plannedCount still uses raw scopeCreep, not the clamped value
-      expect(result.plannedCount).toBe(6);
-    });
-
-    it('treats a missing cycle as zero carryover and avoids divide-by-zero', async () => {
+    it('is all zeroes for a missing cycle', async () => {
       prisma.cycle.findUnique.mockResolvedValue(null);
-      prisma.issue.count.mockResolvedValueOnce(0).mockResolvedValueOnce(0).mockResolvedValueOnce(0);
 
       const result = await service.cycleScopeAndCarryover('missing');
 
-      expect(result).toEqual({
-        carryoverCount: 0,
-        carryoverPct: 0,
-        completedCount: 0,
-        plannedCount: 0,
-        scopeCreepCount: 0,
-        scopeCreepPct: 0,
-        totalCount: 0,
-      });
+      expect(new Set(Object.values(result))).toEqual(new Set([0]));
     });
   });
 

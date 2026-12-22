@@ -129,6 +129,8 @@ export const SETTINGS: readonly SettingDefinition[] = [
   // Members get the name from `BrandingProvider`, resolved server-side in the
   // root layout, which needs no read permission at all.
   defineSetting({
+    // Shown in the sidebar, page titles and every email subject.
+    bounds: { max: 60, min: 1 },
     default: DEFAULT_APP_NAME,
     editableBy: 'platform-admin',
     env: { mode: 'default', name: 'NEXT_PUBLIC_APP_NAME' },
@@ -229,6 +231,7 @@ export const SETTINGS: readonly SettingDefinition[] = [
     visibleTo: 'platform-admin',
   }),
   defineSetting({
+    bounds: { max: 100, min: 0 },
     default: '',
     editableBy: 'platform-admin',
     env: { mode: 'default', name: 'ANTHROPIC_MODEL' },
@@ -240,6 +243,7 @@ export const SETTINGS: readonly SettingDefinition[] = [
     visibleTo: 'platform-admin',
   }),
   defineSetting({
+    bounds: { max: 100, min: 0 },
     default: '',
     editableBy: 'platform-admin',
     env: { mode: 'default', name: 'OPENAI_MODEL' },
@@ -606,7 +610,13 @@ export function validateSettingValue(definition: SettingDefinition, raw: unknown
   if (typeof raw !== 'string') {
     throw new InvalidSettingValueError(`${key} must be a string`);
   }
-  return raw;
+  const text = raw.trim();
+  if (bounds && (text.length < bounds.min || text.length > bounds.max)) {
+    throw new InvalidSettingValueError(
+      `${key} must be ${bounds.min} to ${bounds.max} characters long`,
+    );
+  }
+  return text;
 }
 
 /**

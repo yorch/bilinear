@@ -138,30 +138,29 @@ describe('commentResolvers', () => {
       );
     });
 
-    it('passes the reply target to notifyMentions so a reply that @mentions its parent author notifies once', async () => {
+    it('tells a mentioned follower about the mention instead of the comment', async () => {
       ctx.prisma.issue.findUnique.mockResolvedValue(TEST_ISSUE);
-      ctx.prisma.teamMembership.findUnique.mockResolvedValue({
-        team: { organizationId: TEST_ORG.id },
-        teamId: TEST_TEAM.id,
-        userId: TEST_USER.id,
-      });
-      vi.spyOn(ctx.services.comment, 'create').mockResolvedValue(TEST_COMMENT as never);
-      vi.spyOn(ctx.services.notification, 'notifyCommentSubscribers').mockResolvedValue({
-        count: 1,
-        replyToUserId: TEST_USER_2.id,
-      });
-      const mentions = vi
-        .spyOn(ctx.services.notification, 'notifyMentions')
-        .mockResolvedValue(undefined);
+      ctx.prisma.teamMembership.findUnique.mockResolvedValue(MEMBERSHIP);
+      const comment = { ...TEST_COMMENT, body: `<p>hi ${mention(ALICE)}</p>`, bodyData: null };
+      vi.spyOn(ctx.services.comment, 'create').mockResolvedValue(comment as never);
+      vi.spyOn(ctx.services.notification, 'notifyMentions').mockResolvedValue([ALICE]);
+      const subscribers = vi
+        .spyOn(ctx.services.notification, 'notifyCommentSubscribers')
+        .mockResolvedValue({ count: 0 });
 
       await commentResolvers.Mutation.commentCreate(
         null,
-        { input: { body: 'hi', issueId: TEST_ISSUE.id } },
+        { input: { body: comment.body, issueId: TEST_ISSUE.id } },
         ctx as never,
       );
 
-      expect(mentions).toHaveBeenCalledWith(
-        expect.objectContaining({ skipUserIds: [TEST_USER_2.id] }),
+      expect(subscribers).toHaveBeenCalledWith(
+        TEST_ORG.id,
+        comment.issueId,
+        comment.authorId,
+        comment.id,
+        expect.stringMatching(/^hi /),
+        [ALICE],
       );
     });
 
@@ -173,9 +172,7 @@ describe('commentResolvers', () => {
       vi.spyOn(ctx.services.notification, 'notifyCommentSubscribers').mockResolvedValue({
         count: 0,
       });
-      const mentions = vi
-        .spyOn(ctx.services.notification, 'notifyMentions')
-        .mockResolvedValue(undefined);
+      const mentions = vi.spyOn(ctx.services.notification, 'notifyMentions').mockResolvedValue([]);
       const automation = vi
         .spyOn(ctx.services.automation, 'evaluateForIssue')
         .mockResolvedValue(undefined);
@@ -186,9 +183,7 @@ describe('commentResolvers', () => {
         ctx as never,
       );
 
-      expect(mentions).toHaveBeenCalledWith(
-        expect.objectContaining({ mentionedUserIds: [ALICE], teamId: TEST_ISSUE.teamId }),
-      );
+      expect(mentions).toHaveBeenCalledWith(expect.objectContaining({ mentionedUserIds: [ALICE] }));
       expect(automation).toHaveBeenCalledWith(
         TEST_ORG.id,
         expect.objectContaining({ commentId: comment.id, type: 'comment_created' }),
@@ -352,9 +347,7 @@ describe('commentResolvers', () => {
         ...existing,
         body: mention(ALICE) + mention(BOB),
       });
-      const mentions = vi
-        .spyOn(ctx.services.notification, 'notifyMentions')
-        .mockResolvedValue(undefined);
+      const mentions = vi.spyOn(ctx.services.notification, 'notifyMentions').mockResolvedValue([]);
 
       await commentResolvers.Mutation.commentUpdate(
         null,
@@ -362,9 +355,7 @@ describe('commentResolvers', () => {
         ctx as never,
       );
 
-      expect(mentions).toHaveBeenCalledWith(
-        expect.objectContaining({ includeSubscribers: true, mentionedUserIds: [BOB] }),
-      );
+      expect(mentions).toHaveBeenCalledWith(expect.objectContaining({ mentionedUserIds: [BOB] }));
     });
 
     it('refuses a guest whose own comment is on an issue that is no longer theirs', async () => {

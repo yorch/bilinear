@@ -5,6 +5,7 @@ import { requireAuth, requireIssueAccessNotGuestOrOwn } from '../../middleware/a
 import type { CommentCreateInput, CommentUpdateInput } from '../../services/comment.service';
 import { announceComment, notifyMentioned } from '../../services/comment-effects';
 import type { GraphQLContext } from '../context';
+import { requireIssueReader } from '../team-access';
 
 /** Verifies org + team access for a comment via CommentService.findAccessTarget,
  *  then applies the issue's own access rule: a guest only reaches comments on
@@ -13,6 +14,7 @@ import type { GraphQLContext } from '../context';
 async function requireCommentAccess(
   ctx: GraphQLContext & { userId: string; orgId: string },
   commentId: string,
+  access: 'read' | 'write' = 'write',
 ): Promise<{ issueId: string; teamId: string }> {
   const target = await ctx.services.comment.findAccessTarget(commentId, ctx.orgId);
   if (!target) {
@@ -20,7 +22,11 @@ async function requireCommentAccess(
       extensions: { code: 'NOT_FOUND' },
     });
   }
-  await requireIssueAccessNotGuestOrOwn(ctx.prisma, target, ctx.userId, ctx.orgId);
+  if (access === 'read') {
+    await requireIssueReader(ctx, target);
+  } else {
+    await requireIssueAccessNotGuestOrOwn(ctx.prisma, target, ctx.userId, ctx.orgId);
+  }
   return { issueId: target.issueId, teamId: target.teamId };
 }
 
@@ -237,14 +243,10 @@ export const commentResolvers = {
           comment.id,
           comment,
         );
-        notifyMentioned(ctx.services, {
+        void notifyMentioned(ctx.services, {
           comment,
-          // An edit notifies nobody else, so a subscriber who is newly mentioned
-          // has not heard about it any other way.
-          includeSubscribers: true,
           mentionedUserIds: newlyMentionedUserIds,
           orgId: ctx.orgId,
-          teamId,
         });
         void ctx.services.webhook
           .dispatchEvent(ctx.orgId, 'comment.updated', comment, teamId)
@@ -258,7 +260,7 @@ export const commentResolvers = {
   Query: {
     comment: async (_parent: unknown, { id }: { id: string }, ctx: GraphQLContext) => {
       requireAuth(ctx);
-      await requireCommentAccess(ctx, id);
+      await requireCommentAccess(ctx, id, 'read');
       return ctx.services.comment.findById(id);
     },
     comments: async (
@@ -277,7 +279,7 @@ export const commentResolvers = {
       // comments on ANY issue on their team by id — the same gap as the
       // top-level `issue` query. Guests may only read comments on issues
       // they created or are assigned to.
-      await requireIssueAccessNotGuestOrOwn(ctx.prisma, issue, ctx.userId, ctx.orgId);
+      await requireIssueReader(ctx, issue);
       return ctx.services.comment.findByIssueId(issueId, includeArchived ?? false);
     },
   },

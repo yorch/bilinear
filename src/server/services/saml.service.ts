@@ -4,16 +4,16 @@ import zlib from 'node:zlib';
 // runtime dependency of `xml-crypto` itself (same parser xml-crypto uses
 // internally), so it's guaranteed present. We use its `DOMParser` to build a
 // real DOM (with correct ancestor-scoped XML namespace resolution) so the
-// `<ds:Signature>` node we hand to `xml-crypto` carries proper namespace
-// context regardless of whether the IdP declares `xmlns:ds` on the Signature
-// element itself or up on a document ancestor — required for Exclusive C14N
-// to canonicalize identically to what the IdP signed.
+// Signature node we hand to `xml-crypto` carries proper namespace context
+// wherever the IdP declares it — required for Exclusive C14N to canonicalize
+// identically to what the IdP signed.
 import { DOMParser } from '@xmldom/xmldom';
 import { SignedXml } from 'xml-crypto';
+import type { SamlConfigProblem, SamlFailure } from '@/lib/sso-login';
 import type { PrismaClient, SamlConfiguration } from '../../generated/prisma';
 import { normalizeEmail } from '../lib/email-address';
 import { childLogger } from '../lib/logger';
-import { announceJoin, ensureMembership } from '../lib/membership-sync';
+import { announceJoin, announceTeamJoins, ensureMembership } from '../lib/membership-sync';
 import { redis } from '../lib/redis';
 import { InviteNotFoundError, OrganizationInviteService } from './organization-invite.service';
 import { SyncService } from './sync.service';
@@ -56,163 +56,207 @@ export interface SamlConfigInput {
   enabled?: boolean;
   idpCert?: string;
   idpEntityId: string;
-  idpMetadataUrl?: string;
-  idpMetadataXml?: string;
   idpSsoUrl: string;
   jitProvisioning?: boolean;
   nameAttribute?: string;
   ssoEnforced?: boolean;
+  /** Replace settings that are being enforced with ones nobody has signed in with yet. */
+  untestedConfirmed?: boolean;
 }
 
 // ---------------------------------------------------------------------------
-// Minimal XML helpers (no external library)
+// XML helpers
+//
+// Everything is looked up by (namespace, local name), never by prefix: the
+// prefix is the identity provider's free choice, and Azure AD and ADFS declare
+// the signature with none at all.
 // ---------------------------------------------------------------------------
+
+const DSIG_NS = 'http://www.w3.org/2000/09/xmldsig#';
+const SAML_NS = 'urn:oasis:names:tc:SAML:2.0:assertion';
+const SAMLP_NS = 'urn:oasis:names:tc:SAML:2.0:protocol';
+const STATUS_SUCCESS = 'urn:oasis:names:tc:SAML:2.0:status:Success';
+
+/** Parse XML, refusing what a lenient parser would repair and any DOCTYPE. */
+function parseXml(xml: string): Document {
+  const fail = (): never => {
+    throw new SamlParseError('Failed to parse SAML response XML');
+  };
+  let doc: Document | undefined;
+  try {
+    doc = new DOMParser({
+      errorHandler: { error: fail, fatalError: fail, warning: () => undefined },
+    }).parseFromString(xml, 'text/xml');
+  } catch {
+    fail();
+  }
+  if (!doc?.documentElement || doc.doctype) {
+    return fail();
+  }
+  return doc;
+}
+
+/** Direct child elements only, so a decoy nested elsewhere is never picked up. */
+function childElements(parent: Element, ns: string, localName: string): Element[] {
+  return Array.from(parent.childNodes).filter(
+    (node): node is Element =>
+      node.nodeType === 1 &&
+      (node as Element).localName === localName &&
+      (node as Element).namespaceURI === ns,
+  );
+}
+
+/** The one such child; null when there is none or more than one. */
+function onlyChild(parent: Element | null, ns: string, localName: string): Element | null {
+  const found = parent ? childElements(parent, ns, localName) : [];
+  return found.length === 1 ? found[0] : null;
+}
+
+function textOf(element: Element | null | undefined): string | null {
+  return element?.textContent?.trim() || null;
+}
+
+/** First non-empty value of the named Attribute. Names match in any letter case. */
+function readAttribute(assertion: Element, name: string): string | null {
+  for (const statement of childElements(assertion, SAML_NS, 'AttributeStatement')) {
+    for (const attribute of childElements(statement, SAML_NS, 'Attribute')) {
+      if (attribute.getAttribute('Name')?.toLowerCase() !== name.toLowerCase()) {
+        continue;
+      }
+      for (const value of childElements(attribute, SAML_NS, 'AttributeValue')) {
+        const text = textOf(value);
+        if (text) {
+          return text;
+        }
+      }
+    }
+  }
+  return null;
+}
 
 /**
- * Extract the text value of a named SAML Attribute element.
- *
- * SAML responses may use `saml:`, `saml2:`, or no prefix, and attribute names
- * may include the full URI or a short name. We match both.
+ * Refuse an answer that says the sign-in failed. Such a Response carries no
+ * assertion and is usually unsigned, so without this it reads as a signing
+ * problem. Read from unverified XML, which is fine: it can only refuse.
  */
-function extractAttribute(xml: string, name: string): string | null {
-  // Match <saml*:Attribute Name="…"> … <saml*:AttributeValue>value</…>
-  const escapedName = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const attrPattern = new RegExp(
-    `<(?:saml2?:)?Attribute[^>]+Name="${escapedName}"[^>]*>[\\s\\S]*?` +
-      `<(?:saml2?:)?AttributeValue[^>]*>([^<]+)<\\/(?:saml2?:)?AttributeValue>`,
-    'i',
+function assertStatusSuccess(doc: Document): void {
+  const status = onlyChild(
+    onlyChild(doc.documentElement, SAMLP_NS, 'Status'),
+    SAMLP_NS,
+    'StatusCode',
   );
-  return xml.match(attrPattern)?.[1]?.trim() ?? null;
+  const value = status?.getAttribute('Value');
+  if (status && value && value !== STATUS_SUCCESS) {
+    const detail = onlyChild(status, SAMLP_NS, 'StatusCode')?.getAttribute('Value');
+    throw new SamlParseError(
+      `The identity provider answered ${detail ? `${value} (${detail})` : value}`,
+      'refused',
+    );
+  }
 }
 
-/** Extract the NameID from a SAML Response/Assertion. */
-function extractNameId(xml: string): string | null {
-  const m = xml.match(/<(?:saml2?:)?NameID[^>]*>([^<]+)<\/(?:saml2?:)?NameID>/i);
-  return m?.[1]?.trim() ?? null;
-}
+// Exact URIs: xml-crypto supports more than this, and a substring test would
+// accept anything that merely mentions a known name.
+const SIGNATURE_ALGORITHMS = {
+  'http://www.w3.org/2000/09/xmldsig#rsa-sha1': 'deprecated',
+  'http://www.w3.org/2001/04/xmldsig-more#rsa-sha256': 'ok',
+} as const;
+const DIGEST_ALGORITHMS = {
+  'http://www.w3.org/2000/09/xmldsig#sha1': 'deprecated',
+  'http://www.w3.org/2001/04/xmlenc#sha256': 'ok',
+} as const;
 
-/** Extract the top-level Issuer element value from a SAML Response. */
-function extractIssuer(xml: string): string | null {
-  const m = xml.match(/<(?:saml2?:)?Issuer[^>]*>([^<]+)<\/(?:saml2?:)?Issuer>/i);
-  return m?.[1]?.trim() ?? null;
+function assertAllowedAlgorithm(
+  allowed: Readonly<Record<string, 'deprecated' | 'ok'>>,
+  uri: string,
+  kind: 'digest' | 'signature',
+): void {
+  const status = Object.hasOwn(allowed, uri) ? allowed[uri] : undefined;
+  if (!status) {
+    throw new SamlParseError(`Unsupported SAML ${kind} algorithm: ${uri}`, 'algorithm');
+  }
+  if (status === 'deprecated') {
+    log.warn({ algorithm: uri }, `SAML ${kind} uses deprecated SHA-1; migrate the IdP to SHA-256`);
+  }
 }
-
-/** XML-DSig namespace URI for locating the `<ds:Signature>` element by identity, not string prefix. */
-const DSIG_NS = 'http://www.w3.org/2000/09/xmldsig#';
 
 /**
  * Verify the XML-DSig signature on a SAML Response using the IdP certificate,
- * via the vetted `xml-crypto` library (real Exclusive C14N + digest +
- * signature verification, rather than the whitespace-normalization shortcut
- * this function used to hand-roll).
+ * via `xml-crypto` (Exclusive C14N, digest and signature).
  *
- * Returns the signed content — the canonicalized, cryptographically-verified
- * XML of the *referenced* element only — so callers restrict all claim
- * extraction to it, preventing XML signature-wrapping attacks. Two layers of
- * wrapping defense are applied on top of xml-crypto's own verification:
- *   1. Exactly one `<ds:Signature>` and exactly one signed `Reference` are
- *      required (no ambiguity about which element is "the" signed content).
- *   2. The signed content itself must contain exactly one Assertion element
- *      (defends against a Reference whose target is a *wrapper* containing
- *      both a legitimately-signed Assertion and an injected, unsigned decoy).
- * xml-crypto also independently refuses to validate a document containing
- * multiple elements sharing the same ID attribute value — a classic
- * signature-wrapping vector — before this function is ever reached.
+ * Returns the Assertion parsed from the *verified* canonical XML, so callers
+ * read every claim from signed content and never from the document as received.
+ * Wrapping defences on top of xml-crypto's own verification:
+ *   1. Exactly one Signature in the document and one Reference in it, so there
+ *      is no ambiguity about which element is "the" signed content.
+ *   2. The signed content contains exactly one Assertion, whatever its prefix
+ *      or namespace: a Reference may target a *wrapper* that holds both a real
+ *      Assertion and an injected decoy.
+ *   3. What xml-crypto used (algorithms, Reference) is what was checked here.
+ *      It finds some of those elements anywhere under the Signature.
+ * xml-crypto also refuses a document with a repeated ID value.
  *
- * The IdP certificate is always the one pinned in the org's SamlConfig
- * (`certPem`); `getCertFromKeyInfo` is forced to return null so a certificate
- * embedded in the document's own `<ds:KeyInfo>` is never trusted, even if
- * present.
+ * The certificate is always the one pinned in the org's SamlConfig;
+ * `getCertFromKeyInfo` returns null so one embedded in the document's own
+ * KeyInfo is never trusted.
  */
-function verifyXmlSignature(xml: string, certPem: string): string {
-  // --- Structural + algorithm-posture pre-checks (fail closed) --------------
-  // These mirror the checks this function has always made; only the actual
-  // C14N/digest/signature cryptography below is now delegated to xml-crypto.
-  const sigInfoMatch = xml.match(/<ds:SignedInfo[\s\S]*?<\/ds:SignedInfo>/i);
-  if (!sigInfoMatch) {
-    throw new SamlParseError('SAML response is not signed');
-  }
-  const signedInfoXml = sigInfoMatch[0];
+function verifyXmlSignature(xml: string, certPem: string): Element {
+  const doc = parseXml(xml);
+  assertStatusSuccess(doc);
 
-  const algMatch = signedInfoXml.match(/<ds:SignatureMethod[^>]+Algorithm="([^"]+)"/i);
-  const algorithm = algMatch?.[1] ?? '';
-  if (algorithm.includes('rsa-sha256')) {
-    // preferred algorithm — no action needed
-  } else if (algorithm.includes('rsa-sha1')) {
-    log.warn('SAML signature uses deprecated SHA-1 (rsa-sha1); migrate the IdP to rsa-sha256');
-  } else {
-    throw new SamlParseError(`Unsupported SAML signature algorithm: ${algorithm}`);
-  }
-
-  // Fail closed: a signature with no identifiable Reference target must never
-  // be treated as covering the whole (otherwise-unsigned) document. xml-crypto
-  // itself would treat an empty/absent URI as "the whole document" (a
-  // same-document same-URI reference), so this must be rejected before we
-  // ever hand the document to it.
-  const refMatch = signedInfoXml.match(/<ds:Reference\s+URI="#([^"]+)"/i);
-  if (!refMatch?.[1]) {
-    throw new SamlParseError(
-      'SAML signature has no Reference URI — refusing to trust the entire document',
-    );
-  }
-  const referencedId = refMatch[1];
-
-  const digestMethodMatch = signedInfoXml.match(/<ds:DigestMethod[^>]+Algorithm="([^"]+)"/i);
-  const hasDigestValue = /<ds:DigestValue[^>]*>\s*[\s\S]*?\s*<\/ds:DigestValue>/i.test(
-    signedInfoXml,
-  );
-  if (!digestMethodMatch || !hasDigestValue) {
-    // Fail closed: a Reference with no digest can't be checked for content
-    // substitution, so it must be rejected rather than silently trusted.
-    throw new SamlParseError('SAML signature reference is missing a DigestMethod/DigestValue');
-  }
-  const digestAlgUri = digestMethodMatch[1];
-  if (digestAlgUri.includes('sha256')) {
-    // preferred algorithm — no action needed
-  } else if (digestAlgUri.includes('sha1')) {
-    log.warn('SAML reference digest uses deprecated SHA-1; migrate the IdP to SHA-256');
-  } else {
-    throw new SamlParseError(`Unsupported SAML digest algorithm: ${digestAlgUri}`);
-  }
-
-  // --- Parse the document and locate the Signature node ---------------------
-  let doc: Document;
-  try {
-    doc = new DOMParser().parseFromString(xml, 'text/xml');
-  } catch {
-    throw new SamlParseError('Failed to parse SAML response XML');
-  }
-
-  // Located by (localName, namespace) identity, not string prefix — this also
-  // correctly resolves a `ds` namespace declared on an ancestor rather than
-  // repeated on the Signature element itself (a real-IdP pattern the old
-  // regex/whitespace-normalization approach could not have handled safely).
-  const signatureNodes = doc.getElementsByTagNameNS(DSIG_NS, 'Signature');
-  if (signatureNodes.length === 0) {
-    throw new SamlParseError('SAML response is not signed');
-  }
-  if (signatureNodes.length > 1) {
-    // Ambiguous: refuse to guess which Signature covers the assertion we're
-    // about to trust.
+  const signatures = doc.getElementsByTagNameNS(DSIG_NS, 'Signature');
+  if (signatures.length > 1) {
     throw new SamlParseError(
       'SAML response contains more than one Signature element — refusing to trust ambiguous content',
+      'signature',
+    );
+  }
+  const signature = signatures[0];
+  const signedInfo = signature ? onlyChild(signature, DSIG_NS, 'SignedInfo') : null;
+  if (!signature || !signedInfo) {
+    throw new SamlParseError('SAML response is not signed', 'unsigned');
+  }
+
+  const signatureAlgorithm =
+    onlyChild(signedInfo, DSIG_NS, 'SignatureMethod')?.getAttribute('Algorithm') ?? '';
+  assertAllowedAlgorithm(SIGNATURE_ALGORITHMS, signatureAlgorithm, 'signature');
+
+  const signedReferences = childElements(signedInfo, DSIG_NS, 'Reference');
+  if (signedReferences.length > 1) {
+    throw new SamlParseError(
+      'SAML signature must cover exactly one Reference (possible signature-wrapping attempt)',
+      'signature',
+    );
+  }
+  // Fail closed: xml-crypto treats an empty or absent URI as "the whole
+  // document", so it must be rejected before the document gets there.
+  const uri = signedReferences[0]?.getAttribute('URI') ?? '';
+  if (!/^#./.test(uri)) {
+    throw new SamlParseError(
+      'SAML signature has no Reference URI — refusing to trust the entire document',
+      'signature',
     );
   }
 
-  // --- Verify via xml-crypto, pinned to the configured IdP certificate -------
-  const verifier = new SignedXml({
-    // Never trust a certificate embedded in the document's own KeyInfo — the
-    // only certificate that may verify this signature is the one configured
-    // for this org's IdP.
-    getCertFromKeyInfo: () => null,
-    publicCert: certPem,
-  });
+  const digestAlgorithm = onlyChild(signedReferences[0], DSIG_NS, 'DigestMethod')?.getAttribute(
+    'Algorithm',
+  );
+  if (!digestAlgorithm || !textOf(onlyChild(signedReferences[0], DSIG_NS, 'DigestValue'))) {
+    throw new SamlParseError(
+      'SAML signature reference is missing a DigestMethod/DigestValue',
+      'signature',
+    );
+  }
+  assertAllowedAlgorithm(DIGEST_ALGORITHMS, digestAlgorithm, 'digest');
+
+  const verifier = new SignedXml({ getCertFromKeyInfo: () => null, publicCert: certPem });
 
   try {
-    verifier.loadSignature(signatureNodes[0]);
+    verifier.loadSignature(signature);
   } catch (err) {
     throw new SamlParseError(
       `SAML signature could not be parsed: ${err instanceof Error ? err.message : String(err)}`,
+      'signature',
     );
   }
 
@@ -220,80 +264,60 @@ function verifyXmlSignature(xml: string, certPem: string): string {
   try {
     valid = verifier.checkSignature(xml);
   } catch (err) {
-    // xml-crypto itself refuses to validate a document containing multiple
-    // elements that share the same ID attribute value — a classic
-    // signature-wrapping vector (the Reference resolves ambiguously between
-    // the legitimately-signed element and an attacker-injected one with the
-    // same ID). Surface that distinctly; anything else (e.g. the
-    // SignatureValue itself doesn't verify against the SignedInfo) collapses
-    // to the generic invalid-signature error.
     if (err instanceof Error && err.message.includes('multiple elements with the same value')) {
       throw new SamlParseError(
         'SAML response contains multiple elements with the same ID (possible signature-wrapping attempt)',
+        'signature',
       );
     }
-    throw new SamlParseError('SAML response signature is invalid');
+    throw new SamlParseError('SAML response signature is invalid', 'signature');
   }
 
-  if (!valid) {
-    // checkSignature() returns false (rather than throwing) when a
-    // Reference's digest doesn't match its element — surface that
-    // distinctly, matching this function's historical wrapping-detection
-    // message, since it usually indicates post-signing content substitution.
-    const failedReference = verifier.getReferences().find(ref => ref.validationError);
-    if (failedReference?.validationError?.message.includes('calculated digest')) {
-      throw new SamlParseError('SAML response reference digest mismatch');
-    }
-    throw new SamlParseError('SAML response signature is invalid');
-  }
-
-  // --- Signature-wrapping defense: trust ONLY the verified reference --------
-  // Never fall back to the raw `xml` for claim extraction. Require exactly
-  // one Reference so there's no ambiguity, and confirm it's the same element
-  // named by the SignedInfo's Reference URI checked above.
   const references = verifier.getReferences();
-  if (references.length !== 1) {
+  if (!valid) {
+    // False (rather than a throw) means a Reference's digest doesn't match its
+    // element, which usually means the content was changed after signing.
+    const failed = references.find(ref => ref.validationError);
+    if (failed?.validationError?.message.includes('calculated digest')) {
+      throw new SamlParseError('SAML response reference digest mismatch', 'signature');
+    }
+    throw new SamlParseError('SAML response signature is invalid', 'signature');
+  }
+
+  const [reference] = references;
+  if (
+    references.length !== 1 ||
+    reference.uri !== uri ||
+    reference.digestAlgorithm !== digestAlgorithm ||
+    verifier.signatureAlgorithm !== signatureAlgorithm
+  ) {
     throw new SamlParseError(
-      'SAML signature must cover exactly one Reference (possible signature-wrapping attempt)',
+      'SAML signature is ambiguous (possible signature-wrapping attempt)',
+      'signature',
     );
   }
-  const [reference] = references;
-  const referenceUri = reference.uri?.startsWith('#') ? reference.uri.slice(1) : reference.uri;
-  if (referenceUri !== referencedId) {
-    throw new SamlParseError('SAML signature Reference URI mismatch');
-  }
-  const signedElement = reference.signedReference;
-  if (!signedElement) {
-    // Should be unreachable given `valid === true` above, but fail closed
-    // rather than trust anything if xml-crypto ever changes this invariant.
-    throw new SamlParseError('SAML signed reference content is unavailable after verification');
+  if (!reference.signedReference) {
+    // Unreachable while `valid` is true; fail closed if that ever changes.
+    throw new SamlParseError(
+      'SAML signed reference content is unavailable after verification',
+      'signature',
+    );
   }
 
-  // Guard against signature-wrapping: the signed content must cover exactly
-  // one Assertion. Even though `signedElement` is now cryptographically
-  // verified, it may be a *wrapper* whose signed subtree contains both a
-  // legitimate Assertion and an injected, unsigned decoy — if claim
-  // extraction could see a second Assertion here, an attacker could rely on
-  // the legitimate signature while smuggling in forged claims.
-  const assertionMatches = signedElement.match(/<(?:saml2?:)?Assertion(?=[\s>])/gi) ?? [];
-  if (assertionMatches.length !== 1) {
+  const signed = parseXml(reference.signedReference);
+  const assertions = Array.from(signed.getElementsByTagNameNS('*', 'Assertion'));
+  if (assertions.length !== 1 || assertions[0].namespaceURI !== SAML_NS) {
     throw new SamlParseError(
       'SAML signed content must contain exactly one Assertion (possible signature-wrapping attempt)',
+      'signature',
     );
   }
-
-  return signedElement;
+  return assertions[0];
 }
 
 /** Generate a random ID suitable for SAML request identifiers. */
 function generateSamlId(): string {
   return `_${crypto.randomUUID().replace(/-/g, '')}`;
-}
-
-/** Extract the ID attribute of the (single, verified) Assertion element. */
-function extractAssertionId(xml: string): string | null {
-  const m = xml.match(/<(?:saml2?:)?Assertion\b[^>]*\bID="([^"]+)"/i);
-  return m?.[1] ?? null;
 }
 
 // Tolerate small clock drift between the IdP and this server when checking
@@ -309,15 +333,14 @@ const CLOCK_SKEW_MS = 60_000;
  * treated as optional — an assertion with no time bound at all provides no
  * real defense against replay even before the one-time-use check below.
  */
-function validateConditions(signedContent: string, now: Date): { notOnOrAfterMs: number } {
-  const conditionsMatch = signedContent.match(/<(?:saml2?:)?Conditions\b([^>]*)>/i);
-  if (!conditionsMatch) {
+function validateConditions(assertion: Element, now: Date): { notOnOrAfterMs: number } {
+  const conditions = onlyChild(assertion, SAML_NS, 'Conditions');
+  if (!conditions) {
     throw new SamlParseError('SAML assertion is missing a Conditions element');
   }
 
-  const attrs = conditionsMatch[1] ?? '';
-  const notBefore = attrs.match(/\bNotBefore="([^"]+)"/i)?.[1];
-  const notOnOrAfter = attrs.match(/\bNotOnOrAfter="([^"]+)"/i)?.[1];
+  const notBefore = conditions.getAttribute('NotBefore');
+  const notOnOrAfter = conditions.getAttribute('NotOnOrAfter');
   // NotOnOrAfter is required here (fail closed): without it there is no
   // expiry bound and nothing to key the replay-prune cache on. NotBefore,
   // however, is individually optional per SAML 2.0 §2.5.1 — a conformant IdP
@@ -344,10 +367,13 @@ function validateConditions(signedContent: string, now: Date): { notOnOrAfterMs:
 
   const nowMs = now.getTime();
   if (notBeforeMs !== undefined && nowMs < notBeforeMs - CLOCK_SKEW_MS) {
-    throw new SamlParseError('SAML assertion is not yet valid (Conditions NotBefore)');
+    throw new SamlParseError(
+      'SAML assertion is not yet valid (Conditions NotBefore)',
+      'not_yet_valid',
+    );
   }
   if (nowMs >= notOnOrAfterMs + CLOCK_SKEW_MS) {
-    throw new SamlParseError('SAML assertion has expired (Conditions NotOnOrAfter)');
+    throw new SamlParseError('SAML assertion has expired (Conditions NotOnOrAfter)', 'expired');
   }
 
   return { notOnOrAfterMs };
@@ -358,10 +384,11 @@ function validateConditions(signedContent: string, now: Date): { notOnOrAfterMs:
  * id, when both are present. Guards against an assertion legitimately signed
  * by the IdP but minted for a *different* SP being replayed against this one.
  */
-function validateAudience(signedContent: string, expectedAudience: string | undefined): void {
-  const audiences = [
-    ...signedContent.matchAll(/<(?:saml2?:)?Audience>\s*([^<]+?)\s*<\/(?:saml2?:)?Audience>/gi),
-  ].map(m => m[1]);
+function validateAudience(assertion: Element, expectedAudience: string | undefined): void {
+  const audiences = childElements(assertion, SAML_NS, 'Conditions')
+    .flatMap(conditions => childElements(conditions, SAML_NS, 'AudienceRestriction'))
+    .flatMap(restriction => childElements(restriction, SAML_NS, 'Audience'))
+    .map(textOf);
 
   if (audiences.length === 0) {
     // SAML core does not mandate AudienceRestriction — nothing to validate.
@@ -380,7 +407,10 @@ function validateAudience(signedContent: string, expectedAudience: string | unde
   }
 
   if (!audiences.includes(expectedAudience)) {
-    throw new SamlParseError(`SAML audience restriction mismatch: expected "${expectedAudience}"`);
+    throw new SamlParseError(
+      `SAML audience restriction mismatch: expected "${expectedAudience}"`,
+      'audience',
+    );
   }
 }
 
@@ -388,13 +418,11 @@ function validateAudience(signedContent: string, expectedAudience: string | unde
  * Reject an expired <SubjectConfirmationData NotOnOrAfter>, when present.
  * Optional per SAML core, so absence is not itself an error.
  */
-function validateSubjectConfirmation(signedContent: string, now: Date): void {
-  const match = signedContent.match(/<(?:saml2?:)?SubjectConfirmationData\b([^>]*)>/i);
-  if (!match) {
-    return;
-  }
-
-  const notOnOrAfter = match[1]?.match(/\bNotOnOrAfter="([^"]+)"/i)?.[1];
+function validateSubjectConfirmation(assertion: Element, now: Date): void {
+  const [data] = childElements(assertion, SAML_NS, 'Subject')
+    .flatMap(subject => childElements(subject, SAML_NS, 'SubjectConfirmation'))
+    .flatMap(confirmation => childElements(confirmation, SAML_NS, 'SubjectConfirmationData'));
+  const notOnOrAfter = data?.getAttribute('NotOnOrAfter');
   if (!notOnOrAfter) {
     return;
   }
@@ -407,7 +435,7 @@ function validateSubjectConfirmation(signedContent: string, now: Date): void {
   }
 
   if (now.getTime() >= notOnOrAfterMs + CLOCK_SKEW_MS) {
-    throw new SamlParseError('SAML SubjectConfirmationData has expired (NotOnOrAfter)');
+    throw new SamlParseError('SAML SubjectConfirmationData has expired (NotOnOrAfter)', 'expired');
   }
 }
 
@@ -447,7 +475,7 @@ function recordAssertionUseInMemoryOrThrow(assertionId: string, acceptanceHorizo
   }
 
   if (seenAssertionIds.has(assertionId)) {
-    throw new SamlParseError('SAML assertion has already been used (replay detected)');
+    throw new SamlParseError('SAML assertion has already been used (replay detected)', 'used');
   }
 
   if (seenAssertionIds.size >= MAX_REPLAY_CACHE_SIZE) {
@@ -477,11 +505,46 @@ async function recordAssertionUseOrThrow(
     claimed = undefined;
   }
   if (claimed === null) {
-    throw new SamlParseError('SAML assertion has already been used (replay detected)');
+    throw new SamlParseError('SAML assertion has already been used (replay detected)', 'used');
   }
   // Always record locally too: it is the only guard left if Redis goes away
   // mid-window, and it costs nothing.
   recordAssertionUseInMemoryOrThrow(assertionId, acceptanceHorizonMs);
+}
+
+const TEST_RUN_KEY_PREFIX = 'saml:test:';
+const TEST_RUN_TTL_SECONDS = 10 * 60;
+const WORKED_KEY_PREFIX = 'saml:worked:';
+const WORKED_TTL_SECONDS = 30 * 24 * 60 * 60;
+
+type ConnectionSettings = Pick<
+  SamlConfig,
+  'emailAttribute' | 'idpCert' | 'idpEntityId' | 'idpSsoUrl'
+>;
+
+function connectionFingerprint(s: ConnectionSettings): string {
+  return crypto
+    .createHash('sha256')
+    .update(JSON.stringify([s.idpSsoUrl, s.idpEntityId, s.idpCert, s.emailAttribute]))
+    .digest('hex');
+}
+
+/** Names of the settings a save changed, for the audit log. */
+export function samlConfigChanges(
+  before: SamlConfiguration | null,
+  after: SamlConfiguration,
+): string[] {
+  const fields = [
+    'enabled',
+    'ssoEnforced',
+    'idpSsoUrl',
+    'idpEntityId',
+    'idpCert',
+    'emailAttribute',
+    'nameAttribute',
+    'jitProvisioning',
+  ] as const;
+  return fields.filter(field => before?.[field] !== after[field]);
 }
 
 /** Test-only: clear the in-memory replay cache between test cases. */
@@ -513,43 +576,77 @@ export class SamlService {
   ): Promise<SamlConfiguration> {
     log.info({ orgId }, 'Saving SAML configuration');
     assertUsableIdpUrl(input.idpSsoUrl);
+    const enabled = input.enabled ?? false;
+    const ssoEnforced = input.ssoEnforced ?? false;
 
-    // Preserve the existing cert when not re-supplied (e.g. edit without re-entering the PEM).
-    let idpCert = input.idpCert;
-    if (!idpCert) {
-      const existing = await this.prisma.samlConfiguration.findUnique({
-        select: { idpCert: true },
-        where: { organizationId: orgId },
-      });
-      idpCert = existing?.idpCert ?? '';
+    const stored = await this.getConfig(orgId);
+    // Omitted when other fields are edited without pasting the PEM again.
+    const idpCert = input.idpCert?.trim()
+      ? normalizeIdpCertificate(input.idpCert)
+      : (stored?.idpCert ?? '');
+
+    if (enabled) {
+      if (!idpCert) {
+        throw new SamlInvalidConfigError('An IdP certificate is required', 'certificate_missing');
+      }
+      // One stored before certificates were checked can't verify anything.
+      normalizeIdpCertificate(idpCert);
+    }
+    if (ssoEnforced) {
+      if (!enabled) {
+        throw new SamlInvalidConfigError(
+          'Single sign-on must be enabled to be enforced',
+          'enforce_disabled',
+        );
+      }
+      // Wrong settings lock everyone but the owners out. Already on, a
+      // certificate rotation must stay possible, so that only takes a yes.
+      const enforcedNow = stored?.enabled === true && stored.ssoEnforced ? stored : null;
+      const next = {
+        emailAttribute: input.emailAttribute ?? 'email',
+        idpCert,
+        idpEntityId: input.idpEntityId,
+        idpSsoUrl: input.idpSsoUrl,
+      };
+      const accepted = enforcedNow
+        ? input.untestedConfirmed === true ||
+          connectionFingerprint(enforcedNow) === connectionFingerprint(next)
+        : false;
+      if (!accepted && !(await this.hasWorked(orgId, next))) {
+        throw enforcedNow
+          ? new SamlInvalidConfigError(
+              'SSO is enforced and these settings have not completed a sign-in yet; set untestedConfirmed to save them anyway',
+              'enforced_change_untested',
+            )
+          : new SamlInvalidConfigError(
+              'These settings have not completed a sign-in yet',
+              'enforce_untested',
+            );
+      }
     }
 
     return this.prisma.samlConfiguration.upsert({
       create: {
         createdById: userId,
         emailAttribute: input.emailAttribute ?? 'email',
-        enabled: input.enabled ?? false,
+        enabled,
         idpCert,
         idpEntityId: input.idpEntityId,
-        idpMetadataUrl: input.idpMetadataUrl ?? null,
-        idpMetadataXml: input.idpMetadataXml ?? null,
         idpSsoUrl: input.idpSsoUrl,
         jitProvisioning: input.jitProvisioning ?? true,
         nameAttribute: input.nameAttribute ?? 'name',
         organizationId: orgId,
-        ssoEnforced: input.ssoEnforced ?? false,
+        ssoEnforced,
       },
       update: {
         emailAttribute: input.emailAttribute ?? 'email',
-        enabled: input.enabled ?? false,
+        enabled,
         idpCert,
         idpEntityId: input.idpEntityId,
-        idpMetadataUrl: input.idpMetadataUrl ?? null,
-        idpMetadataXml: input.idpMetadataXml ?? null,
         idpSsoUrl: input.idpSsoUrl,
         jitProvisioning: input.jitProvisioning ?? true,
         nameAttribute: input.nameAttribute ?? 'name',
-        ssoEnforced: input.ssoEnforced ?? false,
+        ssoEnforced,
       },
       where: { organizationId: orgId },
     });
@@ -560,6 +657,59 @@ export class SamlService {
     await this.prisma.samlConfiguration.deleteMany({
       where: { organizationId: orgId },
     });
+  }
+
+  // -------------------------------------------------------------------------
+  // Trying a configuration out
+  // -------------------------------------------------------------------------
+
+  /**
+   * Remember that these exact settings let a member in. A valid answer about
+   * someone the workspace doesn't know is not enough: the wrong email attribute
+   * looks just like that, and enforcing it would lock every member out.
+   */
+  async recordWorked(orgId: string, settings: ConnectionSettings): Promise<void> {
+    try {
+      await redis.set(
+        `${WORKED_KEY_PREFIX}${orgId}`,
+        connectionFingerprint(settings),
+        'EX',
+        WORKED_TTL_SECONDS,
+      );
+    } catch (err) {
+      log.warn({ err, orgId }, 'Could not record a working SAML configuration');
+    }
+  }
+
+  private async hasWorked(orgId: string, settings: ConnectionSettings): Promise<boolean> {
+    return (await redis.get(`${WORKED_KEY_PREFIX}${orgId}`)) === connectionFingerprint(settings);
+  }
+
+  /** Whether a member got in with these settings lately; null when that can't be told. */
+  async isProven(config: SamlConfiguration): Promise<boolean | null> {
+    try {
+      return await this.hasWorked(config.organizationId, config);
+    } catch (err) {
+      log.warn({ err, orgId: config.organizationId }, 'Could not read the SAML test record');
+      return null;
+    }
+  }
+
+  /**
+   * Allow one test run against a configuration that is not enabled yet. The
+   * caller has checked that an owner of `orgId` is asking. The IdP's cross-site
+   * POST carries no session cookie, so the permission travels in the relay
+   * state instead: unguessable, short-lived, and good for one answer.
+   */
+  async allowTestRun(orgId: string): Promise<string> {
+    const nonce = crypto.randomBytes(24).toString('base64url');
+    await redis.set(`${TEST_RUN_KEY_PREFIX}${nonce}`, orgId, 'EX', TEST_RUN_TTL_SECONDS);
+    return nonce;
+  }
+
+  /** True once per `allowTestRun`, and only for the org it was made for. */
+  async claimTestRun(orgId: string, nonce: string): Promise<boolean> {
+    return (await redis.getdel(`${TEST_RUN_KEY_PREFIX}${nonce}`)) === orgId;
   }
 
   // -------------------------------------------------------------------------
@@ -644,20 +794,18 @@ export class SamlService {
     // extraction AND all condition/audience/replay validation to content that
     // is actually covered by the signature (prevents signature-wrapping
     // attacks from smuggling unsigned Conditions/Audience/claims in).
-    const signedContent = verifyXmlSignature(xml, config.idpCert);
+    const assertion = verifyXmlSignature(xml, config.idpCert);
 
-    // Verify the response came from the expected IdP — read from the SIGNED
-    // fragment, like every other claim. The Assertion carries its own Issuer,
-    // so this holds whether the IdP signed the Response or only the
-    // Assertion; reading the first Issuer in the raw document would trust an
-    // element outside the signature.
-    const issuer = extractIssuer(signedContent);
+    // The Assertion carries its own Issuer, so this holds whether the IdP
+    // signed the Response or only the Assertion.
+    const issuer = textOf(onlyChild(assertion, SAML_NS, 'Issuer'));
     if (!issuer) {
-      throw new SamlParseError('SAML response missing Issuer');
+      throw new SamlParseError('SAML response missing Issuer', 'issuer');
     }
     if (issuer !== config.idpEntityId) {
       throw new SamlParseError(
         `SAML Issuer mismatch: expected "${config.idpEntityId}", got "${issuer}"`,
+        'issuer',
       );
     }
 
@@ -666,28 +814,28 @@ export class SamlService {
     // SAMLResponse could be replayed indefinitely and an assertion minted for
     // a different SP could be accepted here.
     const now = new Date();
-    const { notOnOrAfterMs } = validateConditions(signedContent, now);
-    validateAudience(signedContent, config.spEntityId);
-    validateSubjectConfirmation(signedContent, now);
+    const { notOnOrAfterMs } = validateConditions(assertion, now);
+    validateAudience(assertion, config.spEntityId);
+    validateSubjectConfirmation(assertion, now);
 
-    const assertionId = extractAssertionId(signedContent);
+    const assertionId = assertion.getAttribute('ID');
     if (!assertionId) {
       throw new SamlParseError('SAML assertion is missing an ID');
     }
     await recordAssertionUseOrThrow(assertionId, notOnOrAfterMs);
 
-    const nameId = extractNameId(signedContent);
+    const nameId = textOf(onlyChild(onlyChild(assertion, SAML_NS, 'Subject'), SAML_NS, 'NameID'));
     if (!nameId) {
       throw new SamlParseError('SAML response missing NameID');
     }
 
     // Prefer the configured attribute names; fall back to common alternatives
     let email =
-      extractAttribute(signedContent, config.emailAttribute) ??
-      extractAttribute(signedContent, 'email') ??
-      extractAttribute(signedContent, 'mail') ??
-      extractAttribute(
-        signedContent,
+      readAttribute(assertion, config.emailAttribute) ??
+      readAttribute(assertion, 'email') ??
+      readAttribute(assertion, 'mail') ??
+      readAttribute(
+        assertion,
         'http://schemas.xmlsoap.org/ws/2005/05/identity/claims/emailaddress',
       );
 
@@ -696,18 +844,15 @@ export class SamlService {
       if (nameId.includes('@')) {
         email = nameId;
       } else {
-        throw new SamlParseError('SAML response missing email attribute');
+        throw new SamlParseError('SAML response missing email attribute', 'email');
       }
     }
 
     const name =
-      extractAttribute(signedContent, config.nameAttribute) ??
-      extractAttribute(signedContent, 'name') ??
-      extractAttribute(signedContent, 'displayName') ??
-      extractAttribute(
-        signedContent,
-        'http://schemas.xmlsoap.org/ws/2005/05/identity/claims/name',
-      ) ??
+      readAttribute(assertion, config.nameAttribute) ??
+      readAttribute(assertion, 'name') ??
+      readAttribute(assertion, 'displayName') ??
+      readAttribute(assertion, 'http://schemas.xmlsoap.org/ws/2005/05/identity/claims/name') ??
       email.split('@')[0];
 
     return { email: normalizeEmail(email), name, nameId };
@@ -793,6 +938,7 @@ export class SamlService {
           ...(await ensureMembership(client, orgId, userId, 'member')),
           invited: false,
           isNew,
+          teamMemberships: [],
           userId,
         };
       }
@@ -809,10 +955,12 @@ export class SamlService {
     // The roster is synced: without the broadcast the new member is invisible
     // to every client already running. After the commit, so none of them hears
     // of a join that was rolled back.
-    const { created, invited, isNew, membership, userId } = joined;
+    const { created, invited, isNew, membership, teamMemberships, userId } = joined;
+    const sync = new SyncService(this.prisma, redis);
     if (created) {
-      await announceJoin(this.prisma, new SyncService(this.prisma, redis), orgId, membership);
+      await announceJoin(this.prisma, sync, orgId, membership);
     }
+    await announceTeamJoins(sync, orgId, teamMemberships);
     log.info({ invited, isNew, orgId, userId }, 'SSO login — joined');
     return { isNew, userId };
   }
@@ -828,14 +976,50 @@ function assertUsableIdpUrl(value: string): void {
   try {
     url = new URL(value);
   } catch {
-    throw new SamlInvalidConfigError('IdP SSO URL must be a valid https URL');
+    throw new SamlInvalidConfigError('IdP SSO URL must be a valid https URL', 'sso_url');
   }
   const localDev =
     process.env.NODE_ENV !== 'production' &&
     url.protocol === 'http:' &&
     ['127.0.0.1', 'localhost'].includes(url.hostname);
   if (url.protocol !== 'https:' && !localDev) {
-    throw new SamlInvalidConfigError('IdP SSO URL must be a valid https URL');
+    throw new SamlInvalidConfigError('IdP SSO URL must be a valid https URL', 'sso_url');
+  }
+}
+
+/**
+ * The certificate as canonical PEM. Accepts PEM or the bare base64 that IdP
+ * consoles and metadata files show. An expired one is accepted: IdPs keep
+ * signing with them, and what is trusted is this exact key.
+ */
+function normalizeIdpCertificate(input: string): string {
+  if ((input.match(/-----BEGIN /g) ?? []).length > 1) {
+    throw new SamlInvalidConfigError('Paste one certificate only', 'certificate_multiple');
+  }
+  const pem = input.includes('-----BEGIN ')
+    ? input.trim()
+    : `-----BEGIN CERTIFICATE-----\n${input.replace(/\s+/g, '')}\n-----END CERTIFICATE-----`;
+  let certificate: crypto.X509Certificate;
+  try {
+    certificate = new crypto.X509Certificate(pem);
+  } catch {
+    throw new SamlInvalidConfigError(
+      'The IdP certificate is not a readable X.509 certificate',
+      'certificate_invalid',
+    );
+  }
+  if (certificate.publicKey.asymmetricKeyType !== 'rsa') {
+    throw new SamlInvalidConfigError('The IdP certificate must have an RSA key', 'certificate_key');
+  }
+  return certificate.toString();
+}
+
+/** When the stored certificate runs out, or null when it cannot be read. */
+export function idpCertificateExpiry(pem: string): Date | null {
+  try {
+    return new Date(new crypto.X509Certificate(pem).validTo);
+  } catch {
+    return null;
   }
 }
 
@@ -867,7 +1051,10 @@ export class SamlNotEnabledError extends Error {
 }
 
 export class SamlInvalidConfigError extends Error {
-  constructor(message: string) {
+  constructor(
+    message: string,
+    readonly reason: SamlConfigProblem,
+  ) {
     super(message);
     this.name = 'SamlInvalidConfigError';
   }
@@ -881,8 +1068,12 @@ export class SamlAccessDeniedError extends Error {
   }
 }
 
+/** `message` is for the log; `code` is what a page may explain. */
 export class SamlParseError extends Error {
-  constructor(message: string) {
+  constructor(
+    message: string,
+    readonly code: SamlFailure = 'malformed',
+  ) {
     super(message);
     this.name = 'SamlParseError';
   }

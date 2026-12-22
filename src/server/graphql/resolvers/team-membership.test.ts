@@ -363,4 +363,53 @@ describe('teamMembershipResolvers', () => {
       }
     });
   });
+
+  describe('Mutation.teamJoin', () => {
+    const join = () =>
+      teamMembershipResolvers.Mutation.teamJoin(null, { teamId: TEST_TEAM.id }, ctx as never);
+
+    beforeEach(() => {
+      ctx.prisma.team.findUnique.mockResolvedValue({
+        ...TEST_TEAM,
+        archivedAt: null,
+        private: false,
+      });
+      ctx.prisma.team.findMany.mockResolvedValue([{ id: TEST_TEAM.id }]);
+      ctx.prisma.teamMemberRole.findMany.mockResolvedValue([]);
+      ctx.prisma.teamMembership.createManyAndReturn.mockResolvedValue([TEST_TEAM_MEMBERSHIP]);
+    });
+
+    it('adds the caller to a public team and announces it', async () => {
+      const sync = vi.spyOn(ctx.services.sync, 'createSyncAction');
+      const result = await join();
+      expect(result.teamMembership).toEqual(TEST_TEAM_MEMBERSHIP);
+      expect(sync).toHaveBeenCalledWith(
+        TEST_ORG.id,
+        'I',
+        'TeamMembership',
+        TEST_TEAM_MEMBERSHIP.id,
+        TEST_TEAM_MEMBERSHIP,
+      );
+      expect(ctx.prisma.teamMembership.createManyAndReturn).toHaveBeenCalledWith(
+        expect.objectContaining({ data: [{ teamId: TEST_TEAM.id, userId: ctx.userId }] }),
+      );
+    });
+
+    it('answers for a private team as for one that does not exist', async () => {
+      ctx.prisma.team.findUnique.mockResolvedValue({ ...TEST_TEAM, private: true });
+      await expect(join()).rejects.toMatchObject({ extensions: { code: 'NOT_FOUND' } });
+      expect(ctx.prisma.teamMembership.createManyAndReturn).not.toHaveBeenCalled();
+    });
+
+    it('refuses a workspace guest, and someone who was made a guest of the team', async () => {
+      ctx.prisma.teamMemberRole.findMany.mockResolvedValue([
+        { role: 'guest', teamId: TEST_TEAM.id, userId: ctx.userId },
+      ]);
+      await expect(join()).rejects.toMatchObject({ extensions: { code: 'FORBIDDEN' } });
+      ctx.orgRole = 'guest';
+      ctx.prisma.teamMemberRole.findMany.mockResolvedValue([]);
+      await expect(join()).rejects.toMatchObject({ extensions: { code: 'FORBIDDEN' } });
+      expect(ctx.prisma.teamMembership.createManyAndReturn).not.toHaveBeenCalled();
+    });
+  });
 });

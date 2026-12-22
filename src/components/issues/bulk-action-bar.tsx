@@ -14,8 +14,9 @@ import { Calendar } from '@/components/ui/calendar';
 import { ColorDot } from '@/components/ui/color-dot';
 import { POPOVER_ITEM_CLASS, SelectPopover } from '@/components/ui/select-popover';
 import { UserAvatar } from '@/components/ui/user-avatar';
+import { useFormatters } from '@/hooks/use-formatters';
 import { useTranslations } from '@/hooks/use-translations';
-import { getCycleDisplayName } from '@/lib/cycle-utils';
+import { cyclesForPicker, formatCycleRange, getCycleDisplayName } from '@/lib/cycle-utils';
 import { cn, TOUCH_TARGET, TOUCH_TARGET_SQUARE } from '@/lib/utils';
 import { canWriteToTeam } from '@/lib/viewer-team-roles';
 import { useStore } from '@/providers/store-provider';
@@ -204,6 +205,7 @@ export const BulkActionBar = observer(function BulkActionBar({
   totalCount,
 }: BulkActionBarProps) {
   const t = useTranslations();
+  const { formatDate, formatDueDate } = useFormatters();
   const { cycleStore, projectStore, teamStore } = useStore();
   const params = useParams<{ key?: string }>();
   const [confirmingDelete, setConfirmingDelete] = useState(false);
@@ -227,19 +229,19 @@ export const BulkActionBar = observer(function BulkActionBar({
 
   const routeTeam = params?.key ? teamStore.findByKey(params.key) : null;
   const cycleTeamId = teamId ?? routeTeam?.id;
-  const cycles = cycleTeamId ? cycleStore.findByTeamId(cycleTeamId) : [];
+  const cycles = cycleTeamId ? cyclesForPicker(cycleStore.findByTeamId(cycleTeamId)) : [];
   const projects = projectStore.all;
   const otherTeams = teamStore.all
     .filter(team => team.id !== cycleTeamId && canWriteToTeam(team.id))
     .sort((a, b) => a.name.localeCompare(b.name));
 
-  const renderLabel = (close: () => void) =>
+  const renderLabelsFor = (field: 'addLabelIds' | 'removeLabelIds') => (close: () => void) =>
     labels.map(l => (
       <button
         className={POPOVER_ITEM_CLASS}
         key={l.id}
         onClick={() => {
-          onUpdate({ addLabelIds: [l.id] });
+          onUpdate({ [field]: [l.id] });
           close();
         }}
         type="button"
@@ -248,6 +250,8 @@ export const BulkActionBar = observer(function BulkActionBar({
         <span className="truncate">{l.name}</span>
       </button>
     ));
+
+  const renderLabel = renderLabelsFor('addLabelIds');
 
   const renderProject = (close: () => void) => (
     <>
@@ -301,7 +305,10 @@ export const BulkActionBar = observer(function BulkActionBar({
           type="button"
         >
           <RefreshCw className="h-3 w-3 shrink-0 text-muted-foreground" />
-          <span className="truncate">{getCycleDisplayName(c, t)}</span>
+          <span className="min-w-0 flex-1 truncate text-left">{getCycleDisplayName(c, t)}</span>
+          <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
+            {formatCycleRange(c, formatDate)}
+          </span>
         </button>
       ))}
     </>
@@ -322,7 +329,9 @@ export const BulkActionBar = observer(function BulkActionBar({
             type="button"
           >
             <span>{t(DUE_PRESET_LABEL[preset.key])}</span>
-            <span className="font-mono text-xs text-muted-foreground">{preset.date}</span>
+            <span className="font-mono text-xs text-muted-foreground">
+              {formatDueDate(preset.date)}
+            </span>
           </button>
         ))}
       </div>
@@ -406,6 +415,15 @@ export const BulkActionBar = observer(function BulkActionBar({
       render: renderDue,
       tall: true,
     },
+    ...(labels.length > 0
+      ? [
+          {
+            key: 'removeLabel',
+            label: t('issues.bulkRemoveLabel'),
+            render: renderLabelsFor('removeLabelIds'),
+          },
+        ]
+      : []),
     ...(projects.length > 0
       ? [{ key: 'project', label: t('issues.project'), render: renderProject }]
       : []),
@@ -461,20 +479,22 @@ export const BulkActionBar = observer(function BulkActionBar({
       <div className="flex flex-wrap items-center gap-1 md:contents">
         <BulkPopover label={t('issues.status')}>
           {close =>
-            states.map(s => (
-              <button
-                className={POPOVER_ITEM_CLASS}
-                key={s.id}
-                onClick={() => {
-                  onUpdate({ stateId: s.id });
-                  close();
-                }}
-                type="button"
-              >
-                <StatusDot color={s.color} />
-                <span className="truncate">{s.name}</span>
-              </button>
-            ))
+            states
+              .filter(s => !s.archivedAt)
+              .map(s => (
+                <button
+                  className={POPOVER_ITEM_CLASS}
+                  key={s.id}
+                  onClick={() => {
+                    onUpdate({ stateId: s.id });
+                    close();
+                  }}
+                  type="button"
+                >
+                  <StatusDot color={s.color} />
+                  <span className="truncate">{s.name}</span>
+                </button>
+              ))
           }
         </BulkPopover>
 

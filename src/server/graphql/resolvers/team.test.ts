@@ -279,6 +279,28 @@ describe('teamResolvers', () => {
       );
     });
 
+    it.each([
+      [true, 1],
+      [undefined, 0],
+    ])('re-sends its projects when it turns private (%s)', async (isPrivate, sent) => {
+      ctx.prisma.team.findUnique.mockResolvedValue({ ...TEST_TEAM, private: false });
+      ctx.orgRole = 'admin';
+      ctx.prisma.team.update.mockResolvedValue({ ...TEST_TEAM, private: isPrivate ?? false });
+      const project = { id: 'p1', organizationId: TEST_ORG.id };
+      ctx.prisma.project.findMany.mockResolvedValue([project]);
+      ctx.prisma.initiativeProject.findMany.mockResolvedValue([]);
+      const createSyncAction = vi.spyOn(ctx.services.sync, 'createSyncAction');
+
+      await teamResolvers.Mutation.teamUpdate(
+        null,
+        { id: TEST_TEAM.id, input: { name: 'n', private: isPrivate } },
+        ctx as never,
+      );
+
+      const projects = createSyncAction.mock.calls.filter(call => call[2] === 'Project');
+      expect(projects).toHaveLength(sent);
+    });
+
     it('refuses a private parent the caller cannot see exactly like a missing one', async () => {
       ctx.orgRole = 'member';
       const hidden = { ...TEST_TEAM, id: 'hidden', private: true };

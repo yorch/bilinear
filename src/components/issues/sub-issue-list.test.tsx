@@ -33,7 +33,8 @@ vi.mock('@/components/issues/issue-picker', () => ({
 }));
 
 vi.mock('next/navigation', () => ({ useParams: () => ({ workspace: 'demo' }) }));
-vi.mock('@/hooks/use-issue-create', () => ({ useIssueCreate: () => async () => undefined }));
+const createSpy = vi.fn(async () => undefined);
+vi.mock('@/hooks/use-issue-create', () => ({ useIssueCreate: () => createSpy }));
 
 const baseIssue = {
   createdAt: '',
@@ -207,4 +208,17 @@ describe('SubIssueList follows changes that leave the pool size alone', () => {
     expect(screen.queryByText('ENG-…')).toBeNull();
     expect(screen.getByText('ENG-14')).toBeInTheDocument();
   });
+});
+
+it('takes focus when "Add sub-issue" opens, and stays open for the next one', () => {
+  render(<SubIssueList parentIssueId="p" />);
+  fireEvent.click(screen.getByText('issueDetail.subIssues.addSubIssue'));
+  const input = screen.getByRole('textbox', { name: 'issueDetail.subIssues.titlePlaceholder' });
+  expect(input).toHaveFocus();
+  fireEvent.change(input, { target: { value: 'First' } });
+  fireEvent.submit(input.closest('form') as HTMLFormElement);
+  expect(createSpy).toHaveBeenCalledWith(expect.objectContaining({ title: 'First' }));
+  expect(input).toBeInTheDocument();
+  expect(input).toHaveValue('');
+  expect(input).toHaveFocus();
 });

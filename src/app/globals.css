@@ -418,7 +418,7 @@
   --muted: oklch(0.238 0.018 var(--accent-h));
   /* Lightened from 0.63 for the same reason as the light value: the team key
      on the brand-subtle active sidebar row measured 4.0 to 4.2:1. */
-  --muted-foreground: oklch(0.68 0.016 var(--accent-h));
+  --muted-foreground: oklch(0.69 0.016 var(--accent-h));
   --foreground-secondary: oklch(0.79 0.014 var(--accent-h));
   --foreground-faint: oklch(0.49 0.016 var(--accent-h));
   --accent: oklch(0.272 0.02 var(--accent-h));
@@ -490,6 +490,21 @@
 :root.dark[data-accent="ultraviolet"] {
   --brand: oklch(0.702 0.183 293.541);
   --brand-2: oklch(0.8 0.16 322.16);
+}
+
+/* A scroll container is the containing block of what it scrolls. Without this an
+   absolutely positioned descendant (`sr-only` is one) is placed against some
+   ancestor outside the scroller: it isn't clipped or scrolled with the rest, and
+   makes the document itself taller, so the whole app shell can be scrolled out of
+   view. In the base layer and at zero specificity, so `absolute`, `fixed` and
+   `sticky` still win. Dialogs and popovers take their position from the browser's
+   own stylesheet, which any author rule would override, hence the exclusion. */
+@layer base {
+  :where([class*="overflow-auto"], [class*="overflow-x-auto"], [class*="overflow-y-auto"]):where(
+    :not(dialog, [popover])
+  ) {
+    position: relative;
+  }
 }
 
 /* Baseline focus indicator for every focusable element.

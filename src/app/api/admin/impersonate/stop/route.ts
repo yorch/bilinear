@@ -10,6 +10,7 @@ import {
   REFRESH_TOKEN_MAX_AGE,
   setSessionCookie,
 } from '@/server/lib/request-security';
+import { AuditLogService } from '@/server/services/audit-log.service';
 import { AuthService } from '@/server/services/auth.service';
 import { PlatformAdminService } from '@/server/services/platform-admin.service';
 import { UserService } from '@/server/services/user.service';
@@ -31,11 +32,13 @@ async function handlePost(req: NextRequest) {
   const cookieToken = req.cookies.get('access_token')?.value ?? null;
   let impersonatorId: string | undefined;
   let targetUserId: string | undefined;
+  let targetOrgId: string | null | undefined;
   if (cookieToken) {
     try {
       const payload = await verifyAccessToken(cookieToken);
       impersonatorId = payload.impersonatorId;
       targetUserId = payload.userId;
+      targetOrgId = payload.orgId;
     } catch {
       // fall through — treated as "not impersonating"
     }
@@ -46,7 +49,7 @@ async function handlePost(req: NextRequest) {
   }
 
   const admin = await prisma.user.findUnique({
-    select: { isPlatformAdmin: true },
+    select: { displayName: true, isPlatformAdmin: true },
     where: { id: impersonatorId },
   });
   if (!admin?.isPlatformAdmin) {
@@ -66,6 +69,18 @@ async function handlePost(req: NextRequest) {
     targetId: targetUserId ?? null,
     targetType: 'User',
   });
+
+  if (targetOrgId) {
+    void new AuditLogService(prisma).log({
+      action: 'impersonation.ended',
+      ipAddress: getClientIp(req),
+      metadata: { impersonatorId, impersonatorName: admin.displayName },
+      orgId: targetOrgId,
+      resourceId: targetUserId ?? null,
+      resourceType: 'User',
+      userId: targetUserId ?? null,
+    });
+  }
 
   const res = NextResponse.json({ success: true });
   setSessionCookie(res, 'access_token', pair.accessToken, ACCESS_TOKEN_MAX_AGE);

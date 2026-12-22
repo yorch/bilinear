@@ -7,6 +7,8 @@ import type { SyncVisibility } from './sync-visibility';
  * paths agree on who may see what:
  *
  *  - a private team (and everything scoped to it) is invisible to non-members;
+ *  - a project whose every team is such a private team is invisible too, except
+ *    to its lead and members, and so is whatever is attached to it;
  *  - a guest sees only the issues they created or are assigned to;
  *  - a custom view is visible to its creator, or to everyone when shared.
  *
@@ -32,6 +34,21 @@ export function isIssueVisible(vis: SyncVisibility, issue: IssueVisibilityRow): 
 
 export function isTeamVisible(vis: SyncVisibility, teamId: string | null | undefined): boolean {
   return !teamId || !vis.hiddenTeamIds.includes(teamId);
+}
+
+export function isProjectVisible(
+  vis: SyncVisibility,
+  projectId: string | null | undefined,
+): boolean {
+  return !projectId || !vis.hiddenProjectIds.includes(projectId);
+}
+
+/** A document needs both of its parents visible: the team and the project. */
+export function isDocumentVisible(
+  vis: SyncVisibility,
+  doc: { projectId: string | null; teamId: string | null },
+): boolean {
+  return isTeamVisible(vis, doc.teamId) && isProjectVisible(vis, doc.projectId);
 }
 
 export function isCustomViewVisible(
@@ -68,14 +85,19 @@ export function isEntityVisible(
     case 'Team':
       return isTeamVisible(vis, row.id as string);
     case 'Cycle':
-    case 'Document':
       return isTeamVisible(vis, row.teamId as string | null);
+    case 'Document':
+      return isDocumentVisible(
+        vis,
+        row as unknown as { projectId: string | null; teamId: string | null },
+      );
     case 'CustomView':
       return isCustomViewVisible(
         vis,
         row as unknown as { creatorId: string; shared: boolean; teamId: string | null },
       );
     case 'Project':
+      return isProjectVisible(vis, row.id as string);
     case 'Initiative':
       return true;
     default:

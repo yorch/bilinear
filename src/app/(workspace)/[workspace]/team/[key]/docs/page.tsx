@@ -4,6 +4,7 @@ import { Plus } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
 import { useParams } from 'next/navigation';
 import { DocumentList, useCreateDocument } from '@/components/documents/document-list';
+import { TeamNotFound } from '@/components/layouts/workspace-not-found';
 import { SyncErrorState } from '@/components/shared/sync-error-state';
 import { Button } from '@/components/ui/button';
 import { PageHeader } from '@/components/ui/page-header';
@@ -20,7 +21,7 @@ const TeamDocsPage = observer(function TeamDocsPage() {
 
   const team = teamStore.findByKey(teamKey);
   // Hooks cannot sit after the loading/error early-returns below.
-  const { create, creating } = useCreateDocument({ teamId: team?.id });
+  const { canCreate, create, creating } = useCreateDocument({ teamId: team?.id });
 
   const isLoading = syncStore.status === 'bootstrapping' || syncStore.status === 'idle';
   const hasError = syncStore.status === 'error';
@@ -34,11 +35,7 @@ const TeamDocsPage = observer(function TeamDocsPage() {
   }
 
   if (!team) {
-    return (
-      <div className="flex flex-1 items-center justify-center text-sm text-muted-foreground">
-        {t('documents.teamNotFound')}
-      </div>
-    );
+    return <TeamNotFound />;
   }
 
   return (
@@ -47,7 +44,7 @@ const TeamDocsPage = observer(function TeamDocsPage() {
         actions={
           // An empty list already offers the same CTA in its empty state; two
           // identical primary buttons on one screen is noise.
-          documentStore.getByTeamId(team.id).length > 0 ? (
+          canCreate && documentStore.getByTeamId(team.id).length > 0 ? (
             <Button
               className="min-w-36"
               disabled={creating}

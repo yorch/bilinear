@@ -6,6 +6,7 @@ import type {
   OrganizationMember,
   OrganizationRole,
   PrismaClient,
+  TeamMembership,
 } from '../../generated/prisma';
 import { type ConfigReader, DEFAULTS_ONLY_CONFIG } from '../config/reader';
 import { sendOrganizationInviteEmail } from '../lib/email';
@@ -15,6 +16,7 @@ import { childLogger } from '../lib/logger';
 import { ensureMembership } from '../lib/membership-sync';
 import { checkFixedWindow } from '../middleware/rate-limit';
 import { InvalidRoleError, type OrgRole, VALID_ROLES } from './organization.service';
+import { TeamService } from './team.service';
 
 const INVITE_EXPIRY_DAYS_KEY = 'invite.expiryDays';
 const MAX_PENDING_INVITES_KEY = 'invite.maxPending';
@@ -66,9 +68,18 @@ export class AlreadyMemberError extends Error {
 }
 
 export class TooManyInvitesError extends Error {
-  constructor() {
-    super(`An organization can have at most ${MAX_PENDING_INVITES} pending invitations`);
+  constructor(max: number) {
+    super(
+      `This workspace can have at most ${max} pending invitation${max === 1 ? '' : 's'}. Revoke one, or wait until one is accepted.`,
+    );
     this.name = 'TooManyInvitesError';
+  }
+}
+
+export class InvalidInviteTeamError extends Error {
+  constructor() {
+    super('One of the selected teams no longer exists');
+    this.name = 'InvalidInviteTeamError';
   }
 }
 
@@ -144,6 +155,10 @@ export class OrganizationInviteService {
    * `actorRole` gates owner-granting: an admin may invite admins, members,
    * and guests, but promoting someone to owner is an owner's call. Without
    * this an admin could invite a throwaway address as owner and escalate.
+   *
+   * `teamIds` are joined on acceptance. The caller must already be an org
+   * owner/admin, which is also what managing any team's roster takes
+   * (`requireTeamManager`), private teams included.
    */
   async create(params: {
     orgId: string;
@@ -151,6 +166,7 @@ export class OrganizationInviteService {
     role: OrganizationRole;
     invitedById: string;
     actorRole: string;
+    teamIds?: string[];
   }): Promise<OrganizationInvite> {
     const email = params.email.trim().toLowerCase();
     if (!isValidEmail(email)) {
@@ -161,6 +177,15 @@ export class OrganizationInviteService {
     }
     if (params.role === 'owner' && params.actorRole !== 'owner') {
       throw new InviteRoleNotAllowedError();
+    }
+    const teamIds = [...new Set(params.teamIds ?? [])];
+    if (teamIds.length > 0) {
+      const live = await this.prisma.team.count({
+        where: { archivedAt: null, id: { in: teamIds }, organizationId: params.orgId },
+      });
+      if (live !== teamIds.length) {
+        throw new InvalidInviteTeamError();
+      }
     }
 
     // Independent reads — the "already a member" check and the pending-count
@@ -192,7 +217,7 @@ export class OrganizationInviteService {
       this.config.getInt(INVITE_EXPIRY_DAYS_KEY, { orgId: params.orgId }),
     ]);
     if (pending >= maxPending) {
-      throw new TooManyInvitesError();
+      throw new TooManyInvitesError(maxPending);
     }
     const { exceeded } = await checkFixedWindow(
       `rl:invite:${params.orgId}:${email}`,
@@ -226,6 +251,7 @@ export class OrganizationInviteService {
           invitedById: params.invitedById,
           organizationId: params.orgId,
           role: params.role,
+          teamIds,
           tokenHash: hashInviteToken(token),
         },
       });
@@ -284,7 +310,26 @@ export class OrganizationInviteService {
    * reporting which, since the reader is not necessarily the invitee.
    */
   async findLiveByToken(token: string): Promise<InviteWithOrg | null> {
+    return this.findLive({ tokenHash: hashInviteToken(token) });
+  }
+
+  /** The workspace `userId` joined with this token earlier, if they are still in it. */
+  async findAcceptedBy(token: string, userId: string): Promise<Organization | null> {
     const invite = await this.prisma.organizationInvite.findFirst({
+      include: { organization: true },
+      where: {
+        acceptedById: userId,
+        organization: { archivedAt: null, members: { some: { userId } }, suspendedAt: null },
+        tokenHash: hashInviteToken(token),
+      },
+    });
+    return invite?.organization ?? null;
+  }
+
+  private async findLive(
+    by: { id: string } | { tokenHash: string },
+  ): Promise<InviteWithOrg | null> {
+    return this.prisma.organizationInvite.findFirst({
       // The whole organization row, not a projection: `accept` returns it
       // straight into GraphQL's `Organization!`, which needs every field.
       // It is one join either way.
@@ -292,10 +337,9 @@ export class OrganizationInviteService {
       where: {
         ...livePendingWhere(),
         organization: { archivedAt: null, suspendedAt: null },
-        tokenHash: hashInviteToken(token),
+        ...by,
       },
     });
-    return invite;
   }
 
   /**
@@ -318,18 +362,19 @@ export class OrganizationInviteService {
    * confusing dead end for someone who clicked the link twice.
    */
   async accept(
-    token: string,
+    by: { id: string } | { token: string },
     userId: string,
   ): Promise<{
     created: boolean;
     membership: OrganizationMember;
     organization: Organization;
     role: string;
+    teamMemberships: TeamMembership[];
   }> {
     // Both reads are needed before anything is decided, and neither informs
     // the other.
     const [invite, user] = await Promise.all([
-      this.findLiveByToken(token),
+      this.findLive('id' in by ? { id: by.id } : { tokenHash: hashInviteToken(by.token) }),
       this.prisma.user.findUnique({ select: { email: true }, where: { id: userId } }),
     ]);
     if (!invite || !user) {
@@ -339,11 +384,30 @@ export class OrganizationInviteService {
       throw new InviteEmailMismatchError(invite.email);
     }
 
-    const { created, membership } = await this.claim(invite, userId);
-
-    // The organization comes from the row `findLiveByToken` already joined —
+    // The organization comes from the row the lookup already joined —
     // returning only its id would force every caller into a second read.
-    return { created, membership, organization: invite.organization, role: invite.role };
+    return {
+      ...(await this.claim(invite, userId)),
+      organization: invite.organization,
+      role: invite.role,
+    };
+  }
+
+  /**
+   * Live invitations addressed to `email`, across organizations. For the
+   * signed-in owner of that address only: the session proves the mailbox, which
+   * is what the emailed link otherwise stands for.
+   */
+  async listForEmail(email: string): Promise<InviteWithOrg[]> {
+    return this.prisma.organizationInvite.findMany({
+      include: { organization: true },
+      orderBy: { createdAt: 'desc' },
+      where: {
+        ...livePendingWhere(),
+        email: email.trim().toLowerCase(),
+        organization: { archivedAt: null, suspendedAt: null },
+      },
+    });
   }
 
   /**
@@ -360,13 +424,18 @@ export class OrganizationInviteService {
 
   /**
    * Spend `invite` on `userId`: the atomic single-use claim, then the
-   * membership. The caller has already established that the user is who was
-   * invited.
+   * membership and the invitation's teams. The caller has already established
+   * that the user is who was invited, and announces what is returned:
+   * `membership` when `created`, and every one of `teamMemberships`.
    */
   async claim(
-    invite: Pick<OrganizationInvite, 'id' | 'organizationId' | 'role'>,
+    invite: Pick<OrganizationInvite, 'id' | 'organizationId' | 'role' | 'teamIds'>,
     userId: string,
-  ): Promise<{ created: boolean; membership: OrganizationMember }> {
+  ): Promise<{
+    created: boolean;
+    membership: OrganizationMember;
+    teamMemberships: TeamMembership[];
+  }> {
     const now = new Date();
     const claimed = await this.prisma.organizationInvite.updateMany({
       data: { acceptedAt: now, acceptedById: userId },
@@ -386,6 +455,12 @@ export class OrganizationInviteService {
     // another route in the meantime) and an invitation must not silently
     // demote an established member. `created` is what tells the caller
     // whether there is a join to broadcast.
-    return ensureMembership(this.prisma, invite.organizationId, userId, invite.role);
+    const joined = await ensureMembership(this.prisma, invite.organizationId, userId, invite.role);
+    const teamMemberships = await new TeamService(this.prisma).joinTeams(
+      invite.organizationId,
+      userId,
+      invite.teamIds,
+    );
+    return { ...joined, teamMemberships };
   }
 }

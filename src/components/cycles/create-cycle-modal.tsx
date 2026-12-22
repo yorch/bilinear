@@ -5,13 +5,22 @@ import { fromDateInputValue, toDateInputValue } from '@/components/teams/team-se
 import { Input } from '@/components/ui/input';
 import { ModalDialog, ModalFooter, ModalHeader } from '@/components/ui/modal-dialog';
 import { Textarea } from '@/components/ui/textarea';
+import { useFormatters } from '@/hooks/use-formatters';
 import { useTranslations } from '@/hooks/use-translations';
+import {
+  findOverlappingCycle,
+  formatCycleRange,
+  getCycleDisplayName,
+  lastCycleDay,
+} from '@/lib/cycle-utils';
 import type { DBCycle } from '@/lib/db';
 import { gqlMutate } from '@/lib/graphql';
 import { CYCLE_CREATE_MUTATION } from '@/lib/graphql-queries';
 import { getErrorMessage } from '@/lib/utils';
 
 interface CreateCycleModalProps {
+  /** The team's cycles, which the new one may not overlap. */
+  cycles?: readonly DBCycle[];
   /** Suggested duration for the default end date, in weeks. */
   defaultDurationWeeks?: number;
   onClose: () => void;
@@ -20,12 +29,44 @@ interface CreateCycleModalProps {
   teamId: string;
 }
 
-/** Default range: today → today + duration (weeks), as `yyyy-mm-dd` values. */
-export function defaultCycleRange(durationWeeks: number, now = new Date()) {
-  const start = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  const end = new Date(start);
-  end.setDate(end.getDate() + Math.max(1, durationWeeks) * 7 - 1);
-  return { end: toDateInputValue(end.toISOString()), start: toDateInputValue(start.toISOString()) };
+const dateValues = (start: Date, end: Date) => ({
+  end: toDateInputValue(end.toISOString()),
+  start: toDateInputValue(start.toISOString()),
+});
+
+type CycleDates = Pick<DBCycle, 'endsAt' | 'startsAt'>;
+
+/**
+ * Default range as `yyyy-mm-dd` values. When today is free it starts today and
+ * is cut short by the next of the team's `cycles`; otherwise it is
+ * `durationWeeks` long, from the first later day on which it overlaps none.
+ */
+export function defaultCycleRange(
+  durationWeeks: number,
+  now = new Date(),
+  cycles: readonly CycleDates[] = [],
+) {
+  const dayAfter = (day: Date, days: number) =>
+    new Date(day.getFullYear(), day.getMonth(), day.getDate() + days);
+  const days = Math.max(1, durationWeeks) * 7;
+  const today = dayAfter(now, 0);
+  let length = days;
+  while (length > 0 && findOverlappingCycle(cycles, today, dayAfter(today, length))) {
+    length--;
+  }
+  if (length > 0) {
+    return dateValues(today, dayAfter(today, length - 1));
+  }
+  let start = today;
+  for (;;) {
+    const taken = findOverlappingCycle(cycles, start, dayAfter(start, days));
+    if (!taken) {
+      break;
+    }
+    // Ends at a midnight: that day is free. Any later: the next one is.
+    start = dayAfter(lastCycleDay(taken.endsAt), 1);
+  }
+  return dateValues(start, dayAfter(start, days - 1));
 }
 
 /** True when both dates parse and the end is not before the start. */
@@ -36,6 +77,7 @@ export function isValidCycleRange(start: string, end: string): boolean {
 }
 
 export function CreateCycleModal({
+  cycles = [],
   defaultDurationWeeks = 2,
   onClose,
   onCreated,
@@ -43,7 +85,8 @@ export function CreateCycleModal({
   teamId,
 }: CreateCycleModalProps) {
   const t = useTranslations();
-  const initial = defaultCycleRange(defaultDurationWeeks);
+  const { formatDate } = useFormatters();
+  const initial = defaultCycleRange(defaultDurationWeeks, new Date(), cycles);
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [startDate, setStartDate] = useState(initial.start);
@@ -57,7 +100,7 @@ export function CreateCycleModal({
     if (!open) {
       return;
     }
-    const range = defaultCycleRange(defaultDurationWeeks);
+    const range = defaultCycleRange(defaultDurationWeeks, new Date(), cycles);
     setName('');
     setDescription('');
     setStartDate(range.start);
@@ -66,7 +109,13 @@ export function CreateCycleModal({
   }, [open]);
 
   const rangeValid = isValidCycleRange(startDate, endDate);
-  const canSubmit = rangeValid && !submitting;
+  const startsAt = fromDateInputValue(startDate);
+  const endsAt = fromDateInputValue(endDate, true);
+  const overlapping =
+    rangeValid && startsAt && endsAt
+      ? findOverlappingCycle(cycles, new Date(startsAt), new Date(endsAt))
+      : undefined;
+  const canSubmit = rangeValid && !overlapping && !submitting;
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -79,9 +128,9 @@ export function CreateCycleModal({
       const data = await gqlMutate(CYCLE_CREATE_MUTATION, {
         input: {
           description: description.trim() || null,
-          endsAt: fromDateInputValue(endDate, true),
+          endsAt,
           name: name.trim() || null,
-          startsAt: fromDateInputValue(startDate),
+          startsAt,
           teamId,
         },
       });
@@ -149,6 +198,14 @@ export function CreateCycleModal({
           {!rangeValid && (
             <p className="text-xs text-danger-subtle-foreground">
               {t('cycles.create.invalidRange')}
+            </p>
+          )}
+          {overlapping && (
+            <p className="text-xs text-danger-subtle-foreground">
+              {t('cycles.create.overlaps', {
+                name: getCycleDisplayName(overlapping, t),
+                range: formatCycleRange(overlapping, formatDate),
+              })}
             </p>
           )}
 

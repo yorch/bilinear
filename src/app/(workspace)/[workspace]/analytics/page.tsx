@@ -11,6 +11,7 @@ import { EmptyState } from '@/components/ui/empty-state';
 import { PageHeader } from '@/components/ui/page-header';
 import { LoadingRegion, Skeleton } from '@/components/ui/skeleton';
 import { useDocumentTitle } from '@/hooks/use-document-title';
+import { useRetryOnRoleChange } from '@/hooks/use-retry-on-role-change';
 import { useRetryableFetch } from '@/hooks/use-retryable-fetch';
 import { useTranslations } from '@/hooks/use-translations';
 import { formatAvgCycleDays } from '@/lib/format-cycle-days';
@@ -121,6 +122,7 @@ const WorkspaceAnalyticsPage = observer(function WorkspaceAnalyticsPage() {
     [],
     null,
   );
+  useRetryOnRoleChange(cause, refetch);
 
   // Rows link to the team's issue list when the team is in the local store
   // (a team the viewer can't see has no row to open).

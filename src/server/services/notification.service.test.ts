@@ -1,7 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { TEST_ISSUE, TEST_ORG, TEST_USER, TEST_USER_2 } from '../../test/fixtures';
 import { createMockPrisma, type MockPrismaClient } from '../../test/prisma-mock';
-import { NotificationNotFoundError, NotificationService } from './notification.service';
+import {
+  MAX_MENTIONS_PER_SAVE,
+  NotificationNotFoundError,
+  NotificationService,
+} from './notification.service';
 
 const TEST_NOTIFICATION = {
   actorId: TEST_USER_2.id,
@@ -35,6 +39,7 @@ describe('NotificationService', () => {
     // Visibility scope: no private teams, no guest roles; the issue is
     // organization-visible. Individual tests override these.
     prisma.team.findMany.mockResolvedValue([]);
+    prisma.project.findMany.mockResolvedValue([]);
     prisma.teamMemberRole.findMany.mockResolvedValue([]);
     prisma.issue.findUnique.mockResolvedValue(VISIBLE_ISSUE);
     // Everyone asked about is a current workspace member.
@@ -118,7 +123,7 @@ describe('NotificationService', () => {
     it('lists only still-snoozed rows when snoozed is set', async () => {
       prisma.notification.findMany.mockResolvedValue([]);
       await service.findByUserId(TEST_USER.id, TEST_ORG.id, 50, { snoozed: true });
-      const where = (prisma.notification.findMany.mock.calls[0] as [{ where: object }])[0].where;
+      const where = (prisma.notification.findMany.mock.lastCall as [{ where: object }])[0].where;
       expect(where).toHaveProperty('snoozedUntilAt.gt');
       expect(where).not.toHaveProperty('OR');
     });
@@ -127,7 +132,7 @@ describe('NotificationService', () => {
       prisma.notification.findMany.mockResolvedValue([]);
       const before = new Date('2026-01-01T00:00:00Z');
       await service.findByUserId(TEST_USER.id, TEST_ORG.id, 50, { before });
-      const where = (prisma.notification.findMany.mock.calls[0] as [{ where: object }])[0].where;
+      const where = (prisma.notification.findMany.mock.lastCall as [{ where: object }])[0].where;
       expect(where).toMatchObject({ createdAt: { lt: before } });
     });
   });
@@ -235,12 +240,12 @@ describe('NotificationService', () => {
 
   describe('markAllRead', () => {
     it('updates all unread notifications for user/org', async () => {
-      prisma.notification.updateMany.mockResolvedValue({ count: 5 });
+      prisma.notification.updateManyAndReturn.mockResolvedValue([TEST_NOTIFICATION]);
 
       const result = await service.markAllRead(TEST_USER.id, TEST_ORG.id);
 
-      expect(result).toEqual({ count: 5 });
-      expect(prisma.notification.updateMany).toHaveBeenCalledWith({
+      expect(result).toEqual({ count: 1 });
+      expect(prisma.notification.updateManyAndReturn).toHaveBeenCalledWith({
         data: { read: true, readAt: expect.any(Date) },
         where: {
           organizationId: TEST_ORG.id,
@@ -448,11 +453,11 @@ describe('NotificationService', () => {
     const BYSTANDER = '00000000-0000-0000-0000-0000000000b8';
 
     function rows(): Array<{ data: Record<string, unknown>; userId: string }> {
-      return prisma.notification.createMany.mock.calls[0]?.[0].data;
+      return prisma.notification.createManyAndReturn.mock.calls[0]?.[0].data;
     }
 
     beforeEach(() => {
-      prisma.notification.createMany.mockResolvedValue({ count: 0 });
+      prisma.notification.createManyAndReturn.mockResolvedValue([]);
     });
 
     it('adds no reply marker to a top-level comment', async () => {
@@ -518,25 +523,27 @@ describe('NotificationService', () => {
       );
 
       expect(result).toEqual({ count: 0 });
-      expect(prisma.notification.createMany).not.toHaveBeenCalled();
+      expect(prisma.notification.createManyAndReturn).not.toHaveBeenCalled();
     });
 
-    it('returns the reply target so the caller can skip it for mentions', async () => {
-      prisma.notificationSubscription.findMany.mockResolvedValue([]);
-      prisma.comment.findUnique.mockResolvedValue({
-        issue: { teamId: 't1' },
-        parent: { authorId: PARENT_AUTHOR },
-      });
-      prisma.teamMembership.findFirst.mockResolvedValue({ userId: PARENT_AUTHOR });
+    it('leaves out people the comment already notified by mentioning them', async () => {
+      prisma.notificationSubscription.findMany.mockResolvedValue([
+        { userId: BYSTANDER },
+        { userId: PARENT_AUTHOR },
+      ]);
+      prisma.comment.findUnique.mockResolvedValue({ issue: { teamId: 't1' }, parent: null });
 
-      const result = await service.notifyCommentSubscribers(
+      await service.notifyCommentSubscribers(
         TEST_ORG.id,
         TEST_ISSUE.id,
         ACTOR,
         COMMENT_ID,
+        'hello',
+        [PARENT_AUTHOR],
       );
 
-      expect(result.replyToUserId).toBe(PARENT_AUTHOR);
+      expect(rows().map(r => r.userId)).toEqual([BYSTANDER]);
+      expect(rows()[0]?.data).toMatchObject({ excerpt: 'hello' });
     });
 
     describe('guest parent author', () => {
@@ -599,29 +606,83 @@ describe('NotificationService', () => {
   describe('notifyMentions', () => {
     const MENTIONED = TEST_USER_2.id;
     const ACTOR = '00000000-0000-0000-0000-0000000000a7';
-
-    beforeEach(() => {
-      prisma.teamMembership.findMany.mockResolvedValue([{ userId: MENTIONED }]);
-      prisma.notificationSubscription.findMany.mockResolvedValue([]);
-      prisma.notification.create.mockResolvedValue(TEST_NOTIFICATION);
-    });
-
     const params = {
       actorId: ACTOR,
       issueId: TEST_ISSUE.id,
       mentionedUserIds: [MENTIONED],
       orgId: TEST_ORG.id,
-      teamId: 't1',
     };
+    const recipients = () =>
+      prisma.notification.createManyAndReturn.mock.calls[0]?.[0].data.map(
+        (d: { userId: string }) => d.userId,
+      );
 
-    it('notifies a mentioned team member', async () => {
-      await service.notifyMentions(params);
-      expect(prisma.notification.create).toHaveBeenCalledTimes(1);
+    beforeEach(() => {
+      prisma.notification.createManyAndReturn.mockResolvedValue([TEST_NOTIFICATION]);
     });
 
-    it('skips a user already notified as the reply target', async () => {
-      await service.notifyMentions({ ...params, skipUserIds: [MENTIONED] });
-      expect(prisma.notification.create).not.toHaveBeenCalled();
+    it('tells a mentioned person who follows the issue, and says so to the caller', async () => {
+      prisma.notificationSubscription.findMany.mockResolvedValue([{ userId: MENTIONED }]);
+      expect(await service.notifyMentions(params)).toEqual([MENTIONED]);
+      expect(recipients()).toEqual([MENTIONED]);
+    });
+
+    it('skips the author', async () => {
+      expect(await service.notifyMentions({ ...params, mentionedUserIds: [ACTOR] })).toEqual([]);
+      expect(prisma.notification.createManyAndReturn).not.toHaveBeenCalled();
+    });
+
+    it('notifies a bounded number of people however many the text names', async () => {
+      const mentionedUserIds = Array.from(
+        { length: MAX_MENTIONS_PER_SAVE + 20 },
+        (_, i) => `u${i}`,
+      );
+      await service.notifyMentions({ ...params, mentionedUserIds });
+      expect(recipients()).toHaveLength(MAX_MENTIONS_PER_SAVE);
+    });
+  });
+
+  describe('live delivery', () => {
+    const createSyncActions = vi.fn();
+    beforeEach(() => {
+      createSyncActions.mockReset().mockResolvedValue(undefined);
+      service = new NotificationService(prisma as never, { sync: { createSyncActions } });
+    });
+
+    it('announces a new row with its owner in the payload, which is what scopes it', async () => {
+      prisma.notification.create.mockResolvedValue(TEST_NOTIFICATION);
+      await service.createForIssueAssignment(
+        TEST_ORG.id,
+        TEST_ISSUE.id,
+        TEST_USER.id,
+        TEST_USER_2.id,
+      );
+      expect(createSyncActions).toHaveBeenCalledWith(TEST_ORG.id, [
+        {
+          action: 'I',
+          data: expect.objectContaining({ userId: TEST_USER.id }),
+          modelId: TEST_NOTIFICATION.id,
+          modelName: 'Notification',
+        },
+      ]);
+    });
+
+    it('announces rows a bulk read changed', async () => {
+      prisma.notification.updateManyAndReturn.mockResolvedValue([TEST_NOTIFICATION]);
+      await service.markIssueRead(TEST_USER.id, TEST_ORG.id, TEST_ISSUE.id);
+      expect(createSyncActions).toHaveBeenCalledWith(TEST_ORG.id, [
+        expect.objectContaining({ action: 'U', modelId: TEST_NOTIFICATION.id }),
+      ]);
+      const { where } = prisma.notification.updateManyAndReturn.mock.calls[0][0];
+      expect(where).toMatchObject({ issueId: TEST_ISSUE.id, userId: TEST_USER.id });
+    });
+
+    it('does not fail the notification when the announcement does', async () => {
+      prisma.notification.create.mockResolvedValue(TEST_NOTIFICATION);
+      createSyncActions.mockRejectedValue(new Error('redis down'));
+      await expect(
+        service.create(TEST_ORG.id, { type: 'ISSUE_ASSIGNED', userId: TEST_USER.id }),
+      ).resolves.toEqual(TEST_NOTIFICATION);
     });
   });
 
@@ -654,7 +715,7 @@ describe('NotificationService', () => {
       );
 
       expect(result).toEqual({ count: 0 });
-      expect(prisma.notification.createMany).not.toHaveBeenCalled();
+      expect(prisma.notification.createManyAndReturn).not.toHaveBeenCalled();
     });
 
     it('createForStatusChanges still notifies a subscriber who can see the issue', async () => {
@@ -662,7 +723,7 @@ describe('NotificationService', () => {
         { issueId: TEST_ISSUE.id, userId: TEST_USER.id },
         { issueId: TEST_ISSUE.id, userId: TEST_USER_2.id },
       ]);
-      prisma.notification.createMany.mockResolvedValue({ count: 1 });
+      prisma.notification.createManyAndReturn.mockResolvedValue([TEST_NOTIFICATION]);
 
       await service.createForStatusChanges(
         TEST_ORG.id,
@@ -671,7 +732,7 @@ describe('NotificationService', () => {
       );
 
       // The actor is not told about their own change.
-      const { data } = prisma.notification.createMany.mock.calls[0][0];
+      const { data } = prisma.notification.createManyAndReturn.mock.calls[0][0];
       expect(data.map((d: { userId: string }) => d.userId)).toEqual([TEST_USER.id]);
     });
 
@@ -688,13 +749,13 @@ describe('NotificationService', () => {
       );
 
       // The bulk path shares the rule.
-      prisma.notification.createMany.mockResolvedValue({ count: 1 });
+      prisma.notification.createManyAndReturn.mockResolvedValue([TEST_NOTIFICATION]);
       const issue = { ...VISIBLE_ISSUE, id: TEST_ISSUE.id };
       await service.createForIssueAssignments(TEST_ORG.id, 'actor', [
         { assigneeId: TEST_USER.id, issue },
         { assigneeId: TEST_USER_2.id, issue },
       ]);
-      const { data } = prisma.notification.createMany.mock.calls[0][0];
+      const { data } = prisma.notification.createManyAndReturn.mock.calls[0][0];
       expect(data.map((d: { userId: string }) => d.userId)).toEqual([TEST_USER_2.id]);
     });
 
@@ -712,11 +773,11 @@ describe('NotificationService', () => {
       );
 
       expect(result.count).toBe(0);
-      expect(prisma.notification.createMany).not.toHaveBeenCalled();
+      expect(prisma.notification.createManyAndReturn).not.toHaveBeenCalled();
       expect(prisma.user.findMany).not.toHaveBeenCalled();
     });
 
-    it('createForIssueAssignment and createForMention skip a user who cannot see the issue', async () => {
+    it('createForIssueAssignment and notifyMentions skip a user who cannot see the issue', async () => {
       hidePrivate();
       expect(
         await service.createForIssueAssignment(
@@ -727,14 +788,14 @@ describe('NotificationService', () => {
         ),
       ).toBeNull();
       expect(
-        await service.createForMention(
-          TEST_ORG.id,
-          TEST_ISSUE.id,
-          TEST_USER.id,
-          TEST_USER_2.id,
-          'x',
-        ),
-      ).toBeNull();
+        await service.notifyMentions({
+          actorId: TEST_USER_2.id,
+          issueId: TEST_ISSUE.id,
+          mentionedUserIds: [TEST_USER.id],
+          orgId: TEST_ORG.id,
+        }),
+      ).toEqual([]);
+      expect(prisma.notification.createManyAndReturn).not.toHaveBeenCalled();
       expect(prisma.notification.create).not.toHaveBeenCalled();
     });
 
@@ -760,7 +821,7 @@ describe('NotificationService', () => {
 
       await service.findByUserId(TEST_USER.id, TEST_ORG.id);
 
-      const where = prisma.notification.findMany.mock.calls[0][0].where;
+      const where = prisma.notification.findMany.mock.lastCall?.[0].where;
       expect(JSON.stringify(where.AND)).toContain(
         JSON.stringify({ teamId: { notIn: [PRIVATE_TEAM] } }),
       );

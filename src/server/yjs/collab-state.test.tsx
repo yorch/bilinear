@@ -138,3 +138,11 @@ describe('HtmlBaseline', () => {
     expect(baseline.settle('<p>external</p>')).toBe(hashHtml('<p>one</p>'));
   });
 });
+
+it('takes no time over text made to look like endless tags or attributes', () => {
+  const started = performance.now();
+  for (const html of ['<a "'.repeat(25_000), `<a ${'x'.repeat(100_000)}>`]) {
+    fingerprintHtml(html);
+  }
+  expect(performance.now() - started).toBeLessThan(1_000);
+});

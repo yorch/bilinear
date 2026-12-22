@@ -524,7 +524,7 @@ describe('GitHubService', () => {
         data: [{ actorId: null, field: 'stateId', issueId: TEST_ISSUE.id, ...change }],
       });
       await vi.waitFor(() =>
-        expect(prisma.notification.createMany).toHaveBeenCalledWith({
+        expect(prisma.notification.createManyAndReturn).toHaveBeenCalledWith({
           data: [
             expect.objectContaining({
               actorId: null,

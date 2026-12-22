@@ -386,7 +386,7 @@ describe('IssueReminderService', () => {
   });
 
   describe('issueVisibleTo', () => {
-    const vis = { guestTeamIds: ['g'], hiddenTeamIds: ['h'], userId: 'u' };
+    const vis = { guestTeamIds: ['g'], hiddenProjectIds: [], hiddenTeamIds: ['h'], userId: 'u' };
     it('applies hidden and guest rules', () => {
       expect(issueVisibleTo({ assigneeId: null, creatorId: null, teamId: 'h' }, vis)).toBe(false);
       expect(issueVisibleTo({ assigneeId: null, creatorId: null, teamId: 'g' }, vis)).toBe(false);

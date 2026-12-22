@@ -7,3 +7,13 @@
  * `.toUpperCase()` before storing or comparing.
  */
 export const IDENTIFIER_RE = /^[A-Z]+-\d+$/i;
+
+/** What an issue shows as its identifier until the server has numbered it. */
+export function unsavedIdentifier(teamKey: string): string {
+  return `${teamKey}-…`;
+}
+
+/** True for an issue whose create the server has not confirmed yet. */
+export function isUnsavedIdentifier(identifier: string): boolean {
+  return identifier.endsWith('…');
+}

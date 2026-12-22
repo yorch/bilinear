@@ -1,5 +1,7 @@
 import { GraphQLError } from 'graphql';
-import { getSyncVisibility } from '../../lib/sync-visibility';
+import type { Document } from '../../../generated/prisma';
+import { childLogger } from '../../lib/logger';
+import { mentionedUserIdsFromHtml, newlyMentionedUserIds } from '../../lib/rich-text';
 import { requireAuth, requireTeamMemberNotGuest } from '../../middleware/auth';
 import type {
   DocumentCreateInput,
@@ -13,13 +15,39 @@ import {
   DocumentValidationError,
 } from '../../services/document.service';
 import type { GraphQLContext } from '../context';
+import { getRequestVisibility } from '../request-visibility';
+
+const log = childLogger({ module: 'document-resolver' });
 
 type AuthedContext = GraphQLContext & { orgId: string; userId: string };
 
-/** The caller's document visibility: their org plus the private teams they cannot see. */
+/** Fire-and-forget: tell the people a save newly @mentions. */
+function notifyMentioned(ctx: AuthedContext, document: Document, mentionedUserIds: string[]): void {
+  if (mentionedUserIds.length > 0) {
+    void ctx.services.notification
+      .notifyDocumentMentions({
+        actorId: ctx.userId,
+        document,
+        mentionedUserIds,
+        orgId: ctx.orgId,
+      })
+      .catch(err => log.error({ err }, 'Failed to create document mention notifications'));
+  }
+}
+
+/** The caller's document visibility: their org minus the teams and projects hidden from them. */
 async function documentScope(ctx: AuthedContext): Promise<DocumentScope> {
-  const { hiddenTeamIds } = await getSyncVisibility(ctx.prisma, ctx.userId, ctx.orgId);
-  return { hiddenTeamIds, orgId: ctx.orgId };
+  const { hiddenProjectIds, hiddenTeamIds } = await getRequestVisibility(ctx);
+  return { hiddenProjectIds, hiddenTeamIds, orgId: ctx.orgId };
+}
+
+/** A workspace guest puts away only what they wrote; everyone else may tidy up. */
+function requireArchiveAccess(ctx: AuthedContext, document: Document): void {
+  if (ctx.orgRole === 'guest' && document.creatorId !== ctx.userId) {
+    throw new GraphQLError('Guests can only archive their own documents', {
+      extensions: { code: 'FORBIDDEN' },
+    });
+  }
 }
 
 /** Service errors -> GraphQLError with `extensions.code`; anything else rethrows. */
@@ -69,6 +97,7 @@ export const documentResolvers = {
       {
         const { existing } = await requireVisibleDocument(ctx, id);
         await requireDocumentWriteAccess(ctx, existing.teamId);
+        requireArchiveAccess(ctx, existing);
       }
 
       const document = await ctx.services.document.archive(id);
@@ -89,15 +118,15 @@ export const documentResolvers = {
     ) => {
       requireAuth(ctx);
 
-      const { hiddenTeamIds } = await documentScope(ctx);
+      const scope = await documentScope(ctx);
       // A hidden team falls through to the service's NOT_FOUND so the gate
       // never confirms that a private team exists.
-      if (!input.teamId || !hiddenTeamIds.includes(input.teamId)) {
+      if (!input.teamId || !scope.hiddenTeamIds.includes(input.teamId)) {
         await requireDocumentWriteAccess(ctx, input.teamId);
       }
       let document: Awaited<ReturnType<typeof ctx.services.document.create>>;
       try {
-        document = await ctx.services.document.create(ctx.orgId, ctx.userId, input, hiddenTeamIds);
+        document = await ctx.services.document.create(scope, ctx.userId, input);
       } catch (err) {
         mapDocumentError(err);
       }
@@ -108,6 +137,7 @@ export const documentResolvers = {
         document.id,
         document,
       );
+      notifyMentioned(ctx, document, mentionedUserIdsFromHtml(document.content ?? ''));
       return { document, lastSyncId: sync.id.toString(), success: true };
     },
 
@@ -135,6 +165,7 @@ export const documentResolvers = {
       {
         const { existing } = await requireVisibleDocument(ctx, id);
         await requireDocumentWriteAccess(ctx, existing.teamId);
+        requireArchiveAccess(ctx, existing);
       }
 
       const document = await ctx.services.document.unarchive(id);
@@ -171,6 +202,9 @@ export const documentResolvers = {
         id,
         document,
       );
+      if (input.content !== undefined) {
+        notifyMentioned(ctx, document, newlyMentionedUserIds(existing.content, document.content));
+      }
       return { document, lastSyncId: sync.id.toString(), success: true };
     },
   },
@@ -192,16 +226,11 @@ export const documentResolvers = {
     ) => {
       requireAuth(ctx);
 
-      const { hiddenTeamIds } = await documentScope(ctx);
-      return ctx.services.document.findByOrg(
-        ctx.orgId,
-        {
-          includeArchived: includeArchived ?? false,
-          projectId: projectId ?? undefined,
-          teamId: teamId ?? undefined,
-        },
-        hiddenTeamIds,
-      );
+      return ctx.services.document.findByOrg(await documentScope(ctx), {
+        includeArchived: includeArchived ?? false,
+        projectId: projectId ?? undefined,
+        teamId: teamId ?? undefined,
+      });
     },
   },
 };

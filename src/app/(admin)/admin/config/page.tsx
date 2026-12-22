@@ -2,22 +2,15 @@
 
 import { useState } from 'react';
 import { SettingRow } from '@/components/settings/setting-row';
+import { useSettingsEditor } from '@/components/settings/use-settings-editor';
 import { InlineRetry } from '@/components/shared/inline-retry';
 import { SectionHeader } from '@/components/shared/section-header';
 import { EmptyState } from '@/components/ui/empty-state';
 import { Input } from '@/components/ui/input';
 import { RowsSkeleton } from '@/components/ui/skeleton';
 import { useDocumentTitle } from '@/hooks/use-document-title';
-import { useRetryableFetch } from '@/hooks/use-retryable-fetch';
 import { useTranslations } from '@/hooks/use-translations';
-import {
-  clearSetting,
-  fetchSettings,
-  groupByArea,
-  type ResolvedSettingDto,
-  setSetting,
-} from '@/lib/settings-api';
-import { toast } from '@/lib/toast';
+import { groupByArea } from '@/lib/settings-api';
 import { getErrorMessage } from '@/lib/utils';
 
 /**
@@ -28,8 +21,8 @@ import { getErrorMessage } from '@/lib/utils';
  * the *effective* value and where it came from, which is what makes "why is it
  * behaving like that here" answerable without reading source.
  *
- * Platform scope only. Per-tenant overrides are edited on the tenant detail
- * page, and workspace-level knobs on the workspace settings page — same
+ * Platform scope only. A tenant's plan limits are edited on its detail page,
+ * and workspace-level knobs on the workspace settings page — same
  * component, different scope.
  */
 export default function AdminConfigPage() {
@@ -39,40 +32,7 @@ export default function AdminConfigPage() {
   // ~28 read-only environment rows dwarf the ~30 editable ones, so they start collapsed.
   const [envOpen, setEnvOpen] = useState(false);
 
-  const {
-    cause,
-    data: settings,
-    error,
-    loading,
-    refetch,
-    setData,
-  } = useRetryableFetch<ResolvedSettingDto[]>(() => fetchSettings('platform'), [], []);
-
-  // Replace one row in place. The server returns the *re-resolved* setting, so
-  // a write that falls back to a lower layer (a clear) reports the layer that
-  // now supplies the value rather than optimistically guessing it.
-  const applyUpdated = (updated: ResolvedSettingDto) => {
-    setData(prev => prev.map(s => (s.key === updated.key ? updated : s)));
-  };
-
-  const handleChange = async (
-    setting: ResolvedSettingDto,
-    value: boolean | number | string | null,
-  ) => {
-    try {
-      const updated =
-        value === null
-          ? await clearSetting(setting.key, 'platform')
-          : await setSetting(setting.key, 'platform', value);
-      applyUpdated(updated);
-      toast.success(value === null ? t('config.resetToast') : t('config.savedToast'));
-    } catch (err) {
-      toast.error(getErrorMessage(err, t('config.saveError')));
-      // Rethrow so SettingRow reverts its draft. Swallowing here left the
-      // rejected value in the field, which then re-submitted on every blur.
-      throw err;
-    }
-  };
+  const { cause, change, error, loading, refetch, settings } = useSettingsEditor('platform');
 
   if (loading) {
     return <RowsSkeleton count={8} />;
@@ -135,7 +95,7 @@ export default function AdminConfigPage() {
                 {items.map(setting => (
                   <SettingRow
                     key={setting.key}
-                    onChange={value => handleChange(setting, value)}
+                    onChange={value => change(setting, value)}
                     scope="platform"
                     setting={setting}
                     writable={setting.writable}

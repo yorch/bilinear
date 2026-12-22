@@ -62,7 +62,7 @@ describe('NumberFormatPicker', () => {
   it('reports a kind change through the select, keeping the other fields', () => {
     const onChange = vi.fn();
     render(<NumberFormatPicker onChange={onChange} value={{ decimals: 1, kind: 'plain' }} />);
-    fireEvent.click(screen.getByLabelText('customFields.numberFormat.title'));
+    fireEvent.click(screen.getByLabelText(/^customFields.numberFormat.title:/));
     fireEvent.click(screen.getByText('customFields.numberFormat.kinds.percent'));
     expect(onChange).toHaveBeenCalledWith({ decimals: 1, kind: 'percent' });
   });

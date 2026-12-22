@@ -79,7 +79,11 @@ test.describe('Optimistic Update Rollback', () => {
     // Final state: the title must NOT remain in the list. The 200 + errors[]
     // response triggers the permanent-failure branch in TransactionQueue,
     // so onError fires immediately without retries.
-    await expect(page.getByText(title)).toHaveCount(0, { timeout: 5_000 });
+    // The toast names the issue and offers the text back; only the row must go.
+    await expect(page.getByRole('button', { name: /edit and retry/i })).toBeVisible();
+    await expect(page.getByTestId('issue-list-view').getByText(title)).toHaveCount(0, {
+      timeout: 5_000,
+    });
   });
 
   test('server rejection of status change rolls back the issue state', async ({ page }) => {

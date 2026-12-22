@@ -1,6 +1,7 @@
 'use client';
 
 import dynamic from 'next/dynamic';
+import { loadTipTapEditor } from '@/lib/lazy-chunks';
 import { EditorSkeleton } from './editor-skeleton';
 import type { TipTapEditorProps } from './tiptap-editor';
 
@@ -11,6 +12,6 @@ import type { TipTapEditorProps } from './tiptap-editor';
 // / comment editor. ssr:false because the editor is client-only (uses
 // DOM APIs + React refs).
 export const TipTapEditor = dynamic<TipTapEditorProps>(
-  () => import('./tiptap-editor').then(m => ({ default: m.TipTapEditor })),
+  () => loadTipTapEditor().then(m => ({ default: m.TipTapEditor })),
   { loading: () => <EditorSkeleton />, ssr: false },
 );

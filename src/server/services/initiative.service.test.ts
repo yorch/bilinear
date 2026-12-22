@@ -119,7 +119,7 @@ describe('InitiativeService', () => {
 
     it('links projects on creation', async () => {
       prisma.initiative.create.mockResolvedValue(TEST_INITIATIVE);
-      prisma.project.findMany.mockResolvedValue([{ id: 'project-x' }]);
+      prisma.project.findMany.mockResolvedValue([{ id: 'project-x', teams: [] }]);
 
       await service.create(TEST_ORG.id, TEST_USER.id, {
         name: 'Q2',
@@ -286,7 +286,7 @@ describe('InitiativeService', () => {
       const getInt = vi.spyOn(config, 'getInt');
       service = new InitiativeService(prisma as never, projectService, config);
       prisma.initiative.findFirst.mockResolvedValue({ archivedAt: null, id: P1, parentId: null });
-      prisma.project.findMany.mockResolvedValue([{ id: 'project-x' }]);
+      prisma.project.findMany.mockResolvedValue([{ id: 'project-x', teams: [] }]);
       await service.create(TEST_ORG.id, TEST_USER.id, {
         name: 'Q3',
         parentId: P1,
@@ -410,7 +410,7 @@ describe('InitiativeService', () => {
       // Batched: exactly ONE getProgressBatch call covering both linked
       // projects — not one round-trip per project.
       expect(getProgressBatch).toHaveBeenCalledTimes(1);
-      expect(getProgressBatch).toHaveBeenCalledWith(['p1', 'p2']);
+      expect(getProgressBatch).toHaveBeenCalledWith(['p1', 'p2'], { team: { private: false } });
       expect(prisma.initiative.update).toHaveBeenCalledWith({
         data: { progress: 0.75 },
         where: { id: TEST_INITIATIVE.id },
@@ -432,7 +432,7 @@ describe('InitiativeService', () => {
       // Still batched into a single call (not skipped entirely) but the id
       // list only ever names the eligible project.
       expect(getProgressBatch).toHaveBeenCalledTimes(1);
-      expect(getProgressBatch).toHaveBeenCalledWith(['p1']);
+      expect(getProgressBatch).toHaveBeenCalledWith(['p1'], { team: { private: false } });
     });
 
     it('returns null if the initiative has been deleted', async () => {

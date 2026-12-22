@@ -63,14 +63,6 @@ export const typeDefs = `
     maxExportRows: Int!
   }
 
-  input OrganizationPlanLimitsInput {
-    maxCustomFieldsPerTeam: Int!
-    maxCustomFieldsPerOrg: Int!
-    maxLabelGroupChildren: Int!
-    maxInitiativeDepth: Int!
-    maxExportRows: Int!
-  }
-
   "Scope a configuration value can be stored at."
   enum SettingScope {
     platform
@@ -204,6 +196,12 @@ export const typeDefs = `
     createdAt: DateTime!
     updatedAt: DateTime!
     archivedAt: DateTime
+  }
+
+  "How many issues point at a workflow state."
+  type WorkflowStateUsage {
+    archivedIssues: Int!
+    issues: Int!
   }
 
   type IssueLabel {
@@ -354,6 +352,8 @@ export const typeDefs = `
   input IssueUpdateInput {
     title: String
     description: String
+    "The description this edit started from. When it has changed since, the edit is merged into it instead of replacing it."
+    descriptionBase: String
     stateId: ID
     assigneeId: ID
     priority: Int
@@ -452,6 +452,8 @@ export const typeDefs = `
 
   input EmailLoginInput {
     email: String!
+    "In-app path to open after signing in, carried by the emailed link. Anything else is ignored."
+    next: String
   }
 
   input EmailVerifyInput {
@@ -521,6 +523,8 @@ export const typeDefs = `
   """
   type ViewerOrganization {
     id: ID!
+    "True for an SSO session, which can neither leave this workspace nor create another."
+    sessionBound: Boolean!
     name: String!
     urlKey: String!
     logoUrl: String
@@ -633,7 +637,10 @@ export const typeDefs = `
     createdAt: DateTime!
     updatedAt: DateTime!
     issues: [Issue!]!
+    """The project's teams the caller can see. hiddenTeamCount says how many more there are."""
     teams: [Team!]!
+    """How many private teams of the project the caller cannot see. Never which."""
+    hiddenTeamCount: Int!
     members: [User!]!
     milestones: [ProjectMilestone!]!
     updates: [ProjectUpdate!]!
@@ -679,8 +686,16 @@ export const typeDefs = `
     completedMilestoneCount: Int!
   }
 
+  "What an anonymous visitor may know about a roadmap; no internal ids."
+  type PublicRoadmapInfo {
+    slug: String!
+    title: String!
+    description: String
+    hasPassword: Boolean!
+  }
+
   type PublicRoadmapPage {
-    roadmap: PublicRoadmap!
+    roadmap: PublicRoadmapInfo!
     projects: [RoadmapProject!]!
     requiresPassword: Boolean!
   }
@@ -848,6 +863,11 @@ export const typeDefs = `
     updatedAt: DateTime!
   }
 
+  """
+  'data' is free-form: an ISSUE_MENTIONED notification with no 'issueId' is a
+  mention in a document, named by 'data.documentId'. 'data.excerpt', when there
+  is one, is plain text.
+  """
   type Notification {
     id: ID!
     organizationId: ID!
@@ -883,6 +903,9 @@ export const typeDefs = `
     field: String!
     oldValue: String
     newValue: String
+    "For a stateId entry, the status's name; it may be archived since."
+    oldStateName: String
+    newStateName: String
     actor: User
     createdAt: DateTime!
   }
@@ -964,6 +987,8 @@ export const typeDefs = `
   input DocumentUpdateInput {
     title: String
     content: String
+    "The content this edit started from. When it has changed since, the edit is merged into it instead of replacing it."
+    contentBase: String
     icon: String
     sortOrder: Float
     parentId: ID
@@ -1324,6 +1349,8 @@ export const typeDefs = `
     invitedById: ID
     expiresAt: DateTime!
     createdAt: DateTime!
+    "Teams joined on acceptance; ones deleted since are left out."
+    teams: [Team!]!
   }
 
   type OrganizationInvitePayload {
@@ -1832,12 +1859,33 @@ export const typeDefs = `
     mapping: CsvImportMappingInput!
   }
 
+  type CsvImportRowError {
+    "Line of the row in a spreadsheet; the header is 1."
+    row: Int!
+    "MISSING_TITLE, REJECTED (see message) or FAILED."
+    code: String!
+    message: String
+  }
+
   type CsvImportResult {
     success: Boolean!
     created: Int!
     skipped: Int!
-    errors: [String!]!
+    errors: [CsvImportRowError!]!
     lastSyncId: String!
+  }
+
+  type CsvImportUnmatchedValue {
+    "priority, assignee or state."
+    field: String!
+    value: String!
+    rows: Int!
+  }
+
+  "What an import would skip or replace with a default."
+  type CsvImportCheck {
+    missingTitle: Int!
+    unmatched: [CsvImportUnmatchedValue!]!
   }
 
   input GithubImportInput {
@@ -1914,8 +1962,11 @@ export const typeDefs = `
     setting(key: String!, scope: SettingScope!, scopeId: ID): ResolvedSetting!
     """True when AI is configured server-side AND enabled for this workspace."""
     aiAvailable: Boolean!
+    "Whether the server has credentials for an AI provider at all."
+    aiConfigured: Boolean!
     """Parse CSV (no writes) to drive the import mapping UI."""
     csvImportPreview(csv: String!): CsvImportPreview!
+    csvImportCheck(input: CsvImportInput!): CsvImportCheck!
     githubImportPreview(teamId: ID!, repo: String!, token: String): GithubImportPreview!
     """JSON export of issues for a team (or the whole org when teamId omitted)."""
     organizationExport(teamId: ID): String!
@@ -1950,6 +2001,8 @@ export const typeDefs = `
       includeArchived: Boolean
     ): IssueConnection!
     labels(teamId: ID): IssueLabelConnection!
+    """How many issues archiving this state would have to move."""
+    workflowStateUsage(id: ID!): WorkflowStateUsage!
     cycle(id: ID!): Cycle!
     cycles(teamId: ID!, includeArchived: Boolean): [Cycle!]!
     cycleVelocity(teamId: ID!, cycleCount: Int): CycleVelocityResult!
@@ -2158,10 +2211,17 @@ export const typeDefs = `
     teamMembershipCreate(input: TeamMembershipCreateInput!): TeamMembershipPayload!
     teamMembershipUpdate(id: ID!, input: TeamMembershipUpdateInput!): TeamMembershipPayload!
     teamMembershipDelete(id: ID!): DeletePayload!
+    "Join a public team yourself. Refused for workspace guests; a private team answers NOT_FOUND."
+    teamJoin(teamId: ID!): TeamMembershipPayload!
 
     workflowStateCreate(input: WorkflowStateCreateInput!): WorkflowStatePayload!
     workflowStateUpdate(id: ID!, input: WorkflowStateUpdateInput!): WorkflowStatePayload!
-    workflowStateArchive(id: ID!): WorkflowStatePayload!
+    """
+    Archive a state. While issues are in it (see workflowStateUsage),
+    moveToStateId is required: another active state of the same team, which
+    receives all of them, archived ones included.
+    """
+    workflowStateArchive(id: ID!, moveToStateId: ID): WorkflowStatePayload!
 
     issueCreate(input: IssueCreateInput!): IssuePayload!
     issueUpdate(id: ID!, input: IssueUpdateInput!): IssuePayload!
@@ -2229,6 +2289,8 @@ export const typeDefs = `
 
     notificationMarkRead(id: ID!): NotificationPayload!
     notificationMarkAllRead: DeletePayload!
+    "Marks everything unread about one issue as read, except snoozed notifications."
+    notificationMarkIssueRead(issueId: ID!): DeletePayload!
     notificationSnooze(id: ID!, until: DateTime!): NotificationPayload!
     notificationUnsnooze(id: ID!): NotificationPayload!
     notificationMarkUnread(id: ID!): NotificationPayload!
@@ -2267,10 +2329,17 @@ export const typeDefs = `
     from organizationMemberRemove, which refuses self-removal on purpose.
     """
     organizationLeave: LeaveOrganizationPayload!
-    organizationInviteCreate(email: String!, role: OrganizationRole!): OrganizationInvitePayload!
+    organizationInviteCreate(
+      email: String!
+      role: OrganizationRole!
+      teamIds: [ID!]
+    ): OrganizationInvitePayload!
     organizationInviteRevoke(id: ID!): BasicPayload!
-    """Claim an invitation. Requires a signed-in session whose email matches it."""
-    organizationInviteAccept(token: String!): EnterOrganizationPayload!
+    """
+    Claim an invitation, by the emailed token or by its id.
+    Requires a signed-in session whose email matches it.
+    """
+    organizationInviteAccept(token: String, id: ID): EnterOrganizationPayload!
 
     fileDelete(id: ID!): DeletePayload!
 
@@ -2302,6 +2371,8 @@ export const typeDefs = `
     webhookRotateSecret(id: ID!): WebhookPayload!
     """Send a signed ping to the webhook and report the first delivery attempt."""
     webhookTest(id: ID!): WebhookTestPayload!
+    "Send a finished delivery again, by delivery id."
+    webhookRedeliver(id: ID!): WebhookTestPayload!
 
     # Automation rules
     automationRuleCreate(input: AutomationRuleCreateInput!): AutomationRulePayload!
@@ -2368,11 +2439,10 @@ export const typeDefs = `
     # (also SyncAction-exempt), they return the affected entity directly.
     # ------------------------------------------------------------------
     platformTenantSuspend(id: ID!, reason: String): PlatformTenant!
+    """Un-archive an archived tenant, otherwise lift its suspension. BAD_USER_INPUT when it is neither."""
     platformTenantRestore(id: ID!): PlatformTenant!
     """Soft-delete a tenant (sets archivedAt). Members lose access; data is retained."""
     platformTenantDelete(id: ID!): PlatformTenant!
-    """Overwrite a tenant's per-org plan-tier caps. Returns the updated tenant detail."""
-    platformTenantUpdateLimits(id: ID!, limits: OrganizationPlanLimitsInput!): PlatformTenantDetail!
     platformUserSuspend(id: ID!): PlatformUser!
     platformUserReactivate(id: ID!): PlatformUser!
     platformUserSetAdmin(id: ID!, isPlatformAdmin: Boolean!): PlatformUser!
@@ -2528,12 +2598,15 @@ export const typeDefs = `
   # ---------------------------------------------------------------------------
 
   type SamlConfiguration {
+    "Whether a member signed in, or passed Test SSO, with exactly these settings in the last 30 days. Null when unknown."
+    connectionProven: Boolean
     createdAt: DateTime!
     emailAttribute: String!
     enabled: Boolean!
     id: ID!
+    "When the stored IdP certificate expires. Null when there is none, or it can't be read."
+    idpCertExpiresAt: DateTime
     idpEntityId: String!
-    idpMetadataUrl: String
     idpSsoUrl: String!
     jitProvisioning: Boolean!
     nameAttribute: String!
@@ -2547,12 +2620,17 @@ export const typeDefs = `
     enabled: Boolean
     idpCert: String
     idpEntityId: String!
-    idpMetadataUrl: String
-    idpMetadataXml: String
     idpSsoUrl: String!
     jitProvisioning: Boolean
     nameAttribute: String
     ssoEnforced: Boolean
+    """
+    Required (true) to change the IdP URL, entity ID, certificate or email attribute
+    while SSO is enforced, unless the new settings have completed a sign-in: if they
+    are wrong, only owners can still get in. Refused otherwise with BAD_USER_INPUT and
+    extensions.reason "enforced_change_untested".
+    """
+    untestedConfirmed: Boolean
   }
 
   """
@@ -2622,7 +2700,9 @@ export const typeDefs = `
   type PlatformMetrics {
     totalOrgs: Int!
     activeOrgs: Int!
+    "Suspended and not archived; an archived organization counts once, as archived."
     suspendedOrgs: Int!
+    archivedOrgs: Int!
     totalUsers: Int!
     activeUsers: Int!
     suspendedUsers: Int!
@@ -2670,7 +2750,6 @@ export const typeDefs = `
     teamCount: Int!
     projectCount: Int!
     owners: [PlatformTenantOwner!]!
-    limits: OrganizationPlanLimits!
   }
 
   type PlatformUserOrg {
@@ -2723,6 +2802,8 @@ export const typeDefs = `
     action: String!
     targetType: String
     targetId: ID
+    "Current name of the workspace or person acted on; null for other targets or once it is gone."
+    targetName: String
     metadata: JSON
     ipAddress: String
     createdAt: DateTime!

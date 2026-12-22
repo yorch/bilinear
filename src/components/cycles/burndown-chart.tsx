@@ -168,6 +168,15 @@ export function BurndownChart({ data, endsAt }: BurndownChartProps) {
 
         {/* Remaining line */}
         <path d={remainingPath} fill="none" stroke="var(--chart-primary)" strokeWidth={2} />
+        {/* A path through one point draws nothing, which is every cycle's first day. */}
+        {n === 1 && (
+          <circle
+            cx={xScale(0)}
+            cy={yScale(data[0].remaining)}
+            fill="var(--chart-primary)"
+            r={3.5}
+          />
+        )}
 
         {hover !== null && active && (
           <g pointerEvents="none">
@@ -219,18 +228,21 @@ export function BurndownChart({ data, endsAt }: BurndownChartProps) {
       </ul>
 
       {/* The chart is a picture; this is the same data for assistive tech. */}
-      <table className="sr-only">
-        <caption>{t('cycles.burndown.ariaLabel')}</caption>
-        <tbody>
-          {data.map(d => (
-            <tr key={d.date}>
-              <th scope="row">{fmt(d.date)}</th>
-              <td>{`${t('cycles.chart.remaining')} ${d.remaining}`}</td>
-              <td>{`${t('cycles.chart.scope')} ${d.scope}`}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
+      {/* `sr-only` goes on a wrapper: a table ignores its 1px width and widens the page. */}
+      <div className="sr-only">
+        <table>
+          <caption>{t('cycles.burndown.ariaLabel')}</caption>
+          <tbody>
+            {data.map(d => (
+              <tr key={d.date}>
+                <th scope="row">{fmt(d.date)}</th>
+                <td>{`${t('cycles.chart.remaining')} ${d.remaining}`}</td>
+                <td>{`${t('cycles.chart.scope')} ${d.scope}`}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
     </div>
   );
 }

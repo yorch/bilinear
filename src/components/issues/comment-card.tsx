@@ -10,14 +10,18 @@ import { ConfirmDialog } from '@/components/shared/confirm-dialog';
 import { Badge } from '@/components/ui/badge';
 import { SelectPopover } from '@/components/ui/select-popover';
 import { UserAvatar } from '@/components/ui/user-avatar';
+import { useCommentDraft } from '@/hooks/use-comment-draft';
 import { useFormatters } from '@/hooks/use-formatters';
 import { useReactionCounts } from '@/hooks/use-reaction-counts';
 import { useTranslations } from '@/hooks/use-translations';
+import { isBlankComment } from '@/lib/comment-drafts';
 import { gqlMutate } from '@/lib/graphql';
 import { COMMENT_UPDATE_MUTATION, CONVERT_TO_SUB_ISSUE_MUTATION } from '@/lib/graphql-queries';
+import { defaultIssueStateId } from '@/lib/issue-default-state';
 import { buildIssueHref } from '@/lib/issue-nav';
 import { toast } from '@/lib/toast';
 import { cn, getErrorMessage, TOUCH_TARGET } from '@/lib/utils';
+import { useStore } from '@/providers/store-provider';
 import { CommentComposer } from './comment-composer';
 
 export interface CommentAuthor {
@@ -67,6 +71,7 @@ export function CommentCard({
   showReplyTo,
   onSubmitReply,
   onUpdate,
+  readOnly = false,
 }: {
   comment: CommentItem;
   currentUserId?: string;
@@ -87,6 +92,7 @@ export function CommentCard({
     parentId?: string,
   ) => boolean | undefined | Promise<boolean | undefined>;
   onUpdate: (comment: CommentItem) => void;
+  readOnly?: boolean;
 }) {
   const t = useTranslations();
   const router = useRouter();
@@ -94,7 +100,7 @@ export function CommentCard({
   const { formatRelativeTime } = useFormatters();
   const [editing, setEditing] = useState(false);
   const [editBody, setEditBody] = useState(comment.body);
-  const [replyBody, setReplyBody] = useState('');
+  const [replyBody, setReplyBody, clearPosted] = useCommentDraft(issueId, comment.id);
   const [replySubmitting, setReplySubmitting] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
 
@@ -127,11 +133,16 @@ export function CommentCard({
 
   const handleQuoteReply = () => {
     const quoted = `<blockquote>${comment.body}</blockquote><p></p>`;
-    // Quoting again while a reply is being written adds to it.
-    setReplyBody(prev => (showReplyTo === comment.id ? prev + quoted : quoted));
+    if (showReplyTo === comment.id) {
+      // Quoting again while a reply is being written adds to it.
+      setReplyBody(replyBody + quoted);
+    } else if (isBlankComment(replyBody)) {
+      setReplyBody(quoted);
+    }
     onOpenReply(comment.id);
   };
 
+  const { teamStore, workflowStateStore } = useStore();
   const handleConvertToSubIssue = async () => {
     if (!teamId) {
       toast.error(t('issueDetail.comments.cannotConvertTeamUnresolved'));
@@ -145,6 +156,10 @@ export function CommentCard({
         input: {
           description: comment.body,
           parentId: issueId,
+          stateId: defaultIssueStateId(
+            teamStore.findById(teamId),
+            workflowStateStore.findByTeamId(teamId),
+          ),
           teamId,
           title,
         },
@@ -197,134 +212,143 @@ export function CommentCard({
           </div>
 
           {/* Actions */}
-          <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 max-md:opacity-100 transition-opacity">
-            {/* Emoji reaction */}
-            <SelectPopover
-              align="right"
-              panelClassName="flex gap-1 p-1.5"
-              triggerChildren={<Smile className="h-3.5 w-3.5" />}
-              triggerClassName={cn(
-                'p-1 text-muted-foreground hover:bg-muted hover:text-foreground-secondary',
-                TOUCH_TARGET,
-              )}
-              triggerTitle={t('issueDetail.comments.react')}
-            >
-              {close => (
-                <ReactionEmojiOptions
-                  counts={reactionCounts}
-                  onPick={(emoji, reacted) => {
-                    onToggleReaction(comment.id, emoji, reacted);
-                    close();
-                  }}
-                />
-              )}
-            </SelectPopover>
-
-            {/* Quote reply */}
-            {depth === 0 && (
-              <button
-                aria-label={t('issueDetail.comments.quoteReply')}
-                className={cn(
-                  'rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground',
+          {!readOnly && (
+            <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 max-md:opacity-100 transition-opacity">
+              {/* Emoji reaction */}
+              <SelectPopover
+                align="right"
+                panelClassName="flex gap-1 p-1.5"
+                triggerChildren={<Smile className="h-3.5 w-3.5" />}
+                triggerClassName={cn(
+                  'p-1 text-muted-foreground hover:bg-muted hover:text-foreground-secondary',
                   TOUCH_TARGET,
                 )}
-                onClick={handleQuoteReply}
-                title={t('issueDetail.comments.quoteReply')}
+                triggerTitle={t('issueDetail.comments.react')}
+              >
+                {close => (
+                  <ReactionEmojiOptions
+                    counts={reactionCounts}
+                    onPick={(emoji, reacted) => {
+                      onToggleReaction(comment.id, emoji, reacted);
+                      close();
+                    }}
+                  />
+                )}
+              </SelectPopover>
+
+              {/* Quote reply */}
+              {depth === 0 && (
+                <button
+                  aria-label={t('issueDetail.comments.quoteReply')}
+                  className={cn(
+                    'rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground',
+                    TOUCH_TARGET,
+                  )}
+                  onClick={handleQuoteReply}
+                  title={t('issueDetail.comments.quoteReply')}
+                  type="button"
+                >
+                  <CornerDownRight className="h-3.5 w-3.5" />
+                </button>
+              )}
+
+              {/* Resolve */}
+              <button
+                aria-label={
+                  isResolved
+                    ? t('issueDetail.comments.unresolve')
+                    : t('issueDetail.comments.resolve')
+                }
+                className={cn(
+                  'rounded p-1 transition-colors',
+                  TOUCH_TARGET,
+                  isResolved
+                    ? 'text-success-subtle-foreground hover:bg-success-subtle'
+                    : 'text-muted-foreground hover:bg-muted hover:text-foreground',
+                )}
+                onClick={() => onToggleResolve(comment)}
+                title={
+                  isResolved
+                    ? t('issueDetail.comments.unresolve')
+                    : t('issueDetail.comments.resolve')
+                }
                 type="button"
               >
-                <CornerDownRight className="h-3.5 w-3.5" />
+                <CheckCircle className="h-3.5 w-3.5" />
               </button>
-            )}
 
-            {/* Resolve */}
-            <button
-              aria-label={
-                isResolved ? t('issueDetail.comments.unresolve') : t('issueDetail.comments.resolve')
-              }
-              className={cn(
-                'rounded p-1 transition-colors',
-                TOUCH_TARGET,
-                isResolved
-                  ? 'text-success-subtle-foreground hover:bg-success-subtle'
-                  : 'text-muted-foreground hover:bg-muted hover:text-foreground',
-              )}
-              onClick={() => onToggleResolve(comment)}
-              title={
-                isResolved ? t('issueDetail.comments.unresolve') : t('issueDetail.comments.resolve')
-              }
-              type="button"
-            >
-              <CheckCircle className="h-3.5 w-3.5" />
-            </button>
-
-            {/* More menu (edit/delete/convert) */}
-            <SelectPopover
-              align="right"
-              panelClassName="min-w-[160px] py-1"
-              triggerChildren={<MoreHorizontal className="h-3.5 w-3.5" />}
-              triggerClassName={cn(
-                'p-1 text-muted-foreground hover:bg-muted hover:text-foreground-secondary',
-                TOUCH_TARGET,
-              )}
-            >
-              {close => (
-                <>
-                  {isOwn && (
-                    <button
-                      className="w-full px-3 py-1.5 text-left text-xs text-foreground-secondary hover:bg-muted"
-                      onClick={() => {
-                        // Always from the current text: a draft abandoned earlier
-                        // could otherwise overwrite a newer edit.
-                        setEditBody(comment.body);
-                        setEditing(true);
-                        close();
-                      }}
-                      type="button"
-                    >
-                      {t('common.edit')}
-                    </button>
-                  )}
-                  {/* Convert to sub-issue — only on top-level comments */}
-                  {depth === 0 && (
-                    <button
-                      className="w-full px-3 py-1.5 text-left text-xs text-foreground-secondary hover:bg-muted"
-                      onClick={() => {
-                        handleConvertToSubIssue();
-                        close();
-                      }}
-                      type="button"
-                    >
-                      {t('issueDetail.comments.convertToSubIssue')}
-                    </button>
-                  )}
-                  {isOwn && (
-                    <button
-                      className="w-full px-3 py-1.5 text-left text-xs text-danger-subtle-foreground hover:bg-danger-subtle"
-                      onClick={() => {
-                        setConfirmingDelete(true);
-                        close();
-                      }}
-                      type="button"
-                    >
-                      {t('common.delete')}
-                    </button>
-                  )}
-                </>
-              )}
-            </SelectPopover>
-          </div>
+              {/* More menu (edit/delete/convert) */}
+              <SelectPopover
+                align="right"
+                panelClassName="min-w-[160px] py-1"
+                triggerChildren={<MoreHorizontal className="h-3.5 w-3.5" />}
+                triggerClassName={cn(
+                  'p-1 text-muted-foreground hover:bg-muted hover:text-foreground-secondary',
+                  TOUCH_TARGET,
+                )}
+                triggerTitle={t('issueDetail.comments.moreActions')}
+              >
+                {close => (
+                  <>
+                    {isOwn && (
+                      <button
+                        className="w-full px-3 py-1.5 text-left text-xs text-foreground-secondary hover:bg-muted"
+                        onClick={() => {
+                          // Always from the current text: a draft abandoned earlier
+                          // could otherwise overwrite a newer edit.
+                          setEditBody(comment.body);
+                          setEditing(true);
+                          close();
+                        }}
+                        type="button"
+                      >
+                        {t('common.edit')}
+                      </button>
+                    )}
+                    {/* Convert to sub-issue — only on top-level comments */}
+                    {depth === 0 && (
+                      <button
+                        className="w-full px-3 py-1.5 text-left text-xs text-foreground-secondary hover:bg-muted"
+                        onClick={() => {
+                          handleConvertToSubIssue();
+                          close();
+                        }}
+                        type="button"
+                      >
+                        {t('issueDetail.comments.convertToSubIssue')}
+                      </button>
+                    )}
+                    {isOwn && (
+                      <button
+                        className="w-full px-3 py-1.5 text-left text-xs text-danger-subtle-foreground hover:bg-danger-subtle"
+                        onClick={() => {
+                          setConfirmingDelete(true);
+                          close();
+                        }}
+                        type="button"
+                      >
+                        {t('common.delete')}
+                      </button>
+                    )}
+                  </>
+                )}
+              </SelectPopover>
+            </div>
+          )}
         </div>
 
         {/* Body */}
         {editing ? (
           <div className="space-y-2">
             <TipTapEditor
-              autofocus
+              ariaLabel={t('issueDetail.comments.editLabel')}
+              autofocus="end"
               className="rounded border border-brand p-1 text-sm"
               content={editBody}
               mentionIssues={mentionIssues}
               mentionUsers={mentionUsers}
               onChange={setEditBody}
+              onSubmit={() => void saveEdit()}
               showToolbar
               uploadIssueId={issueId}
             />
@@ -346,7 +370,7 @@ export function CommentCard({
             </div>
           </div>
         ) : (
-          <TipTapEditor className="max-w-none" content={comment.body} readOnly />
+          <TipTapEditor className="max-w-none text-sm" content={comment.body} readOnly />
         )}
 
         {/* Reaction summary */}
@@ -360,6 +384,7 @@ export function CommentCard({
                     ? 'bg-brand-subtle text-brand-subtle-foreground'
                     : 'bg-muted text-muted-foreground hover:bg-accent',
                 )}
+                disabled={readOnly}
                 key={emoji}
                 onClick={() => onToggleReaction(comment.id, emoji, reacted)}
                 type="button"
@@ -394,6 +419,7 @@ export function CommentCard({
               onToggleReaction={onToggleReaction}
               onToggleResolve={onToggleResolve}
               onUpdate={onUpdate}
+              readOnly={readOnly}
               showReplyTo={showReplyTo}
               teamId={teamId}
             />
@@ -405,6 +431,8 @@ export function CommentCard({
       {showReplyTo === comment.id && (
         <div className="ml-4 mt-2 border-l-2 border-border pl-4">
           <CommentComposer
+            ariaLabel={t('issueDetail.comments.replyLabel')}
+            autofocus="end"
             compact
             issueId={issueId}
             mentionIssues={mentionIssues}
@@ -419,7 +447,7 @@ export function CommentCard({
               try {
                 const ok = await onSubmitReply(body, comment.id);
                 if (ok !== false) {
-                  setReplyBody('');
+                  clearPosted(body);
                 }
               } finally {
                 setReplySubmitting(false);

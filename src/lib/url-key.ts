@@ -20,6 +20,7 @@ export const RESERVED_URL_KEYS: readonly string[] = [
   'invite',
   'login',
   'manifest',
+  'no-access',
   'offline',
   'onboarding',
   'roadmap',

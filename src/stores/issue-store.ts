@@ -1,6 +1,7 @@
 import { action, computed, makeObservable, observable, observableShallow } from 'mobx';
 import type { DBIssue, IssueSyncRow } from '@/lib/db';
 import { fuzzyScore } from '@/lib/fuzzy-search';
+import { isUnsavedIdentifier } from '@/lib/identifiers';
 
 /**
  * Collapse the three label shapes the server can send into the single
@@ -122,18 +123,24 @@ export class IssueStore {
   }
 
   /**
-   * Linear scan for an exact identifier match (e.g. `ENG-42`). Identifiers
-   * are unique per org so the first hit terminates. Used by the command
-   * palette's instant-jump path; keeping this inline (no `computed`) means
-   * we don't add another iterator over `pool` to MobX's dependency graph.
+   * Linear scan for an identifier (e.g. `ENG-42`, in any case), falling back to
+   * the ones an issue had before it changed teams. Used by the command
+   * palette's instant-jump path and by `/issue/ENG-42` links; keeping this
+   * inline (no `computed`) means we don't add another iterator over `pool` to
+   * MobX's dependency graph.
    */
   findByIdentifier(identifier: string): DBIssue | null {
+    const wanted = identifier.toUpperCase();
+    let previous: DBIssue | null = null;
     for (const issue of this.pool.values()) {
-      if (issue.identifier === identifier) {
+      if (issue.identifier === wanted) {
         return issue;
       }
+      if (issue.previousIdentifiers?.includes(wanted)) {
+        previous ??= issue;
+      }
     }
-    return null;
+    return previous;
   }
 
   findByTeamId(teamId: string): DBIssue[] {
@@ -275,29 +282,17 @@ export class IssueStore {
   applySyncAction(action: string, id: string, data: IssueSyncRow | null) {
     if (action === 'I' || action === 'U' || action === 'A') {
       if (data) {
-        const { labelIds, ...issueData } = normalizeIssueRow(data, this.pool.get(id)?.labelIds);
-
-        // When a real issue arrives (non-optimistic identifier), atomically
-        // remove any optimistic placeholder for the same title/team so the
-        // list never shows both at once. The team page creates optimistic
-        // entries with identifier `<TEAM_KEY>-…` (e.g. "ENG-…"), so match
-        // on the trailing ellipsis rather than an exact-equals check.
-        const isOptimisticIdentifier = (ident: string) => ident.endsWith('…');
-        if (action === 'I' && !isOptimisticIdentifier(issueData.identifier)) {
-          for (const [existingId, existing] of this.pool) {
-            if (
-              existingId !== id &&
-              isOptimisticIdentifier(existing.identifier) &&
-              existing.title === issueData.title &&
-              existing.teamId === issueData.teamId
-            ) {
-              this.deleteIssue(existingId);
-              break;
-            }
-          }
+        const held = this.pool.get(id);
+        const issue = normalizeIssueRow(data, held?.labelIds);
+        // Mutation responses leave this column out. Keep what is known, plus the
+        // identifier this very response replaces, until the sync row brings it.
+        if (!issue.previousIdentifiers && held && !isUnsavedIdentifier(held.identifier)) {
+          issue.previousIdentifiers =
+            held.identifier === issue.identifier
+              ? held.previousIdentifiers
+              : [...(held.previousIdentifiers ?? []), held.identifier];
         }
-
-        this.setIssue({ ...issueData, labelIds });
+        this.setIssue(issue);
       }
     } else if (action === 'D') {
       this.deleteIssue(id);

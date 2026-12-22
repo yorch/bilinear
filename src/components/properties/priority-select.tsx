@@ -8,7 +8,7 @@ import { PriorityIcon, priorityLabelKey } from './priority-icon';
 interface PrioritySelectProps {
   className?: string;
   forceOpen?: boolean;
-  /** Text shown beside the icon while priority is unset. */
+  /** Shows text beside the icon: this while priority is unset, then the priority's name. */
   label?: string;
   onChange: (priority: number) => void;
   onClose?: () => void;
@@ -35,10 +35,12 @@ export function PrioritySelect({
       panelClassName="min-w-[160px] py-1"
       panelDataTestId="priority-select-popover"
       triggerChildren={
-        value === 0 && label ? (
+        label ? (
           <span className="inline-flex items-center gap-1.5">
             <PriorityIcon priority={value} />
-            <span className="text-xs text-muted-foreground">{label}</span>
+            <span className="text-xs text-muted-foreground">
+              {value === 0 ? label : t(priorityLabelKey(value))}
+            </span>
           </span>
         ) : (
           <PriorityIcon priority={value} />

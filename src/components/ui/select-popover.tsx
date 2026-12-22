@@ -3,8 +3,8 @@
 import type { ReactNode } from 'react';
 import { useCallback } from 'react';
 import { usePopover } from '@/hooks/use-popover';
-import { usePopoverPlacement } from '@/hooks/use-popover-flip';
 import { usePopoverPanel } from '@/hooks/use-popover-panel';
+import { ANCHORED_PANEL_CLASS, usePopoverPlacement } from '@/hooks/use-popover-placement';
 import { cn } from '@/lib/utils';
 
 interface SelectPopoverProps {
@@ -69,7 +69,7 @@ export function SelectPopover({
     panelRef,
     triggerRef,
   } = usePopoverPanel({ itemSelector: 'button:not([disabled])' }, open);
-  const { maxHeight, openUpward } = usePopoverPlacement(open, triggerRef, panelRef);
+  usePopoverPlacement(open, triggerRef, panelRef, align);
 
   const close = useCallback(() => {
     setOpen(false);
@@ -109,9 +109,8 @@ export function SelectPopover({
         // biome-ignore lint/a11y/noStaticElementInteractions: keydown implements roving focus for the option buttons inside; the buttons themselves are the interactive elements
         <div
           className={cn(
-            'absolute z-50 rounded-md border border-border bg-popover shadow-e2',
-            openUpward ? 'bottom-full mb-1' : 'top-full mt-1',
-            align === 'right' ? 'right-0' : 'left-0',
+            ANCHORED_PANEL_CLASS,
+            'rounded-md border border-border bg-popover shadow-e2',
             panelClassName,
           )}
           data-testid={panelDataTestId}
@@ -119,7 +118,6 @@ export function SelectPopover({
           onKeyDown={handlePanelKeyDown}
           ref={panelRef}
           role={listbox ? 'listbox' : undefined}
-          style={maxHeight === null ? undefined : { maxHeight, overflowY: 'auto' }}
         >
           {children(close)}
         </div>

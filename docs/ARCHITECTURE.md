@@ -739,7 +739,7 @@ Team Level:
 Permission checks in resolvers:
   1. Authenticate (JWT verification)
   2. Workspace membership check
-  3. Team access check (private teams)
+  3. Team access check (private teams, and projects that only have private teams)
   4. Role-based action check
   5. Entity-level ownership check (where applicable)
 ```

@@ -77,6 +77,8 @@ describe('progress rollups when the hierarchy changes', () => {
 
   beforeEach(() => {
     ctx = createMockContext();
+    ctx.prisma.team.findMany.mockResolvedValue([]);
+    ctx.prisma.teamMemberRole.findMany.mockResolvedValue([]);
     // Every recomputed initiative "moved", so each one asked for is broadcast.
     vi.spyOn(ctx.services.initiative, 'recomputeProgressCascade').mockImplementation(async id => ({
       ancestors: [],

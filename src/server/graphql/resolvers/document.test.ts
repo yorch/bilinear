@@ -64,7 +64,7 @@ describe('documentResolvers', () => {
       await documentResolvers.Query.documents(null, { includeArchived: true }, ctx as never);
       const where = (ctx.prisma.document.findMany.mock.calls[0] as [{ where: object }])[0].where;
       expect(where).toMatchObject({
-        OR: [{ teamId: null }, { teamId: { notIn: [PRIVATE_TEAM] } }],
+        AND: [{ OR: [{ teamId: null }, { teamId: { notIn: [PRIVATE_TEAM] } }] }],
       });
     });
 
@@ -72,6 +72,45 @@ describe('documentResolvers', () => {
       await expect(
         call('documentCreate', { input: { teamId: PRIVATE_TEAM, title: 'x' } }),
       ).rejects.toMatchObject({ extensions: { code: 'NOT_FOUND' } });
+    });
+  });
+
+  describe('@mentions', () => {
+    const [ALICE, BOB] = [
+      '00000000-0000-4000-8000-00000000000a',
+      '00000000-0000-4000-8000-00000000000b',
+    ];
+    const mention = (id: string) => `<span data-type="mention" data-id="${id}">@x</span>`;
+    const OPEN_DOC = { ...DOC, content: `<p>${mention(ALICE)}</p>`, teamId: null, title: 'Plan' };
+
+    it('notifies only the people a save adds', async () => {
+      const notify = vi
+        .spyOn(ctx.services.notification, 'notifyDocumentMentions')
+        .mockResolvedValue(undefined);
+      ctx.prisma.document.findUnique.mockResolvedValue(OPEN_DOC);
+      const content = `<p>${mention(ALICE)} ${mention(BOB)}</p>`;
+      ctx.prisma.document.update.mockResolvedValue({ ...OPEN_DOC, content });
+
+      await call('documentUpdate', { id: DOC.id, input: { content } });
+      expect(notify).toHaveBeenCalledTimes(1);
+      expect(notify).toHaveBeenCalledWith(expect.objectContaining({ mentionedUserIds: [BOB] }));
+
+      // The next autosave adds nobody.
+      ctx.prisma.document.findUnique.mockResolvedValue({ ...OPEN_DOC, content });
+      await call('documentUpdate', { id: DOC.id, input: { content } });
+      expect(notify).toHaveBeenCalledTimes(1);
+    });
+
+    it('notifies everyone a new document mentions', async () => {
+      const notify = vi
+        .spyOn(ctx.services.notification, 'notifyDocumentMentions')
+        .mockResolvedValue(undefined);
+      ctx.prisma.$transaction.mockImplementation(async (fn: never) =>
+        (fn as (tx: unknown) => unknown)(ctx.prisma),
+      );
+      ctx.prisma.document.create.mockResolvedValue(OPEN_DOC);
+      await call('documentCreate', { input: { content: OPEN_DOC.content, title: 'Plan' } });
+      expect(notify).toHaveBeenCalledWith(expect.objectContaining({ mentionedUserIds: [ALICE] }));
     });
   });
 
@@ -148,6 +187,28 @@ describe('documentResolvers', () => {
         call('documentUpdate', { id: DOC.id, input: { parentId: 'missing' } }),
       ).rejects.toMatchObject({ extensions: { code: 'BAD_USER_INPUT' } });
     });
+  });
+
+  describe('a workspace guest', () => {
+    beforeEach(() => {
+      ctx.orgRole = 'guest';
+      ctx.prisma.document.update.mockResolvedValue(DOC);
+    });
+
+    it.each(['documentArchive', 'documentUnarchive'] as const)(
+      '%s is allowed on their own document only',
+      async name => {
+        ctx.prisma.document.findUnique.mockResolvedValue({ ...DOC, creatorId: 'someone-else' });
+        await expect(call(name, { id: DOC.id })).rejects.toMatchObject({
+          extensions: { code: 'FORBIDDEN' },
+        });
+        expect(ctx.prisma.document.update).not.toHaveBeenCalled();
+
+        ctx.prisma.document.findUnique.mockResolvedValue({ ...DOC, creatorId: ctx.userId });
+        await call(name, { id: DOC.id });
+        expect(ctx.prisma.document.update).toHaveBeenCalledTimes(1);
+      },
+    );
   });
 
   describe('Mutation.documentUnarchive', () => {

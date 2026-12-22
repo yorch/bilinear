@@ -24,8 +24,18 @@ describe('getSyncVisibilityBatch', () => {
     ]);
     const [alice, bob] = scopes as [SyncVisibility, SyncVisibility];
 
-    expect(alice).toEqual({ guestTeamIds: [], hiddenTeamIds: [], userId: 'alice' });
-    expect(bob).toEqual({ guestTeamIds: ['t-guest'], hiddenTeamIds: ['t-secret'], userId: 'bob' });
+    expect(alice).toEqual({
+      guestTeamIds: [],
+      hiddenProjectIds: [],
+      hiddenTeamIds: [],
+      userId: 'alice',
+    });
+    expect(bob).toEqual({
+      guestTeamIds: ['t-guest'],
+      hiddenProjectIds: [],
+      hiddenTeamIds: ['t-secret'],
+      userId: 'bob',
+    });
     expect(isUnrestricted(alice)).toBe(true);
     expect(isUnrestricted(bob)).toBe(false);
     expect(prisma.team.findMany).toHaveBeenCalledTimes(1);
@@ -62,6 +72,7 @@ describe('getSyncVisibilityBatch', () => {
     prisma.teamMemberRole.findMany.mockResolvedValue([]);
     expect(await getSyncVisibility(prisma as never, 'carol', 'org-1')).toEqual({
       guestTeamIds: [],
+      hiddenProjectIds: [],
       hiddenTeamIds: ['t-secret'],
       userId: 'carol',
     });
