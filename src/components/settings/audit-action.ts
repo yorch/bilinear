@@ -91,7 +91,8 @@ export function auditResourceLabel(
     translated === key
       ? resourceType.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/^./, c => c.toUpperCase())
       : translated;
-  if (!resourceId) {
+  // A setting's resource id is whom it applies to; which one is in the detail line.
+  if (!resourceId || resourceType === 'Setting') {
     return { id: null, type };
   }
   return { id: resolveName?.(resourceType, resourceId) ?? resourceId.slice(0, 8), type };
@@ -113,6 +114,15 @@ export function auditDetail(
     return operations && metadata?.failed === true
       ? t('settings.auditLog.detail.failed', { operations })
       : operations || null;
+  }
+  if (action === 'settings.config_changed' && typeof metadata?.key === 'string') {
+    const show = (value: unknown) =>
+      value === null || value === undefined
+        ? t('settings.auditLog.detail.unset')
+        : typeof value === 'string'
+          ? value
+          : JSON.stringify(value);
+    return `${metadata.key}: ${show(metadata.previousValue)} → ${show(metadata.value)}`;
   }
   const changed = strings(metadata?.changed).map(field => {
     const key = `settings.auditLog.detail.fields.${field}`;

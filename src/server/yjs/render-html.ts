@@ -24,6 +24,7 @@ import type * as Y from 'yjs';
 import { Details, DetailsSummary } from '@/components/editor/details-node';
 import { EmbedSchema } from '@/components/editor/embed-schema';
 import { MermaidSchema } from '@/components/editor/mermaid-schema';
+import { UnsupportedSchema } from '@/components/editor/unsupported-schema';
 
 const mention = (name: string, char: string, className: string) =>
   Mention.extend({ name }).configure({
@@ -46,7 +47,7 @@ const EXTENSIONS = [
   }),
   TaskList,
   TaskItem.configure({ nested: true }),
-  Image.configure({ inline: true }),
+  Image.configure({ allowBase64: true, inline: true }),
   Table.configure({ resizable: true }),
   TableRow,
   TableCell,
@@ -58,6 +59,7 @@ const EXTENSIONS = [
   Details,
   DetailsSummary,
   EmbedSchema,
+  UnsupportedSchema,
   mention('mention', '@', 'mention'),
   mention('issueMention', '#', 'issue-mention'),
   mention('projectMention', '~', 'project-mention'),

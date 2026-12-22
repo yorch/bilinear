@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { TEST_ORG } from '../../test/fixtures';
 import { createMockPrisma, type MockPrismaClient } from '../../test/prisma-mock';
-import { FileService } from './file.service';
+import { documentKeyPrefix, FileService } from './file.service';
 
 const OTHER_ORG_ID = '00000000-0000-0000-0000-000000099999';
 const ISSUE_ID = '00000000-0000-0000-0000-0000000aaaaa';
@@ -251,5 +251,56 @@ describe('workspace logos', () => {
     prisma.organization.findFirst.mockResolvedValue(null);
     await svc.discardLogo(logo.url);
     expect(prisma.file.delete).toHaveBeenCalledWith({ where: { id: logo.id } });
+  });
+});
+
+describe('images of a document', () => {
+  let prisma: MockPrismaClient;
+  let svc: FileService;
+  const DOCUMENT_ID = '00000000-0000-4000-8000-00000000d0c1';
+  const key = `${documentKeyPrefix(DOCUMENT_ID)}00000000-0000-4000-8000-0000000000f1.png`;
+  const image = { ...FILE_ROW, issueId: null, key };
+  const asGuest = () =>
+    prisma.teamMemberRole.findMany.mockResolvedValue([
+      { team: { organizationId: TEST_ORG.id }, teamId: TEAM_ID, userId: USER_ID },
+    ]);
+
+  beforeEach(() => {
+    prisma = createMockPrisma();
+    prisma.team.findMany.mockResolvedValue([]);
+    prisma.teamMemberRole.findMany.mockResolvedValue([]);
+    prisma.file.findFirst.mockResolvedValue(image);
+    prisma.document.findFirst.mockResolvedValue({ projectId: null, teamId: TEAM_ID });
+    svc = new FileService(prisma as never);
+  });
+
+  it('are read by whoever may read the document', async () => {
+    expect(await svc.findByKeyInOrg(key, TEST_ORG.id, USER_ID)).toEqual(image);
+    expect(prisma.document.findFirst.mock.calls[0][0].where).toEqual({
+      id: DOCUMENT_ID,
+      organizationId: TEST_ORG.id,
+    });
+    expect(await svc.findByKeyInOrg(key, TEST_ORG.id)).toBeNull();
+    asGuest();
+    expect(await svc.findByKeyInOrg(key, TEST_ORG.id, USER_ID)).toEqual(image);
+    hidePrivateTeam(prisma, TEAM_ID);
+    expect(await svc.findByKeyInOrg(key, TEST_ORG.id, USER_ID)).toBeNull();
+    prisma.team.findMany.mockResolvedValue([]);
+    prisma.document.findFirst.mockResolvedValue(null);
+    expect(await svc.findByKeyInOrg(key, OTHER_ORG_ID, USER_ID)).toBeNull();
+  });
+
+  it('are added by whoever may edit it', async () => {
+    expect(await svc.canAttachToDocument(DOCUMENT_ID, TEST_ORG.id, USER_ID)).toBe(true);
+    expect(prisma.document.findFirst.mock.calls[0][0].where).toMatchObject({
+      OR: [{ teamId: null }, { team: { memberships: { some: { userId: USER_ID } } } }],
+      organizationId: TEST_ORG.id,
+    });
+    asGuest();
+    expect(await svc.canAttachToDocument(DOCUMENT_ID, TEST_ORG.id, USER_ID)).toBe(false);
+    prisma.document.findFirst.mockResolvedValue({ projectId: null, teamId: null });
+    expect(await svc.canAttachToDocument(DOCUMENT_ID, TEST_ORG.id, USER_ID)).toBe(true);
+    prisma.document.findFirst.mockResolvedValue(null);
+    expect(await svc.canAttachToDocument(DOCUMENT_ID, TEST_ORG.id, USER_ID)).toBe(false);
   });
 });

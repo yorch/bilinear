@@ -41,7 +41,9 @@ vi.mock('./db', () => ({
               stored = split(session, false);
             },
             sortBy: async () =>
-              split(session, true).sort((a, b) => a.createdAt.localeCompare(b.createdAt)),
+              split(session, true).sort((a, b) =>
+                String(a.createdAt).localeCompare(String(b.createdAt)),
+              ),
           }),
           notEqual: (session: string[]) => ({ toArray: async () => split(session, false) }),
         };
@@ -533,6 +535,60 @@ describe('TransactionQueue', () => {
       target.dispatchEvent(new Event('online'));
       await settle();
       expect(sent()).toEqual(['mutation offline']);
+    });
+
+    it('sends what a closing page could only store synchronously', async () => {
+      const values = new Map<string, string>();
+      const storage = {
+        getItem: (key: string) => values.get(key) ?? null,
+        removeItem: (key: string) => values.delete(key),
+        setItem(key: string, value: string) {
+          values.set(key, value);
+          (this as Record<string, unknown>)[key] = value;
+        },
+      };
+      vi.stubGlobal('localStorage', storage);
+      // The page is gone before IndexedDB answers.
+      dbMocks.put.mockImplementationOnce(() => new Promise(() => {}));
+      new TransactionQueue().enqueue('mutation leaving', { id: 'i-1' });
+      expect(values.size).toBe(1);
+      const [[key, value]] = values;
+      const tx = JSON.parse(value);
+      TransactionQueue.__reset();
+      TransactionQueue.setActiveSession(me);
+      storage.setItem(key, JSON.stringify({ ...tx, tabId: 'closed' }));
+
+      gqlMock.mockResolvedValue({ data: {} });
+      dbMocks.put.mockImplementationOnce(async saved => {
+        stored.push(saved);
+      });
+      await TransactionQueue.hydrate(me);
+      await settle();
+      expect(sent()).toEqual(['mutation leaving']);
+      expect(values.size).toBe(0);
+    });
+
+    it('stores such a write once when two tabs start together', async () => {
+      const key = 'bilinear:queue-write:left';
+      const tx = { ...row('left', '2026-01-01'), tabId: 'closed' };
+      const storage: Record<string, unknown> = {
+        getItem: (name: string) => storage[name] ?? null,
+        [key]: JSON.stringify(tx),
+        removeItem: (name: string) => delete storage[name],
+        setItem: () => {},
+      };
+      vi.stubGlobal('localStorage', storage);
+      gqlMock.mockResolvedValue({ data: {} });
+      const tabs = [];
+      for (let i = 0; i < 2; i++) {
+        vi.resetModules();
+        tabs.push((await import('./transaction-queue')).TransactionQueue);
+      }
+      for (const tab of tabs) {
+        tab.setActiveSession(me);
+      }
+      await Promise.all(tabs.map(tab => tab.hydrate(me)));
+      expect(dbMocks.put.mock.calls.filter(([saved]) => saved.id === 'left')).toHaveLength(1);
     });
 
     it('never drops a write because the session lapsed', async () => {

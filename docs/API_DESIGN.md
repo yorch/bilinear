@@ -1263,7 +1263,8 @@ ws://<host>:3001?token=<accessToken>
 ## 10. File Uploads
 
 `POST /api/upload` (multipart/form-data, authed cookie). Body contains the
-file plus `issueId` or `projectId`. A
+file plus `issueId`, `projectId` or `documentId` (an image in the text of a document;
+needs the right to edit it, and is read by whoever may read it). A
 parentless upload is either `purpose=avatar` or `purpose=logo` (owner/admin;
 readable by a workspace's members while it is that workspace's `logoUrl`).
 Response is the resulting `File` row:

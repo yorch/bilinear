@@ -3,6 +3,7 @@
 import { Button } from '@/components/ui/button';
 import { useReportRenderError } from '@/hooks/use-report-render-error';
 import { useTranslations } from '@/hooks/use-translations';
+import { retryRender } from '@/lib/lazy-chunks';
 
 /**
  * Root error boundary. Caught by Next when any non-server-component throws
@@ -32,7 +33,7 @@ export default function GlobalError({
         </p>
       ) : null}
       <div className="flex gap-2">
-        <Button onClick={() => reset()}>{t('errors.tryAgain')}</Button>
+        <Button onClick={() => retryRender(error, reset)}>{t('errors.tryAgain')}</Button>
         <Button
           onClick={() => {
             window.location.href = '/';

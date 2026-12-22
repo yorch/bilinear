@@ -53,3 +53,15 @@ export const COLLAB_STALE_REASON = 'stale-document';
 export const COLLAB_SEED_REQUEST = 'seed?';
 /** Prefix of the answer, which goes to one client; the stored HTML follows. */
 export const COLLAB_SEED_ANSWER = 'seed:';
+/** The room is not empty, but this client has text to add: may it do so now? */
+export const COLLAB_MERGE_REQUEST = 'merge?';
+/** The answer, to one client at a time. It has everything the ones before it added. */
+export const COLLAB_MERGE_TURN = 'merge!';
+/** That client is done. */
+export const COLLAB_MERGED = 'merged';
+/** To all: the document as it is now is about to be written to the HTML column. */
+export const COLLAB_SAVING = 'saving';
+/** From a client that is done with it: save what the room holds without waiting. */
+export const COLLAB_SAVE_REQUEST = 'save!';
+/** It has been. */
+export const COLLAB_SAVED = 'saved';

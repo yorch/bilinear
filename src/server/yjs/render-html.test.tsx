@@ -42,7 +42,8 @@ const EVERYTHING = `
   <hr>
   <table><tbody><tr><th colspan="2" colwidth="120,80"><p>H</p></th></tr>
     <tr><td><p>c</p></td><td><p>d</p></td></tr></tbody></table>
-  <p><img src="/api/uploads/a.png" alt="shot" title="t"></p>
+  <p><img src="/api/uploads/a.png" alt="shot" title="t"><img src="data:image/png;base64,AA=="></p>
+  <iframe src="https://example.com/?a=1&amp;b"></iframe>
   <details open><summary>more</summary><p>hidden</p></details>
   <div data-type="mermaid" data-code="graph TD; A--B &quot;x&quot;"></div>
   <div data-type="embed" data-url="https://youtu.be/dQw4w9WgXcQ"></div>
@@ -57,6 +58,8 @@ it('renders the same HTML as the editor', () => {
     'data-code',
     'data-url',
     '<col',
+    'data:image/png',
+    'data-html="%3Ciframe',
     'data-checked',
   ]) {
     expect(html).toContain(piece);

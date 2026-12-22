@@ -17,6 +17,7 @@ import { apiScopesAllowWrite } from '@/server/services/auth.service';
 import {
   AVATAR_EXTENSIONS,
   AVATAR_KEY_PREFIX,
+  documentKeyPrefix,
   FileService,
   LOGO_KEY_PREFIX,
   MAX_AVATAR_SIZE,
@@ -51,6 +52,8 @@ function getAppUrl(): string {
  *   file     - the file blob (required)
  *   issueId  - UUID of the issue to attach to (optional)
  *   projectId - UUID of the project to attach to (optional)
+ *   documentId - UUID of the document whose text gets the image (optional; needs
+ *              the right to edit it, and is read by whoever may read it)
  *   purpose  - "avatar" for a profile picture: image types only, 2 MB cap,
  *              no parent; readable by co-members of the uploader's orgs
  *              "logo" for a workspace logo (owner/admin): same types and cap,
@@ -134,21 +137,34 @@ export async function POST(req: NextRequest) {
   const issueId = isAvatar ? null : formData.get('issueId');
   const projectId = isAvatar ? null : formData.get('projectId');
 
-  for (const parentId of [issueId, projectId]) {
+  const documentId = isAvatar ? null : formData.get('documentId');
+
+  for (const parentId of [issueId, projectId, documentId]) {
     if (parentId !== null && !(typeof parentId === 'string' && UUID_RE.test(parentId))) {
-      return NextResponse.json({ error: 'Invalid issueId or projectId' }, { status: 400 });
+      return NextResponse.json(
+        { error: 'Invalid issueId, projectId or documentId' },
+        { status: 400 },
+      );
     }
+  }
+
+  // A document's file has no other parent, whose readers would then get it too.
+  if (documentId && (issueId || projectId)) {
+    return NextResponse.json({ error: 'A file has one parent' }, { status: 400 });
   }
 
   // Verify the caller can attach to the given issue/project (parallel lookups).
   // Both apply the visibility rule reads apply (private team, guest narrowing).
   const fileService = new FileService(prisma);
-  const [issueOk, projectOk] = await Promise.all([
+  const [issueOk, projectOk, documentOk] = await Promise.all([
     typeof issueId === 'string' ? fileService.canAttachToIssue(issueId, orgId, userId) : true,
     typeof projectId === 'string' ? fileService.canReadProject(projectId, orgId, userId) : true,
+    typeof documentId === 'string'
+      ? fileService.canAttachToDocument(documentId, orgId, userId)
+      : true,
   ]);
 
-  if (!issueOk || !projectOk) {
+  if (!(issueOk && projectOk && documentOk)) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
   }
 
@@ -194,7 +210,13 @@ export async function POST(req: NextRequest) {
   }
 
   const id = randomUUID();
-  const prefix = isLogo ? LOGO_KEY_PREFIX : isAvatar ? AVATAR_KEY_PREFIX : '';
+  const prefix = isLogo
+    ? LOGO_KEY_PREFIX
+    : isAvatar
+      ? AVATAR_KEY_PREFIX
+      : typeof documentId === 'string'
+        ? documentKeyPrefix(documentId)
+        : '';
   const key = `${prefix}${id}.${storedExt}`;
   const filePath = join(uploadDir, key);
 

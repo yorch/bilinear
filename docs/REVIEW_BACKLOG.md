@@ -1745,10 +1745,9 @@ what is listed here.
 
 ### 11.1 Editor, documents, comments
 
-- HTML saved past a room that is live for others (API, or a client that is cut off) is overwritten by their next save.
-- Images in team documents are still stored inline: `File` has no document or team parent, so this needs a schema change. Project documents upload.
+- HTML saved past a room that is live for others (API, or a client that is cut off) is kept, but does not show in the room until everybody has left it.
+- Image files of a deleted document stay on disk.
 - Without collaboration, a description the server keeps refusing is rolled back and that text is gone.
-- Rich text is capped at 100 KB, so an inline image over about 75 KB makes a team document unsaveable.
 - If the connection drops before the server confirms a room's first fill, a line both people edited can appear twice.
 - `COR-2` typed as text is not turned into a link; `#` mentions do that.
 
@@ -1828,3 +1827,5 @@ what is listed here.
 - A private team whose last owner has left cannot be managed from the app.
 - Malformed ids give an internal error in queries other than `project` and `customView`.
 - Per-workspace limits beyond the six in the console; platform audit filter and export; webhook next-retry time.
+- A member removed from a workspace with enforced SSO, or one whose workspace is suspended, gets the plain login page after signing in at the provider.
+- Enabling cycles creates upcoming cycles but no current one.

@@ -30,7 +30,13 @@ import { type Connection, type onStoreDocumentPayload, Server } from '@hocuspocu
 import * as Y from 'yjs';
 import {
   COLLAB_LINEAGE,
+  COLLAB_MERGE_REQUEST,
+  COLLAB_MERGE_TURN,
+  COLLAB_MERGED,
   COLLAB_META,
+  COLLAB_SAVE_REQUEST,
+  COLLAB_SAVED,
+  COLLAB_SAVING,
   COLLAB_SEED_ANSWER,
   COLLAB_SEED_REQUEST,
   COLLAB_STALE_REASON,
@@ -421,13 +427,51 @@ async function giveSeedTurn(document: Y.Doc, documentName: string): Promise<void
   }
 }
 
+// ─── Merging ────────────────────────────────────────────────────────────────
+// Clients that come back with text of their own bring each other's along. One
+// after another, so that each one sees what the room already got.
+const MERGE_TURN_MS = 3_000;
+type MergeTurn = {
+  owner: Connection | null;
+  timer?: ReturnType<typeof setTimeout>;
+  waiting: Set<Connection>;
+};
+const mergeTurns = new WeakMap<object, MergeTurn>();
+
+function giveMergeTurn(document: onStoreDocumentPayload['document']): void {
+  const turn = mergeTurns.get(document);
+  const [next] = turn?.waiting ?? [];
+  if (!turn || turn.owner || !next) {
+    return;
+  }
+  turn.waiting.delete(next);
+  turn.owner = next;
+  turn.timer = setTimeout(() => endMergeTurn(document, next), MERGE_TURN_MS).unref();
+  // Updates are sent in batches; the answer must not overtake one.
+  document.flush();
+  next.sendStateless(COLLAB_MERGE_TURN);
+}
+
+function endMergeTurn(document: onStoreDocumentPayload['document'], owner: Connection): void {
+  const turn = mergeTurns.get(document);
+  if (turn?.owner === owner) {
+    clearTimeout(turn.timer);
+    turn.owner = null;
+    giveMergeTurn(document);
+  }
+}
+
 // ─── Saving the text ────────────────────────────────────────────────────────
 // Everything but an open editor reads the HTML column. A client saves it when it
 // is done, which one that is closed, reloaded or crashed never gets to, so the
 // room does it as well: once nobody has typed for a while, and when it empties.
-// Not on every store: each save is a webhook, and may notify people.
+// Not on every store: each save of an issue is a webhook, and may notify people.
 
-const TEXT_IDLE_MS = 5_000;
+const TEXT_IDLE_MS = {
+  /** People who may only read see the saved text, not the room. No webhooks here. */
+  document: 1_000,
+  issue: 5_000,
+};
 const TEXT_MAX_WAIT_MS = 60_000;
 /** For the save of a client that has just left to arrive first. */
 const LAST_CLIENT_SAVE_MS = 1_000;
@@ -469,7 +513,8 @@ function noteEdit(
   }
   const now = Date.now();
   const since = text.edit?.since ?? now;
-  const dueAt = Math.min(now + TEXT_IDLE_MS, since + TEXT_MAX_WAIT_MS);
+  const idle = TEXT_IDLE_MS[parseDocName(documentName)?.type ?? 'issue'];
+  const dueAt = Math.min(now + idle, since + TEXT_MAX_WAIT_MS);
   clearTimeout(text.edit?.timer);
   // Through the store, for its access checks and its retries.
   const store = () =>
@@ -546,10 +591,14 @@ async function saveText(
     done();
     return false;
   }
+  // Editors remember what is in the column, to know later what was only in the room.
+  document.flush();
+  document.broadcastStateless(COLLAB_SAVING);
   const column = await readHtml(entity);
   const isOwn = baseline.owns(column);
   if (withoutTrailingBlanks(column) === withoutTrailingBlanks(html)) {
     text.saved = html;
+    document.broadcastStateless(COLLAB_SAVED);
     done();
     return false;
   }
@@ -565,6 +614,7 @@ async function saveText(
   });
   if (saved) {
     text.saved = html;
+    document.broadcastStateless(COLLAB_SAVED);
     log.debug({ documentName }, 'Saved the text of a YJS document');
   }
   done();
@@ -799,6 +849,15 @@ export const server = new Server<HookContext>({
         void giveSeedTurn(document, documentName);
       }
     }
+    const merging = mergeTurns.get(document);
+    for (const connection of merging?.waiting ?? []) {
+      if (connection.socketId === socketId) {
+        merging?.waiting.delete(connection);
+      }
+    }
+    if (merging?.owner?.socketId === socketId) {
+      endMergeTurn(document, merging.owner);
+    }
     log.info({ documentName, userId: (context as HookContext)?.userId }, 'YJS client disconnected');
   },
 
@@ -873,8 +932,29 @@ export const server = new Server<HookContext>({
     }
   },
 
-  // An editor that found the room empty asks for the text to put in.
+  // An editor that found the room empty asks for the text to put in; one that has
+  // text to add to it asks for its turn.
   async onStateless({ connection, document, documentName, payload }) {
+    if (payload === COLLAB_MERGE_REQUEST) {
+      const turn = mergeTurns.get(document) ?? { owner: null, waiting: new Set<Connection>() };
+      mergeTurns.set(document, turn);
+      turn.waiting.add(connection);
+      giveMergeTurn(document);
+      return;
+    }
+    if (payload === COLLAB_MERGED) {
+      endMergeTurn(document, connection);
+      return;
+    }
+    if (payload === COLLAB_SAVE_REQUEST) {
+      const edit = roomTexts.get(document)?.edit;
+      if (edit) {
+        clearTimeout(edit.timer);
+        edit.dueAt = Date.now();
+        edit.store();
+      }
+      return;
+    }
     if (payload !== COLLAB_SEED_REQUEST || connection.readOnly) {
       return;
     }

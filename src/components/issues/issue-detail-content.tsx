@@ -7,6 +7,7 @@ import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { CustomFieldsEditor } from '@/components/custom-fields/custom-fields-editor';
+import type { EditorChange } from '@/components/editor/tiptap-editor';
 import { TipTapEditor } from '@/components/editor/tiptap-editor.lazy';
 import { useUnsyncedBase } from '@/components/editor/use-unsynced-base';
 import { useReadIssueNotifications } from '@/components/notifications/use-read-issue-notifications';
@@ -30,6 +31,7 @@ import { useTranslations } from '@/hooks/use-translations';
 import { collectDescendantIds } from '@/lib/issue-hierarchy';
 import { buildIssueHref } from '@/lib/issue-nav';
 import { getBranchName } from '@/lib/issue-utils';
+import { MAX_RICH_TEXT_LENGTH } from '@/lib/rich-text-limit';
 import { toast } from '@/lib/toast';
 import { cn, TOUCH_TARGET } from '@/lib/utils';
 import { isOffTeam, isTeamRolePending } from '@/lib/viewer-team-roles';
@@ -121,6 +123,9 @@ export const IssueDetailContent = observer(function IssueDetailContent({
   const descDirtyRef = useRef(false);
   const descBase = useUnsyncedBase();
   const lastDescSaveRef = useRef<ReturnType<typeof descBase.take>>(null);
+  /** Saves the draft through the live document; unset when it has to be done here. */
+  const saveLiveDescRef = useRef<EditorChange['saveNow']>(undefined);
+  const descNeedsSaveRef = useRef(false);
   const descTimerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
   const [branchCopied, setBranchCopied] = useState(false);
   const [tab, setTab] = useState<DiscussionTab>('comments');
@@ -163,6 +168,7 @@ export const IssueDetailContent = observer(function IssueDetailContent({
       setEditingDesc(false);
       descDirtyRef.current = false;
       lastDescSaveRef.current = null;
+      descNeedsSaveRef.current = false;
       descBase.reset();
     }
     // An open but untouched editor may follow: it has nothing to lose.
@@ -210,6 +216,16 @@ export const IssueDetailContent = observer(function IssueDetailContent({
       // The previous save was refused and rolled back.
       lastDescSaveRef.current.undo();
     }
+    // Only the server knows what else was stored, and does not overwrite it.
+    // A text that is too long is sent from here, for its error message.
+    if (
+      !descNeedsSaveRef.current &&
+      descDraft.length <= MAX_RICH_TEXT_LENGTH &&
+      saveLiveDescRef.current?.()
+    ) {
+      return;
+    }
+    descNeedsSaveRef.current = false;
     const save = descBase.take(descDraft);
     lastDescSaveRef.current = save;
     onUpdate(issue.id, {
@@ -219,6 +235,7 @@ export const IssueDetailContent = observer(function IssueDetailContent({
   };
   const saveDesc = () => {
     commitDesc();
+    descNeedsSaveRef.current = false;
     descBase.reset();
     lastDescSaveRef.current = null;
     setEditingDesc(false);
@@ -583,7 +600,10 @@ export const IssueDetailContent = observer(function IssueDetailContent({
                 return;
               }
               descDirtyRef.current = true;
-              descBase.note(change, issue.description ?? '');
+              if (descBase.note(change, issue.description ?? '')) {
+                descNeedsSaveRef.current = true;
+              }
+              saveLiveDescRef.current = change.synced ? change.saveNow : undefined;
               setDescDraft(html);
               // What the live document has, the server saves by itself.
               if (!change.synced) {

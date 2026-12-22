@@ -1,0 +1,78 @@
+diff --git a/dist/index.cjs b/dist/index.cjs
+index 31497b0476491eee64424e5eafd9fefd20446513..7ce626db125ef6d21632a07383b9d24d2fb789d6 100644
+--- a/dist/index.cjs
++++ b/dist/index.cjs
+@@ -621,8 +621,22 @@ const isMisresolvedAfterStructuralChange = (oldDoc, newDoc, oldAbs, resolvedAbs)
+ };
+ //#endregion
+ //#region src/lib/utils/positions/restoreRelativeSelection.ts
+-const recoverSelectionEndpoint = (newDoc, oldDoc, oldAbs, resolved) => {
++/**
++ * What the position is attached to still exists, and is still what the caret was at. Two empty
++ * blocks look the same, so searching for the block by its content would pick the wrong one.
++ */
++const isStillInPlace = (y, relPos, oldDoc, newDoc, oldAbs, resolved) => {
++	var _relPos$item;
++	const id = (_relPos$item = relPos.item) !== null && _relPos$item !== void 0 ? _relPos$item : relPos.type;
++	if (id === null || yjs.getItem(y.store, id).deleted) return false;
++	if (relPos.item !== null) return true;
++	const $old = oldDoc.resolve(oldAbs);
++	const $new = newDoc.resolve(resolved);
++	return $old.parent.isTextblock && $new.parent.isTextblock && ($old.parent.content.size === 0 || $old.parentOffset === $new.parentOffset && $old.parent.type === $new.parent.type && $old.parent.textContent === $new.parent.textContent && attrsEqual($old.parent.attrs, $new.parent.attrs));
++};
++const recoverSelectionEndpoint = (newDoc, oldDoc, oldAbs, resolved, y, relPos) => {
+ 	if (oldAbs == null || oldAbs < 0 || oldAbs > oldDoc.content.size) return resolved;
++	if (resolved !== null && isStillInPlace(y, relPos, oldDoc, newDoc, oldAbs, resolved)) return resolved;
+ 	if (!(resolved === null || oldAbs > 1 && resolved <= 1 || isMisresolvedAfterStructuralChange(oldDoc, newDoc, oldAbs, resolved))) return resolved;
+ 	const recovered = findAbsolutePositionAfterStructuralChange(oldDoc, newDoc, oldAbs);
+ 	return recovered !== null ? recovered : resolved;
+@@ -642,8 +656,8 @@ const restoreRelativeSelection = (tr, relSel, binding, oldDoc) => {
+ 			let anchor = relativePositionToAbsolutePosition(binding.doc, binding.type, relSel.anchor, binding.mapping);
+ 			let head = relativePositionToAbsolutePosition(binding.doc, binding.type, relSel.head, binding.mapping);
+ 			if (oldDoc != null) {
+-				if (resolvePositionMigration(binding.type, relSel.anchor) === relSel.anchor) anchor = recoverSelectionEndpoint(tr.doc, oldDoc, relSel.absAnchor, anchor);
+-				if (resolvePositionMigration(binding.type, relSel.head) === relSel.head) head = recoverSelectionEndpoint(tr.doc, oldDoc, relSel.absHead, head);
++				if (resolvePositionMigration(binding.type, relSel.anchor) === relSel.anchor) anchor = recoverSelectionEndpoint(tr.doc, oldDoc, relSel.absAnchor, anchor, binding.doc, relSel.anchor);
++				if (resolvePositionMigration(binding.type, relSel.head) === relSel.head) head = recoverSelectionEndpoint(tr.doc, oldDoc, relSel.absHead, head, binding.doc, relSel.head);
+ 			}
+ 			if (anchor === null) anchor = head;
+ 			if (head === null) head = anchor;
+diff --git a/dist/index.js b/dist/index.js
+index 014929cd5b5f80158318843b91d32d483fd0377b..2fbb6aea767c9807ba01366111e563ca233f7879 100644
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -588,8 +588,22 @@ const isMisresolvedAfterStructuralChange = (oldDoc, newDoc, oldAbs, resolvedAbs)
+ };
+ //#endregion
+ //#region src/lib/utils/positions/restoreRelativeSelection.ts
+-const recoverSelectionEndpoint = (newDoc, oldDoc, oldAbs, resolved) => {
++/**
++ * What the position is attached to still exists, and is still what the caret was at. Two empty
++ * blocks look the same, so searching for the block by its content would pick the wrong one.
++ */
++const isStillInPlace = (y, relPos, oldDoc, newDoc, oldAbs, resolved) => {
++	var _relPos$item;
++	const id = (_relPos$item = relPos.item) !== null && _relPos$item !== void 0 ? _relPos$item : relPos.type;
++	if (id === null || Y.getItem(y.store, id).deleted) return false;
++	if (relPos.item !== null) return true;
++	const $old = oldDoc.resolve(oldAbs);
++	const $new = newDoc.resolve(resolved);
++	return $old.parent.isTextblock && $new.parent.isTextblock && ($old.parent.content.size === 0 || $old.parentOffset === $new.parentOffset && $old.parent.type === $new.parent.type && $old.parent.textContent === $new.parent.textContent && attrsEqual($old.parent.attrs, $new.parent.attrs));
++};
++const recoverSelectionEndpoint = (newDoc, oldDoc, oldAbs, resolved, y, relPos) => {
+ 	if (oldAbs == null || oldAbs < 0 || oldAbs > oldDoc.content.size) return resolved;
++	if (resolved !== null && isStillInPlace(y, relPos, oldDoc, newDoc, oldAbs, resolved)) return resolved;
+ 	if (!(resolved === null || oldAbs > 1 && resolved <= 1 || isMisresolvedAfterStructuralChange(oldDoc, newDoc, oldAbs, resolved))) return resolved;
+ 	const recovered = findAbsolutePositionAfterStructuralChange(oldDoc, newDoc, oldAbs);
+ 	return recovered !== null ? recovered : resolved;
+@@ -609,8 +623,8 @@ const restoreRelativeSelection = (tr, relSel, binding, oldDoc) => {
+ 			let anchor = relativePositionToAbsolutePosition(binding.doc, binding.type, relSel.anchor, binding.mapping);
+ 			let head = relativePositionToAbsolutePosition(binding.doc, binding.type, relSel.head, binding.mapping);
+ 			if (oldDoc != null) {
+-				if (resolvePositionMigration(binding.type, relSel.anchor) === relSel.anchor) anchor = recoverSelectionEndpoint(tr.doc, oldDoc, relSel.absAnchor, anchor);
+-				if (resolvePositionMigration(binding.type, relSel.head) === relSel.head) head = recoverSelectionEndpoint(tr.doc, oldDoc, relSel.absHead, head);
++				if (resolvePositionMigration(binding.type, relSel.anchor) === relSel.anchor) anchor = recoverSelectionEndpoint(tr.doc, oldDoc, relSel.absAnchor, anchor, binding.doc, relSel.anchor);
++				if (resolvePositionMigration(binding.type, relSel.head) === relSel.head) head = recoverSelectionEndpoint(tr.doc, oldDoc, relSel.absHead, head, binding.doc, relSel.head);
+ 			}
+ 			if (anchor === null) anchor = head;
+ 			if (head === null) head = anchor;

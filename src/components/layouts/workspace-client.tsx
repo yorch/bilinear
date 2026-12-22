@@ -18,6 +18,7 @@ import { afterHydration } from '@/lib/after-hydration';
 import type { DBTeam, DBWorkflowState } from '@/lib/db';
 import { gql } from '@/lib/graphql';
 import { TEAM_CREATE_MUTATION } from '@/lib/graphql-queries';
+import { loadCommandPalette, preloadLazyChunks } from '@/lib/lazy-chunks';
 import { toast } from '@/lib/toast';
 import { gqlError } from '@/lib/utils';
 import { useStore } from '@/providers/store-provider';
@@ -25,7 +26,7 @@ import { useStore } from '@/providers/store-provider';
 // Lazy-load CommandPalette: its bundle only ships to the browser after the
 // user first opens the palette (Cmd+K). ssr:false because it has
 // no meaningful server rendering — it's a popover gated by uiStore state.
-const CommandPalette = dynamic(() => import('@/components/command-palette/command-palette'), {
+const CommandPalette = dynamic(loadCommandPalette, {
   ssr: false,
 });
 
@@ -51,19 +52,7 @@ export const WorkspaceClient = observer(function WorkspaceClient({
   useViewerTeamRoleSync();
   useOfflineLinkGuard();
 
-  // Opening an issue or writing one has to work offline, also the first time in
-  // this tab, so their chunks are fetched ahead of need.
-  useEffect(
-    () =>
-      afterHydration(() => {
-        void Promise.allSettled([
-          import('@/components/issues/issue-detail-panel'),
-          import('@/components/editor/tiptap-editor'),
-          import('@/components/command-palette/command-palette'),
-        ]);
-      }),
-    [],
-  );
+  useEffect(() => afterHydration(preloadLazyChunks), []);
 
   useHotkeys(['meta+k', 'ctrl+k'], () => uiStore.toggleCommandPalette(), { allowInInput: true }, [
     uiStore,

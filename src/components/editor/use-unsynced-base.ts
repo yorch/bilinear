@@ -27,8 +27,14 @@ export function useUnsyncedBase() {
   const live = useRef<string | null>(null);
   const loaded = useRef<EditorChange['loaded']>(undefined);
   return useRef({
-    /** Call for every change. `stored` is the saved text as this client knows it. */
-    note(change: EditorChange, stored: string) {
+    /**
+     * Call for every change. `stored` is the saved text as this client knows it.
+     * Returns whether it is for this client to save. What the live document has, the
+     * server saves, and it knows what else is stored; only the first such text after
+     * saves of our own has to replace those.
+     */
+    note(change: EditorChange, stored: string): boolean {
+      const isOurs = !change.synced || base.current !== null;
       if (change.synced) {
         base.current = null;
         live.current = stored;
@@ -39,6 +45,7 @@ export function useUnsyncedBase() {
         base.current ??= stored;
       }
       loaded.current = change.loaded;
+      return isOurs;
     },
     reset() {
       base.current = null;

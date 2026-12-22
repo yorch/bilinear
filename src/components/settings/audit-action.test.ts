@@ -113,6 +113,16 @@ describe('auditResourceLabel', () => {
   });
 });
 
+describe('a changed setting', () => {
+  it('names the setting and both values, and no raw id', () => {
+    const metadata = { key: 'webhook.maxAttempts', previousValue: null, value: 5 };
+    expect(auditDetail(tEn, 'settings.config_changed', metadata)).toBe(
+      'webhook.maxAttempts: not set → 5',
+    );
+    expect(auditResourceLabel(tEn, 'Setting', '95f90349-0000').id).toBeNull();
+  });
+});
+
 describe('resolveAuditResourceName', () => {
   const lookups = {
     member: (id: string) => (id === 'u1' ? 'Ada Lovelace' : null),

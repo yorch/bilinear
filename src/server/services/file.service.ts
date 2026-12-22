@@ -1,7 +1,7 @@
 import { unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { PrismaClient, File as PrismaFile } from '../../generated/prisma';
-import { isIssueVisible, isProjectVisible } from '../lib/entity-visibility';
+import { isDocumentVisible, isIssueVisible, isProjectVisible } from '../lib/entity-visibility';
 import { childLogger } from '../lib/logger';
 import { getSyncVisibility } from '../lib/sync-visibility';
 import { getUploadDir } from '../lib/upload-dir';
@@ -33,6 +33,14 @@ export const MAX_AVATAR_SIZE = 2 * 1024 * 1024; // 2 MB
  * Same types and size cap as an avatar.
  */
 export const LOGO_KEY_PREFIX = 'logo-';
+
+/**
+ * An image in a document. There is no column for a document parent, so the key names
+ * it: `doc-<document id>-<file id>.<ext>`.
+ */
+const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
+const DOCUMENT_KEY_PATTERN = new RegExp(`^doc-(${UUID})-${UUID}\\.`);
+export const documentKeyPrefix = (documentId: string) => `doc-${documentId.toLowerCase()}-`;
 
 const AVATAR_KEY_PATTERN = new RegExp(
   `^${AVATAR_KEY_PREFIX}[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\.(${AVATAR_EXTENSIONS.join('|')})$`,
@@ -151,6 +159,46 @@ export class FileService {
       !!project &&
       !!userId &&
       isProjectVisible(await getSyncVisibility(this.prisma, userId, orgId), projectId)
+    );
+  }
+
+  /**
+   * Write gate for a document's images: whoever may edit the document. For a team
+   * document that is its team without the guests.
+   */
+  async canAttachToDocument(documentId: string, orgId: string, userId: string): Promise<boolean> {
+    const document = await this.prisma.document.findFirst({
+      select: { projectId: true, teamId: true },
+      where: {
+        archivedAt: null,
+        id: documentId,
+        OR: [{ teamId: null }, { team: { memberships: { some: { userId } } } }],
+        organizationId: orgId,
+      },
+    });
+    if (!document) {
+      return false;
+    }
+    const vis = await getSyncVisibility(this.prisma, userId, orgId);
+    return (
+      isDocumentVisible(vis, document) &&
+      !(document.teamId && vis.guestTeamIds.includes(document.teamId))
+    );
+  }
+
+  private async canReadDocument(
+    documentId: string,
+    orgId: string,
+    userId: string | undefined,
+  ): Promise<boolean> {
+    const document = await this.prisma.document.findFirst({
+      select: { projectId: true, teamId: true },
+      where: { id: documentId, organizationId: orgId },
+    });
+    return (
+      !!document &&
+      !!userId &&
+      isDocumentVisible(await getSyncVisibility(this.prisma, userId, orgId), document)
     );
   }
 
@@ -288,6 +336,10 @@ export class FileService {
         where: { organizationId: orgId, userId: file.uploaderId },
       });
       return member ? file : null;
+    }
+    const documentId = DOCUMENT_KEY_PATTERN.exec(file.key)?.[1];
+    if (documentId) {
+      return (await this.canReadDocument(documentId, orgId, userId)) ? file : null;
     }
     // Any other orphan (no parent issue/project) — treat as inaccessible.
     return null;

@@ -24,7 +24,13 @@ vi.mock('@/hooks/use-formatters', () => ({
 
 vi.mock('next/navigation', () => ({ useParams: () => ({ workspace: 'demo' }) }));
 
-const change = vi.hoisted(() => ({ value: { remote: false, synced: true } }));
+const change = vi.hoisted(() => ({
+  value: { remote: false, synced: true } as {
+    remote: boolean;
+    saveNow?: () => boolean;
+    synced: boolean;
+  },
+}));
 
 const emptyStore = {
   all: [],
@@ -236,8 +242,8 @@ describe('IssueDetailContent description saves', () => {
     );
     const { rerender, unmount } = render(element(description));
     return {
-      edit: (text: string, remote = false, synced = true) => {
-        change.value = { remote, synced };
+      edit: (text: string, remote = false, synced = true, saveNow?: () => boolean) => {
+        change.value = { remote, saveNow, synced };
         fireEvent.change(screen.getByLabelText('description'), { target: { value: text } });
       },
       onUpdate,
@@ -317,6 +323,32 @@ describe('IssueDetailContent description saves', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('leaves saving to the live document, which knows what else was stored', () => {
+    const { edit, onUpdate, open } = setup();
+    const saveNow = vi.fn(() => true);
+    open();
+    edit('<p>typed</p>', false, true, saveNow);
+    expect(saveNow).not.toHaveBeenCalled();
+    leave();
+    expect(saveNow).toHaveBeenCalledOnce();
+    expect(onUpdate).not.toHaveBeenCalled();
+
+    // Out of reach: it is ours to save.
+    open();
+    edit('<p>more</p>', false, true, () => false);
+    leave();
+    expect(onUpdate.mock.calls.map(call => call[1].description)).toEqual(['<p>more</p>']);
+
+    // It has a save of ours to replace, which the live document does not know of.
+    open();
+    edit('<p>alone</p>', false, false, () => false);
+    fireEvent.blur(window);
+    edit('<p>together</p>', false, true, saveNow);
+    leave();
+    expect(onUpdate.mock.lastCall?.[1].description).toBe('<p>together</p>');
+    expect(saveNow).toHaveBeenCalledOnce();
   });
 
   it('saves when the page is closed or reloaded', () => {

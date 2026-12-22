@@ -135,25 +135,32 @@ describe('DocumentEditor saving', () => {
     act(() => vi.runAllTimers());
     expect(inputs()).toEqual([]);
 
-    act(() => change('<p>mine</p>', { remote: false, synced: true }));
+    act(() => change('<p>mine</p>', { remote: false, synced: false }));
     act(() => change('<p>mine, theirs</p>', { remote: true, synced: true }));
     act(() => vi.runAllTimers());
     expect(inputs()).toEqual([{ content: '<p>mine, theirs</p>' }]);
   });
 
+  it('leaves text the live document has to the server, which knows what else is stored', () => {
+    act(() => change('<p>mine</p>', { remote: false, synced: true }));
+    act(() => vi.runAllTimers());
+    expect(inputs()).toEqual([]);
+  });
+
   const store = () => storeHolder.current.documentStore;
 
-  it('gives a live save its base for a late delivery only', () => {
-    act(() => change('<p>a</p>', { remote: false, synced: true }));
+  it('replaces its own saves with the live text once, with a base for a late delivery only', () => {
+    act(() => change('<p>a</p>', { remote: false, synced: false }));
     act(() => vi.runAllTimers());
-    expect(inputs()).toEqual([{ content: '<p>a</p>' }]);
-    expect(enqueue.mock.calls[0][3]).toEqual({ lateInput: { contentBase: '<p>x</p>' } });
+    act(() => change('<p>ab</p>', { remote: false, synced: true }));
+    act(() => vi.runAllTimers());
+    expect(inputs()[1]).toEqual({ content: '<p>ab</p>' });
+    expect(enqueue.mock.calls[1][3]).toEqual({ lateInput: { contentBase: '<p>a</p>' } });
   });
 
   it('starts from its own last save, before that has come back', () => {
-    act(() => change('<p>a</p>', { remote: false, synced: true }));
+    act(() => change('<p>a</p>', { remote: false, synced: false }));
     act(() => vi.runAllTimers());
-    // Now cut off.
     act(() => change('<p>ab</p>', { remote: false, synced: false }));
     act(() => vi.runAllTimers());
     expect(inputs()[1]).toEqual({ content: '<p>ab</p>', contentBase: '<p>a</p>' });

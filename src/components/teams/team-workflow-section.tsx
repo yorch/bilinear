@@ -244,9 +244,10 @@ export const TeamWorkflowSection = observer(function TeamWorkflowSection({
                       typeOptions={typeOptions}
                     />
                   ) : (
-                    <div className="flex items-center gap-3">
+                    // On a phone the name has the first line to itself.
+                    <div className="flex flex-wrap items-center gap-3 sm:flex-nowrap">
                       <ColorDot color={state.color} size="md" />
-                      <span className="min-w-0 flex-1 truncate text-sm text-foreground">
+                      <span className="min-w-0 flex-1 basis-[calc(100%-2rem)] truncate text-sm text-foreground sm:basis-0">
                         {state.name}
                       </span>
                       <Badge tone="muted" variant="square">

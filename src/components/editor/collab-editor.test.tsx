@@ -62,7 +62,11 @@ vi.mock('@/providers/collab-provider', () => ({
   useCollabConfig: () => ({ enabled: true, serverUrl: 'ws://127.0.0.1:18248' }),
 }));
 
+import { HocuspocusProvider } from '@hocuspocus/provider';
 import type { Editor } from '@tiptap/react';
+import { ySyncPluginKey } from '@tiptap/y-tiptap';
+import * as Y from 'yjs';
+import { COLLAB_MERGE_REQUEST, COLLAB_MERGE_TURN, COLLAB_MERGED } from '@/lib/collab';
 import { hashHtml, packState, unpackState } from '@/server/yjs/collab-state';
 import { server } from '@/server/yjs/server';
 import { type EditorChange, TipTapEditor } from './tiptap-editor';
@@ -113,6 +117,8 @@ class FlakyWebSocket extends NodeWebSocket {
   constructor(url: string) {
     super(network.up ? url : 'ws://127.0.0.1:9');
     network.sockets.add(this as unknown as { close: () => void });
+    // Closing it before it is open is an error nobody listens for any more.
+    this.on('error', () => {});
   }
 }
 const collabUp = () => {
@@ -134,8 +140,11 @@ const roomClosed = () =>
     },
     { timeout: 5_000 },
   );
+/** It shows the room's document now. */
 const live = (container: HTMLElement) =>
-  waitFor(() => expect(isEditable(container)).toBe(true), { timeout: 5_000 });
+  waitFor(() => expect(ySyncPluginKey.getState(field(container).editor.state)).toBeTruthy(), {
+    timeout: 5_000,
+  });
 const roomText = (id = ISSUE) =>
   server.hocuspocus.documents.get(`issue:${id}`)?.getXmlFragment('default').toString() ?? null;
 
@@ -160,13 +169,13 @@ afterEach(async () => {
   cleanup();
   await roomClosed();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 describe('opening', () => {
-  it('shows the stored text at once, locked until the room answered, and saves nothing', async () => {
+  it('shows the stored text at once and saves nothing', async () => {
     const ana = mount();
     expect(ana.text()).toBe('stored text');
-    expect(isEditable(ana.container)).toBe(false);
     await live(ana.container);
     expect(ana.text()).toBe('stored text');
     await waitFor(() => expect(roomText()).toContain('stored text'));
@@ -176,7 +185,7 @@ describe('opening', () => {
   it('puts the caret at the end when opened for typing', async () => {
     const ana = mount({ autofocus: 'end' });
     await live(ana.container);
-    await waitFor(() => expect(field(ana.container).editor.isFocused).toBe(true));
+    expect(field(ana.container).editor.isFocused).toBe(true);
     const { state } = field(ana.container).editor;
     expect(state.selection.head).toBe(state.doc.content.size - 1);
   });
@@ -209,9 +218,15 @@ describe('opening', () => {
     ben.type(' B');
     await waitFor(() => expect(ana.text()).toBe('stored text B'));
     expect(ana.mine()).toEqual([]);
-    expect(ana.saved.at(-1)).toEqual(['<p>stored text B</p>', { remote: true, synced: true }]);
+    expect(ana.saved.at(-1)).toEqual([
+      '<p>stored text B</p>',
+      { remote: true, saveNow: expect.any(Function), synced: true },
+    ]);
     ana.type(' A');
-    expect(ana.mine().at(-1)).toEqual(['<p>stored text B A</p>', { remote: false, synced: true }]);
+    expect(ana.mine().at(-1)).toEqual([
+      '<p>stored text B A</p>',
+      { remote: false, saveNow: expect.any(Function), synced: true },
+    ]);
     act(() => {
       field(ana.container).editor.commands.undo();
     });
@@ -227,6 +242,57 @@ describe('opening', () => {
     await live(ana.container);
     await waitFor(() => expect(roomText(OTHER)).toContain('other issue'));
     expect(roomText(OTHER)).not.toContain('stored');
+  });
+});
+
+describe('typing before the room answered', () => {
+  const caretAt = (container: HTMLElement) => {
+    const { $head } = field(container).editor.state.selection;
+    return [$head.parent.textContent, $head.parentOffset];
+  };
+  /** The key goes to whatever has the focus, as in a browser. */
+  const press = (text: string) =>
+    act(() => {
+      const { editor } = document.activeElement as HTMLElement & { editor: Editor };
+      editor.view.dispatch(editor.state.tr.insertText(text));
+    });
+
+  it('keeps every key and the caret', async () => {
+    const ana = mount({ autofocus: 'end' });
+    let typed = '';
+    for (let i = 0; !ySyncPluginKey.getState(field(ana.container).editor.state); i++) {
+      const word = ` ${i}`;
+      press(word);
+      typed += word;
+      await new Promise(resolve => setTimeout(resolve, 3));
+    }
+    press('!');
+    expect(caretAt(ana.container)).toEqual([`stored text${typed}!`, `stored text${typed}!`.length]);
+    await waitFor(() =>
+      expect(roomText()).toContain(`<paragraph>stored text${typed}!</paragraph>`),
+    );
+  });
+
+  it('puts it into the paragraph a colleague is writing, whose text is not saved yet', async () => {
+    const ben = mount({ collabUserName: 'Ben' });
+    await live(ben.container);
+    ben.type(' by Ben');
+    await waitFor(() => expect(roomText()).toContain('by Ben'));
+    const ana = mount({ autofocus: 'end', content: '<p>stored text</p>' });
+    press(' by Ana');
+    await live(ana.container);
+    await waitFor(() => expect(ben.text()).toBe('stored text by Ben by Ana'));
+    expect(ana.text()).toBe('stored text by Ben by Ana');
+    press('!');
+    expect(ana.text()).toBe('stored text by Ben by Ana!');
+  });
+
+  it('has the caret when there is no network at all', () => {
+    vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+    collabDown();
+    const ana = mount({ autofocus: 'end' });
+    press('!');
+    expect(ana.text()).toBe('stored text!');
   });
 });
 
@@ -332,21 +398,61 @@ describe('the saved text', () => {
       description: '<p>stored text</p><p>from the API</p>',
     });
     ana.unmount();
-    await waitFor(() => expect(stored()).toBe('<p>from the API</p><p>stored text A</p>'), {
+    await waitFor(() => expect(stored()).toBe('<p>stored text A</p><p>from the API</p>'), {
       timeout: 5_000,
     });
     await roomClosed();
     const ben = mount();
     await live(ben.container);
-    expect(ben.text()).toBe('from the APIstored text A');
+    expect(ben.text()).toBe('stored text Afrom the API');
   }, 15_000);
+});
+
+describe('saving at once', () => {
+  it('puts it next to what a colleague stored past the room', async () => {
+    const ana = mount();
+    const ben = mount({ collabUserName: 'Ben' });
+    await Promise.all([live(ana.container), live(ben.container)]);
+    ana.type(' A');
+    await waitFor(() => expect(ben.text()).toBe('stored text A'));
+    // Written by somebody else while cut off, and sent after a reload.
+    const row = db.rows.get(ISSUE) ?? { description: null };
+    row.description = '<p>stored text</p><p>from the train</p>';
+    const saveNow = ana.mine().at(-1)?.[1].saveNow;
+    await waitFor(() => expect(saveNow?.()).toBe(true));
+    // As leaving the editor does.
+    ana.unmount();
+    await waitFor(() => expect(row.description).toBe('<p>stored text A</p><p>from the train</p>'), {
+      timeout: 1_500,
+    });
+    ben.type(' B');
+    await waitFor(() => expect(roomText()).toContain('stored text A B'));
+    await waitFor(() => expect(ben.mine().at(-1)?.[1].saveNow?.()).toBe(true));
+    await waitFor(() =>
+      expect(row.description).toBe('<p>stored text A B</p><p>from the train</p>'),
+    );
+    expect(saveNow?.()).toBe(false);
+    ben.unmount();
+  }, 15_000);
+
+  it('is refused when the server may lack some of it', async () => {
+    const ana = mount();
+    await live(ana.container);
+    ana.type(' A');
+    const saveNow = ana.mine().at(-1)?.[1].saveNow;
+    expect(saveNow?.()).toBe(false);
+    await waitFor(() => expect(saveNow?.()).toBe(true));
+    act(collabDown);
+    ana.type(' B');
+    expect(saveNow?.()).toBe(false);
+  });
 });
 
 describe('without the server', () => {
   it('edits the stored text, reports it as not shared, and merges it in later', async () => {
     collabDown();
     const ana = mount();
-    await live(ana.container);
+    expect(isEditable(ana.container)).toBe(true);
     expect(ana.text()).toBe('stored text');
     ana.type(' plus');
     expect(ana.mine()).toEqual([['<p>stored text plus</p>', { remote: false, synced: false }]]);
@@ -362,7 +468,7 @@ describe('without the server', () => {
     db.rows.set(ISSUE, { description: '<p>one</p><p>two</p>', descriptionState: null });
     collabDown();
     const ana = mount();
-    await live(ana.container);
+    expect(isEditable(ana.container)).toBe(true);
     ana.type(' mine');
     const save = ana.mine().at(-1)?.[0] as string;
     ana.type(' again');
@@ -375,7 +481,7 @@ describe('without the server', () => {
   it('follows the stored text while it is untouched', async () => {
     collabDown();
     const ana = mount();
-    await live(ana.container);
+    expect(isEditable(ana.container)).toBe(true);
     ana.rerender({ content: '<p>newer</p>' });
     expect(ana.text()).toBe('newer');
     ana.type('!');
@@ -407,6 +513,108 @@ describe('losing the room', () => {
     expect(ana.text()).toBe('stored text A offline');
     expect(roomText()?.match(/stored text/g)).toHaveLength(1);
   }, 25_000);
+
+  it('leaves a colleague older text alone, and the caret at its letter', async () => {
+    db.rows.set(ISSUE, { description: '<p>Alpha</p><p>Omega</p>', descriptionState: null });
+    const ana = mount();
+    const ben = mount({ collabUserName: 'Ben' });
+    await Promise.all([live(ana.container), live(ben.container)]);
+    ben.type(' one', 6);
+    ana.type(' mine');
+    act(() => {
+      field(ana.container).editor.commands.focus('end');
+    });
+    await waitFor(() => expect(ana.text()).toBe('Alpha oneOmega mine'));
+    await waitFor(() => expect(ben.text()).toBe('Alpha oneOmega mine'));
+    collabDown();
+    await roomClosed();
+    // Neither ever got to the database.
+    Object.assign(db.rows.get(ISSUE) ?? {}, {
+      description: '<p>Alpha</p><p>Omega</p>',
+      descriptionState: null,
+    });
+    act(() => {
+      // Not a continuation of what Ana last saw.
+      field(ben.container).editor.commands.insertContentAt({ from: 7, to: 10 }, 'two');
+    });
+    ana.type(' more');
+    collabUp();
+    const all = 'Alpha twoOmega mine more';
+    await waitFor(() => expect([ana.text(), ben.text()]).toEqual([all, all]), { timeout: 12_000 });
+    act(() => {
+      const { editor } = field(ana.container);
+      editor.view.dispatch(editor.state.tr.insertText('!'));
+    });
+    expect(ana.text()).toBe(`${all}!`);
+  }, 25_000);
+
+  it('gives clients with text to add one turn after another', async () => {
+    const turns: string[] = [];
+    const join = async (name: string) => {
+      const provider = new HocuspocusProvider({
+        name: `issue:${ISSUE}`,
+        onStateless: ({ payload }) => payload === COLLAB_MERGE_TURN && turns.push(name),
+        token: name,
+        url: `ws://127.0.0.1:${PORT}`,
+      });
+      await waitFor(() => expect(provider.isSynced).toBe(true));
+      return provider;
+    };
+    const [ana, ben, eva] = [await join('ana'), await join('ben'), await join('eva')];
+    for (const provider of [ana, ben, eva]) {
+      provider.sendStateless(COLLAB_MERGE_REQUEST);
+      await new Promise(resolve => setTimeout(resolve, 30));
+    }
+    expect(turns).toEqual(['ana']);
+    ana.sendStateless(COLLAB_MERGED);
+    await waitFor(() => expect(turns).toEqual(['ana', 'ben']));
+    // Gone without a word.
+    ben.destroy();
+    await waitFor(() => expect(turns).toEqual(['ana', 'ben', 'eva']));
+    ana.destroy();
+    eva.destroy();
+  });
+
+  it('does not bring back what was removed after it had been saved', async () => {
+    db.rows.set(ISSUE, { description: '<p>one</p>', descriptionState: null });
+    const ana = mount();
+    await live(ana.container);
+    act(() => {
+      field(ana.container).editor.commands.insertContentAt(5, '<p>two</p>');
+    });
+    await waitFor(() => expect(db.rows.get(ISSUE)?.description).toBe('<p>one</p><p>two</p>'), {
+      timeout: 8_000,
+    });
+    await new Promise(resolve => setTimeout(resolve, 200));
+    collabDown();
+    await roomClosed();
+    Object.assign(db.rows.get(ISSUE) ?? {}, {
+      description: '<p>one</p>',
+      descriptionState: null,
+    });
+    ana.type('!', 4);
+    collabUp();
+    await waitFor(() => expect(roomText()).toContain('one!'), { timeout: 12_000 });
+    expect(ana.text()).toBe('one!');
+  }, 30_000);
+
+  it('stops rather than delete what only a newer version of the editor knows', async () => {
+    const ana = mount();
+    await live(ana.container);
+    const doc = server.hocuspocus.documents.get(`issue:${ISSUE}`);
+    await waitFor(() => expect(roomText()).toContain('stored'));
+    doc?.getXmlFragment('default').insert(0, [new Y.XmlElement('hologram')]);
+    expect(await screen.findByText('editor.collab.outdated')).toBeVisible();
+    expect(isEditable(ana.container)).toBe(false);
+    expect(ana.text()).toBe('stored text');
+    const ben = mount({ collabUserName: 'Ben' });
+    await waitFor(() => expect(screen.getAllByText('editor.collab.outdated')).toHaveLength(2));
+    expect(isEditable(ben.container)).toBe(false);
+    await roomClosed();
+    const kept = new Y.Doc();
+    Y.applyUpdate(kept, unpackState(db.rows.get(ISSUE)?.descriptionState as Uint8Array).update);
+    expect(kept.getXmlFragment('default').toString()).toContain('<hologram>');
+  });
 
   it('keeps typing through a short break in the same room', async () => {
     const ana = mount();

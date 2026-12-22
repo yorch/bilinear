@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { mergeBlocks, mergeHtml, splitHtmlBlocks } from './rich-text-merge';
 
 const merge = (base: string, mine: string, theirs: string, old: string[] = []) =>
-  mergeBlocks([...base], [...mine], [...theirs], new Set(old)).join('');
+  mergeBlocks([...base], [...mine], [...theirs], { superseded: new Set(old) })
+    .map(({ block }) => block)
+    .join('');
 
 describe('mergeBlocks', () => {
   it.each([
@@ -65,4 +67,104 @@ it('takes no time over text made to look like endless tags', () => {
     splitHtmlBlocks(piece.repeat(25_000));
   }
   expect(performance.now() - started).toBeLessThan(1_000);
+});
+
+describe('lists and tables both sides changed', () => {
+  const task = (text: string, done = false) =>
+    `<li data-checked="${done}" data-type="taskItem"><label><input type="checkbox"${done ? ' checked="checked"' : ''}><span></span></label><div><p>${text}</p></div></li>`;
+  const tasks = (...items: string[]) => `<ul data-type="taskList">${items.join('')}</ul>`;
+
+  it('ticks both boxes when two people tick one each', () => {
+    // As written by the API; editors write the longer form.
+    const base =
+      '<ul data-type="taskList"><li data-type="taskItem" data-checked="false"><p>one</p></li><li data-type="taskItem"><p>two</p></li><li data-type="taskItem" data-checked="false"><p>three</p></li></ul>';
+    expect(
+      mergeHtml(
+        base,
+        tasks(task('one', true), task('two'), task('three')),
+        tasks(task('one'), task('two'), task('three', true)),
+      ),
+    ).toBe(tasks(task('one', true), task('two'), task('three', true)));
+  });
+
+  it('merges rows, and nested lists', () => {
+    const table = (...rows: string[][]) =>
+      `<table><tbody>${rows.map(row => `<tr>${row.map(cell => `<td><p>${cell}</p></td>`).join('')}</tr>`).join('')}</tbody></table>`;
+    expect(
+      mergeHtml(
+        table(['a', 'b'], ['c', 'd']),
+        table(['a!', 'b'], ['c', 'd'], ['mine', '']),
+        table(['a', 'b?'], ['c', 'd']),
+      ),
+    ).toBe(table(['a!', 'b?'], ['c', 'd'], ['mine', '']));
+    // Another number of columns does not fit into it.
+    expect(mergeHtml(table(['a', 'b']), table(['a!', 'b']), table(['a', 'b', 'c']))).toBe(
+      table(['a', 'b', 'c']) + table(['a!', 'b']),
+    );
+    expect(
+      mergeHtml(
+        '<ul><li><p>a</p><ul><li><p>x</p></li></ul></li></ul>',
+        '<ul><li><p>a</p><ul><li><p>x</p></li><li><p>mine</p></li></ul></li></ul>',
+        '<ul><li><p>a</p><ul><li><p>x</p></li></ul></li><li><p>theirs</p></li></ul>',
+      ),
+    ).toBe(
+      '<ul><li><p>a</p><ul><li><p>x</p></li><li><p>mine</p></li></ul></li><li><p>theirs</p></li></ul>',
+    );
+  });
+});
+
+it('leaves neighbours that were rewritten by one side each in their order', () => {
+  expect(
+    mergeHtml('<p>one</p><p>two</p>', '<p>one mine</p><p>two</p>', '<p>one</p><p>two theirs</p>'),
+  ).toBe('<p>one mine</p><p>two theirs</p>');
+});
+
+it('keeps the empty line I am in, and the one somebody else is in', () => {
+  const p = (text = '') =>
+    text
+      ? `{"type":"paragraph","content":[{"type":"text","text":"${text}"}]}`
+      : '{"type":"paragraph"}';
+  const caret = mergeBlocks([p('a')], [p('a'), p()], [p('a'), p(), p('b')], {
+    caret: 1,
+    occupied: new Set([1]),
+  });
+  expect(caret.filter(({ block }) => block === p())).toHaveLength(2);
+  expect(caret.some(({ block, mine }) => mine === 1 && block === p())).toBe(true);
+});
+
+it('does not take a line somebody just began for the start of another one', () => {
+  const p = (text: string) =>
+    JSON.stringify({ content: [{ text, type: 'text' }], type: 'paragraph' });
+  // My screen is behind on what they wrote; nobody says where they are.
+  const merged = mergeBlocks(
+    [],
+    [p('mine more'), p('c170 c')],
+    [p('mine'), p('c170 c171'), p('c')],
+    {
+      isForeign: block => block.includes('c1'),
+    },
+  );
+  expect(merged.map(({ block }) => block)).toEqual([p('mine more'), p('c170 c171'), p('c')]);
+});
+
+it('keeps a line I did not change since the base when theirs lost only a space', () => {
+  const p = (text: string) =>
+    JSON.stringify({ content: [{ text, type: 'text' }], type: 'paragraph' });
+  const merged = mergeBlocks(
+    [p('Alpha'), p('one two ')],
+    [p('Alpha'), p('one two '), p('three')],
+    [p('Alpha ANA'), p('one two')],
+    { superseded: new Set([p('one two'), p('one two ')]) },
+  );
+  expect(merged.map(({ block }) => block)).toEqual([p('Alpha ANA'), p('one two'), p('three')]);
+});
+
+it('does not take long for lists nested without end', () => {
+  const nested = (text: string) =>
+    `${'<ul><li><p>a</p>'.repeat(300)}<p>${text}</p>${'</li></ul>'.repeat(300)}`;
+  const start = performance.now();
+  expect(mergeHtml(nested('b'), nested('mine'), nested('theirs'))).toBe(
+    nested('theirs') + nested('mine'),
+  );
+  expect(performance.now() - start).toBeLessThan(500);
 });

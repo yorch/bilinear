@@ -890,7 +890,8 @@
   "editor": {
     "collab": {
       "alone": "La edición en vivo no está disponible en este momento. Puedes seguir escribiendo: tu texto se guarda y después se combina con los cambios de los demás.",
-      "joining": "Conectando con el documento en vivo…"
+      "joining": "Conectando con el documento en vivo…",
+      "outdated": "Alguien está editando este texto con una versión más reciente de la aplicación. Recarga la página para seguir editando."
     },
     "detailsSummary": "Resumen",
     "embed": {
@@ -900,7 +901,7 @@
       "urlLabel": "URL para incrustar (YouTube o Loom)",
       "videoTitle": "Video incrustado"
     },
-    "imageTooLarge": "La imagen es demasiado grande (máx. 2 MB)",
+    "imageTooLarge": "La imagen es demasiado grande para añadirla aquí. En una tarea o un documento ya guardados caben imágenes más grandes.",
     "imageUploadFailed": "No se pudo subir la imagen",
     "linkPrompt": "URL",
     "mermaid": {
@@ -976,6 +977,7 @@
       "label": "Controles de tabla",
       "toggleHeader": "Alternar encabezado"
     },
+    "tooLong": "Este texto es demasiado largo para guardarlo. Acórtalo o quita alguna imagen pegada.",
     "toolbar": {
       "blockquote": "Cita",
       "bold": "Negrita",
@@ -994,7 +996,8 @@
       "strikethrough": "Tachado",
       "taskList": "Lista de tareas",
       "underline": "Subrayado"
-    }
+    },
+    "unsupported": "Este contenido no se puede mostrar aquí. Se conserva tal como está."
   },
   "email": {
     "assignment": {
@@ -1056,7 +1059,7 @@
     "teamNotFoundTitle": "Equipo no encontrado",
     "tryAgain": "Intentar de nuevo",
     "unexpectedErrorDetail": "La página tuvo un error inesperado. Inténtalo de nuevo; si sigue ocurriendo, recarga o vuelve en un minuto.",
-    "uploadContentMismatch": "El contenido de este archivo no coincide con su nombre. Usa una imagen PNG, JPEG, GIF o WebP válida, o un PDF.",
+    "uploadContentMismatch": "El contenido de este archivo no coincide con su nombre. Vuelve a exportarlo o elige otro.",
     "workspaceNotFoundDetail": "La página que seguiste no existe aquí, o fue movida o eliminada.",
     "workspaceNotFoundTitle": "Página no encontrada en este espacio de trabajo"
   },
@@ -2263,7 +2266,8 @@
           "ssoEnforced": "Forzar SSO",
           "triggerConfig": "configuración del activador",
           "triggerType": "activador"
-        }
+        },
+        "unset": "sin valor"
       },
       "exportCsv": "Exportar CSV",
       "exportError": "No se pudo exportar el registro de auditoría",

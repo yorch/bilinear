@@ -15,8 +15,7 @@ export const MAX_LIST_LIMIT = 200;
 /** Batch-size cap for bulk mutations (issuesBulkUpdate, favorite reorder). */
 export const MAX_BULK_OPERATION = 200;
 
-/** Character-length cap for rich-text bodies (issue description, comment body). */
-export const MAX_RICH_TEXT_LENGTH = 100_000;
+export { MAX_RICH_TEXT_LENGTH } from '@/lib/rich-text-limit';
 
 /** Lower bound of the issue priority scale (0 = none). */
 export const MIN_PRIORITY = 0;

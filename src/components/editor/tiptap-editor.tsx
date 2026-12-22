@@ -17,8 +17,7 @@ import { TableRow } from '@tiptap/extension-table-row';
 import { TaskItem } from '@tiptap/extension-task-item';
 import { TaskList } from '@tiptap/extension-task-list';
 import { TextStyle } from '@tiptap/extension-text-style';
-import type { Node as ProseMirrorNode } from '@tiptap/pm/model';
-import type { EditorState } from '@tiptap/pm/state';
+import { type EditorState, Selection, TextSelection } from '@tiptap/pm/state';
 import {
   type Content,
   createDocument,
@@ -28,25 +27,23 @@ import {
   useEditor,
 } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
-import {
-  prosemirrorToYXmlFragment,
-  ySyncPluginKey,
-  yXmlFragmentToProseMirrorRootNode,
-} from '@tiptap/y-tiptap';
+import { ySyncPluginKey } from '@tiptap/y-tiptap';
 // `common` ships the ~35 most popular grammars (js/ts/py/go/rust/sql/etc)
 // rather than `all` (~190 grammars, multi-MB). Covers realistic code-block
 // usage in an issue tracker and trims the editor bundle significantly.
 import { common, createLowlight } from 'lowlight';
 import { type FocusEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { PromptDialog } from '@/components/shared/prompt-dialog';
 import { useTranslations } from '@/hooks/use-translations';
 import { DEFAULT_YJS_PORT } from '@/lib/collab';
-import { mergeBlocks } from '@/lib/rich-text-merge';
+import { MAX_RICH_TEXT_LENGTH } from '@/lib/rich-text-limit';
+import { type MergedBlock, mergeBlocks } from '@/lib/rich-text-merge';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 import { resolveBrowserWsUrl } from '@/lib/ws-url';
 import { useCollabConfig } from '@/providers/collab-provider';
-import { CollabConnection, type CollabRoom, collabFragment } from './collab-connection';
+import { CollabConnection, type CollabRoom } from './collab-connection';
 import { Details, DetailsSummary } from './details-node';
 import { EditorToolbar } from './editor-toolbar';
 import { EmbedNode } from './embed-node';
@@ -54,9 +51,22 @@ import { normalizeLinkHref } from './link-href';
 import { blockMarkdownToHtml } from './markdown-paste';
 import { type MentionItem, MentionList } from './mention-list';
 import { MermaidNode } from './mermaid-node';
+import {
+  BlockHistory,
+  blocksOf,
+  followedBlocks,
+  holdsUnknown,
+  mapCaret,
+  mergeTyping,
+  occupiedBlocks,
+  roomDocument,
+  writeMerged,
+} from './room-merge';
 import { SlashCommands } from './slash-commands';
 import { createSuggestionRender } from './suggestion-popup';
 import { TaskShortcut } from './task-shortcut';
+import { UnsupportedNode } from './unsupported-node';
+import { withoutForeign } from './unsupported-schema';
 import './tiptap-editor.css';
 
 const lowlight = createLowlight(common);
@@ -119,47 +129,42 @@ const PASTE_IMAGE_TYPES = new Set([
 ]);
 
 interface UploadContext {
+  documentId?: string;
   issueId?: string;
   projectId?: string;
 }
 
-/**
- * `/api/uploads/[...path]` only serves files attached to an issue or project
- * inside the caller's org (`FileService.findByKeyInOrg`). Posting to
- * `/api/upload` without `issueId` or `projectId` therefore creates an orphan
- * `File` row whose URL 404s for everyone. The paste/drop path uses the
- * server upload only when the caller provides a parent; otherwise we fall
- * back to a base64 data URL (same as the toolbar button) so the image still
- * renders inline.
- */
-const PASTE_INLINE_LIMIT = 2 * 1024 * 1024; // 2 MB
 // Module-level paste helpers cannot call useTranslations; the component keeps
 // this in sync with the active locale.
-const IMAGE_TOO_LARGE_MESSAGE = { current: 'Image is too large (2 MB max)' };
+const IMAGE_TOO_LARGE_MESSAGE = { current: 'Image is too large' };
 const IMAGE_UPLOAD_FAILED_MESSAGE = { current: 'Image upload failed' };
 
+/** Whether the text can still be saved with `more` characters in it. */
+const hasRoomFor = (editor: Editor, more: number) =>
+  editor.getHTML().length + more <= MAX_RICH_TEXT_LENGTH;
+
+/**
+ * `/api/uploads/[...path]` only serves files that belong to an issue, project or
+ * document the caller may see. Without such a parent (the text is not saved yet), or
+ * if the upload fails, a small enough image becomes part of the text as a data URL.
+ */
 async function insertPastedImage(
   file: File,
   editorRef: React.RefObject<Editor | null>,
   ctx: UploadContext,
 ) {
-  if (!PASTE_IMAGE_TYPES.has(file.type)) {
-    return;
-  }
-  const editor = editorRef.current;
-  if (!editor) {
+  if (!PASTE_IMAGE_TYPES.has(file.type) || !editorRef.current) {
     return;
   }
 
   let uploadFailed = false;
-  if (ctx.issueId || ctx.projectId) {
+  if (ctx.issueId || ctx.projectId || ctx.documentId) {
     const fd = new FormData();
     fd.append('file', file);
-    if (ctx.issueId) {
-      fd.append('issueId', ctx.issueId);
-    }
-    if (ctx.projectId) {
-      fd.append('projectId', ctx.projectId);
+    for (const [name, id] of Object.entries(ctx)) {
+      if (id) {
+        fd.append(name, id);
+      }
     }
     try {
       const res = await fetch('/api/upload', { body: fd, method: 'POST' });
@@ -184,24 +189,45 @@ async function insertPastedImage(
     }
   }
 
-  // No parent context (or upload failed): embed as base64 inline, matching
-  // the toolbar button behavior. 2 MB cap keeps row payloads sane.
-  if (file.size > PASTE_INLINE_LIMIT) {
+  const refuse = () =>
     // Say why: "too large" is only true of the inline fallback, and when an
     // upload was attempted the real cause is that it failed.
     toast.error(
       uploadFailed ? IMAGE_UPLOAD_FAILED_MESSAGE.current : IMAGE_TOO_LARGE_MESSAGE.current,
     );
+  if (file.size > MAX_RICH_TEXT_LENGTH) {
+    refuse();
     return;
   }
   const reader = new FileReader();
   reader.onload = e => {
     const src = e.target?.result as string;
-    if (src) {
-      editorRef.current?.chain().focus().setImage({ src }).run();
+    const editor = editorRef.current;
+    if (!src || !editor || editor.isDestroyed) {
+      return;
     }
+    // `<img src="">` and a paragraph around it.
+    if (!hasRoomFor(editor, src.length + 30)) {
+      refuse();
+      return;
+    }
+    editor.chain().focus().setImage({ src }).run();
   };
   reader.readAsDataURL(file);
+}
+
+/** Pasted HTML, without what the text cannot take. */
+function fitPastedHtml(html: string, editor: Editor | null): string {
+  const clean = withoutForeign(html);
+  if (!editor || !/<img[^>]+src=["']?data:/i.test(clean) || hasRoomFor(editor, clean.length)) {
+    return clean;
+  }
+  const { body } = new DOMParser().parseFromString(clean, 'text/html');
+  for (const image of body.querySelectorAll('img[src^="data:" i]')) {
+    image.remove();
+  }
+  toast.error(IMAGE_TOO_LARGE_MESSAGE.current);
+  return body.innerHTML;
 }
 
 function uploadImagesFromList(
@@ -233,6 +259,11 @@ export interface EditorChange {
    * change that is still waiting to be saved, but there is nothing new to save.
    */
   remote: boolean;
+  /**
+   * For a text of the live document: has the server save it now, next to whatever
+   * else was stored meanwhile. False if it cannot; then the caller has to save.
+   */
+  saveNow?: () => boolean;
   /**
    * Whether the live document has it too. If not, the text may rest on an
    * outdated copy: save it with the text it started from (`descriptionBase`,
@@ -281,6 +312,8 @@ export interface TipTapEditorProps {
   placeholder?: string;
   readOnly?: boolean;
   showToolbar?: boolean;
+  /** The same for a document. */
+  uploadDocumentId?: string;
   /**
    * Parent issue id for pasted/dropped image uploads. Required for the
    * `/api/upload` path to attach the new File to a parent the caller can
@@ -375,12 +408,31 @@ function hasLeft(event: FocusEvent<HTMLElement>): boolean {
   );
 }
 
-interface EditorSurfaceProps extends Omit<TipTapEditorProps, 'autofocus' | 'content'> {
-  /** A number is a position in the document. */
-  autofocus?: boolean | 'end' | number;
+/** Replaces the text, and leaves the caret at the letter it was at. */
+function followContent(editor: Editor, content: string): void {
+  const { doc, selection } = editor.state;
+  editor.commands.setContent(content, { emitUpdate: false });
+  if (!editor.isFocused) {
+    return;
+  }
+  const next = editor.state.doc;
+  const blocks = followedBlocks(doc, next);
+  editor.view.dispatch(
+    editor.state.tr
+      .setSelection(
+        TextSelection.between(
+          next.resolve(mapCaret(doc, next, blocks, selection.anchor)),
+          next.resolve(mapCaret(doc, next, blocks, selection.head)),
+        ),
+      )
+      .setMeta('addToHistory', false),
+  );
+}
+
+interface EditorSurfaceProps extends Omit<TipTapEditorProps, 'content'> {
   caretUser?: CaretUser;
   content: Content;
-  /** Text shown while it cannot be edited yet; looks like an editor all the same. */
+  /** Text that must not be edited; looks like an editor all the same. */
   locked?: boolean;
   onEditor?: (editor: Editor) => void;
   /** Every change of the document, before `onChange`. */
@@ -410,6 +462,7 @@ function EditorSurface({
   readOnly = false,
   room,
   showToolbar = false,
+  uploadDocumentId,
   uploadIssueId,
   uploadProjectId,
 }: EditorSurfaceProps) {
@@ -433,16 +486,18 @@ function EditorSurface({
   if (!(loadedRef.current || room) && typeof content === 'string') {
     loadedRef.current = { html: content };
   }
+  const [tooLong, setTooLong] = useState(false);
   /** Edited since then. */
   const touchedRef = useRef(false);
 
   // Capture the latest upload context in a ref so the paste/drop handlers
   // (created once at editor mount) always see fresh ids.
-  const uploadCtxRef = useRef<UploadContext>({
+  const uploadCtxRef = useRef<UploadContext>({});
+  uploadCtxRef.current = {
+    documentId: uploadDocumentId,
     issueId: uploadIssueId,
     projectId: uploadProjectId,
-  });
-  uploadCtxRef.current = { issueId: uploadIssueId, projectId: uploadProjectId };
+  };
 
   const imageInputRef = useRef<HTMLInputElement>(null);
   // Editor ref so the paste/drop handlers (captured at editor creation) can
@@ -495,7 +550,7 @@ function EditorSurface({
         // Handled from the DOM event below, which knows the item's position.
         onReadOnlyChecked: onTaskToggle ? () => true : undefined,
       }),
-      Image.configure({ inline: true }),
+      Image.configure({ allowBase64: true, inline: true }),
       Table.configure({ resizable: true }),
       TableRow,
       TableCell,
@@ -511,6 +566,7 @@ function EditorSurface({
       Details,
       DetailsSummary,
       EmbedNode,
+      UnsupportedNode,
       buildMentionExtension(USER_MENTION, mentionUsersRef, mentionUsers != null),
       buildMentionExtension(ISSUE_MENTION, mentionIssuesRef, mentionIssues != null),
       buildMentionExtension(PROJECT_MENTION, mentionProjectsRef, mentionProjects != null),
@@ -604,6 +660,7 @@ function EditorSurface({
         }
         return true;
       },
+      transformPastedHTML: html => fitPastedHtml(html, editorRef.current),
     },
     extensions,
     // Safe although Next renders on the server: `tiptap-editor.lazy.tsx` keeps
@@ -620,7 +677,9 @@ function EditorSurface({
       // (a trailing paragraph on focus), not an edit.
       if (ed.isEditable && transaction.docChanged) {
         touchedRef.current = true;
-        onChangeRef.current?.(ed.getHTML(), {
+        const html = ed.getHTML();
+        setTooLong(html.length > MAX_RICH_TEXT_LENGTH);
+        onChangeRef.current?.(html, {
           loaded: loadedRef.current,
           remote,
           synced: !!room,
@@ -656,11 +715,7 @@ function EditorSurface({
       return;
     }
     if (editor.getHTML() !== content && (!(editor.isFocused && touchedRef.current) || !content)) {
-      const { head } = editor.state.selection;
-      editor.commands.setContent(content, { emitUpdate: false });
-      if (editor.isFocused) {
-        editor.commands.setTextSelection(Math.min(head, editor.state.doc.content.size));
-      }
+      followContent(editor, content);
       loadedRef.current = { html: content };
       touchedRef.current = false;
     }
@@ -716,36 +771,6 @@ function EditorSurface({
     [editor],
   );
 
-  /**
-   * Insert an image from a file input — converts to a base64 data URL.
-   *
-   * ⚠️ Base64 images are stored inline in the issue description HTML, so large
-   * images will bloat DB records and sync payloads. Until server-side file
-   * storage is wired up (the `File` model exists in the schema), images are
-   * capped at 2 MB. Larger files are rejected with a toast.
-   */
-  const handleImageFile = useCallback(
-    (file: File) => {
-      const MAX_SIZE = 2 * 1024 * 1024; // 2 MB
-      if (!editor || !file.type.startsWith('image/')) {
-        return;
-      }
-      if (file.size > MAX_SIZE) {
-        toast.error(t('editor.imageTooLarge'));
-        return;
-      }
-      const reader = new FileReader();
-      reader.onload = e => {
-        const src = e.target?.result as string;
-        if (src) {
-          editor.chain().focus().setImage({ src }).run();
-        }
-      };
-      reader.readAsDataURL(file);
-    },
-    [editor, t],
-  );
-
   if (!editor) {
     return null;
   }
@@ -770,13 +795,13 @@ function EditorSurface({
             />
           </div>
           <input
-            accept="image/*"
+            accept={[...PASTE_IMAGE_TYPES].join()}
             aria-hidden="true"
             className="hidden"
             onChange={e => {
               const file = e.target.files?.[0];
               if (file) {
-                handleImageFile(file);
+                insertPastedImage(file, editorRef, uploadCtxRef.current);
               }
               // Reset so same file can be selected again
               e.target.value = '';
@@ -789,6 +814,11 @@ function EditorSurface({
       )}
 
       <EditorContent editor={editor} />
+      {tooLong && !readOnly && (
+        <p className="mt-1 text-xs text-danger-subtle-foreground" role="alert">
+          {t('editor.tooLong')}
+        </p>
+      )}
 
       <PromptDialog
         initialValue={linkTarget?.href ?? ''}
@@ -802,24 +832,21 @@ function EditorSurface({
   );
 }
 
-/** Top-level blocks in a form that compares across editor instances. */
-const blocksOf = (doc: Editor['state']['doc']) =>
-  doc.content.content.map(node => JSON.stringify(node.toJSON()));
-
-/** Earlier versions of my own blocks to remember; beyond that the oldest go. */
-const MAX_TRAIL = 5_000;
+/** For how long after opening a text it counts as typed in the room itself. */
+const JUST_OPENED_MS = 30_000;
 
 interface CollabView {
   /** For the plain editor. */
   content: Content;
-  focusAt: boolean | 'end' | number;
   /** One per editor instance. */
   key: number;
   /**
-   * `joining`: the stored text, not editable yet. `alone`: the same, editable,
-   * because the room cannot be reached. `live`: the room's document.
+   * `joining`: the stored text, usable from the start so that no key is lost.
+   * `alone`: the same once it is known that the room cannot be reached. `live`: the
+   * room's document. `outdated`: not editable, because that would delete what this
+   * version does not know.
    */
-  mode: 'alone' | 'joining' | 'live';
+  mode: 'alone' | 'joining' | 'live' | 'outdated';
   room?: CollabRoom;
 }
 
@@ -827,9 +854,9 @@ interface CollabView {
  * Collaborative editing that never puts the text at risk.
  *
  * What the user sees before the room has answered is the stored text in a plain
- * editor, never the still empty shared document. If the room stays out of reach
- * that editor becomes usable, and whatever was written in it is merged into the
- * room once it answers.
+ * editor, never the still empty shared document. It can be used at once, and
+ * whatever was written in it is merged into the room when that answers, be it in a
+ * moment or after an outage.
  */
 function CollabEditor({
   autofocus = false,
@@ -846,14 +873,12 @@ function CollabEditor({
   const [caret] = useState(pickCaretColor);
   const [view, setView] = useState<CollabView>({
     content,
-    focusAt: false,
     key: 0,
     mode: 'joining',
   });
   const [connected, setConnected] = useState(false);
   const connectedRef = useRef(false);
   const modeRef = useRef(view.mode);
-  const wrapperRef = useRef<HTMLDivElement>(null);
   const editorRef = useRef<Editor | null>(null);
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
@@ -865,21 +890,50 @@ function CollabEditor({
   const editedRef = useRef(false);
   /** Typed in the room's document while it was cut off, so saved on its own. */
   const cutOffEditsRef = useRef(false);
-  const trailRef = useRef(new Set<ProseMirrorNode>());
+  const historyRef = useRef(new BlockHistory());
+  /** The document at the last `onSaving`. */
+  const savingRef = useRef<string[] | null>(null);
+  /** For the editor that takes over. */
+  const caretRef = useRef<{ anchor: number; head: number } | 'end' | null>(
+    autofocus ? 'end' : null,
+  );
+  const openedAtRef = useRef(Date.now());
+  const connectionRef = useRef<CollabConnection | null>(null);
+  const saveNow = useCallback(() => connectionRef.current?.saveNow() ?? false, []);
 
-  const show = useCallback((next: Omit<CollabView, 'key'>) => {
-    modeRef.current = next.mode;
-    setView(prev => ({ ...next, key: prev.key + 1 }));
-  }, []);
-
-  /** Where the caret goes in the editor that takes over from the current one. */
-  const focusAfterSwap = useCallback((editor: Editor) => {
-    if (editor.isFocused) {
-      return editor.state.selection.head;
+  const placeCaret = useCallback((editor: Editor) => {
+    const place = caretRef.current;
+    if (place === null) {
+      return;
     }
-    // Clicked or opened for typing while the text was still locked.
-    return document.activeElement === wrapperRef.current ? 'end' : false;
+    caretRef.current = null;
+    const { doc, tr } = editor.state;
+    const at = (pos: number) => doc.resolve(Math.min(pos, doc.content.size));
+    editor.view.dispatch(
+      tr.setSelection(
+        place === 'end'
+          ? Selection.atEnd(doc)
+          : TextSelection.between(at(place.anchor), at(place.head)),
+      ),
+    );
+    editor.view.focus();
   }, []);
+
+  /**
+   * Puts another editor in the place of `editor`, with the caret where it was. All
+   * of it before the next key arrives: that would be lost, or land elsewhere.
+   */
+  const swap = useCallback(
+    (editor: Editor, next: Omit<CollabView, 'key'>, map: (pos: number) => number) => {
+      const { anchor, head } = editor.state.selection;
+      if (editor.isFocused) {
+        caretRef.current = { anchor: map(anchor), head: map(head) };
+      }
+      modeRef.current = next.mode;
+      flushSync(() => setView(prev => ({ ...next, key: prev.key + 1 })));
+    },
+    [],
+  );
 
   const enterRoom = useCallback(
     (room: CollabRoom, html: string | null): boolean => {
@@ -888,37 +942,47 @@ function CollabEditor({
       if (!editor || editor.isDestroyed || editor.view.composing) {
         return false;
       }
-      const fragment = collabFragment(room.doc);
       const { schema } = editor;
-      const stored =
-        html === null
-          ? yXmlFragmentToProseMirrorRootNode(fragment, schema)
-          : createDocument(html, schema);
+      const { doc: mine, selection } = editor.state;
+      const stored = html === null ? roomDocument(room, schema) : createDocument(html, schema);
       const theirs = blocksOf(stored);
+      const isEdited = editedRef.current;
       let next = stored;
-      if (editedRef.current) {
-        const mine = blocksOf(editor.state.doc);
-        const older = new Set([...trailRef.current].map(node => JSON.stringify(node.toJSON())));
-        const merged = mergeBlocks(baseRef.current ?? [], mine, theirs, older);
+      let blocks: MergedBlock[];
+      if (isEdited) {
+        blocks = mergeBlocks(baseRef.current ?? [], blocksOf(mine), theirs, {
+          ...historyRef.current.mergeOptions(),
+          caret: editor.isFocused ? selection.$head.index(0) : undefined,
+          mergeText:
+            Date.now() - openedAtRef.current < JUST_OPENED_MS ? mergeTyping(schema) : undefined,
+          occupied: occupiedBlocks(room),
+        });
         next = createDocument(
-          { content: merged.map(block => JSON.parse(block)), type: 'doc' },
+          { content: blocks.map(({ block }) => JSON.parse(block)), type: 'doc' },
           schema,
         );
+      } else {
+        blocks = followedBlocks(mine, stored);
       }
-      if (html || editedRef.current) {
-        room.doc.transact(() => prosemirrorToYXmlFragment(next, fragment));
+      if (html || isEdited) {
+        writeMerged(room, stored, next, blocks);
       }
-      baseRef.current = theirs;
-      show({ content: '', focusAt: focusAfterSwap(editor), mode: 'live', room });
-      if (editedRef.current) {
+      // What is only in the room so far may be lost with it. If it then is not in the
+      // stored text, that does not mean that somebody removed it.
+      const inRoom = new Set(theirs);
+      baseRef.current =
+        html === null ? (baseRef.current ?? []).filter(block => inRoom.has(block)) : theirs;
+      swap(editor, { content: '', mode: 'live', room }, pos => mapCaret(mine, next, blocks, pos));
+      if (isEdited) {
         onChangeRef.current?.(getHTMLFromFragment(next.content, schema), {
           remote: false,
+          saveNow,
           synced: true,
         });
       }
       return true;
     },
-    [focusAfterSwap, show],
+    [saveNow, swap],
   );
 
   const goAlone = useCallback(() => {
@@ -926,12 +990,8 @@ function CollabEditor({
       return;
     }
     modeRef.current = 'alone';
-    const wasWaiting = document.activeElement === wrapperRef.current;
-    // Same instance, now editable.
+    // The same instance.
     setView(prev => ({ ...prev, mode: 'alone' }));
-    if (wasWaiting) {
-      setTimeout(() => editorRef.current?.commands.focus('end'), 0);
-    }
   }, []);
 
   const reconnected = useCallback(() => {
@@ -942,8 +1002,8 @@ function CollabEditor({
     // The room has joined both sides now. What was saved meanwhile was merged
     // block by block, which is coarser, so the room's text has to replace it.
     cutOffEditsRef.current = false;
-    onChangeRef.current?.(editor.getHTML(), { remote: false, synced: true });
-  }, []);
+    onChangeRef.current?.(editor.getHTML(), { remote: false, saveNow, synced: true });
+  }, [saveNow]);
 
   const leaveRoom = useCallback(() => {
     cutOffEditsRef.current = false;
@@ -953,11 +1013,16 @@ function CollabEditor({
     }
     // The room may have lost any of it.
     editedRef.current = true;
-    show({ content: editor.getJSON(), focusAt: focusAfterSwap(editor), mode: 'alone' });
-  }, [focusAfterSwap, show]);
+    swap(editor, { content: editor.getJSON(), mode: 'alone' }, pos => pos);
+  }, [swap]);
 
   useEffect(() => {
     const connection = new CollabConnection({
+      hasText: () => editedRef.current,
+      isUnknown: types => {
+        const { current: editor } = editorRef;
+        return !!editor && !editor.isDestroyed && holdsUnknown(types, editor.schema);
+      },
       name: collabDocId,
       onConnected: (value, unsent) => {
         connectedRef.current = value;
@@ -968,13 +1033,29 @@ function CollabEditor({
         }
       },
       onLost: leaveRoom,
+      onOutdated: () => {
+        const editor = editorRef.current;
+        if (editor && !editor.isDestroyed) {
+          swap(editor, { content: editor.getJSON(), mode: 'outdated' }, pos => pos);
+        }
+      },
       onReady: enterRoom,
+      onSaved: () => {
+        baseRef.current = savingRef.current ?? baseRef.current;
+        savingRef.current = null;
+      },
+      onSaving: complete => {
+        const editor = editorRef.current;
+        savingRef.current =
+          complete && editor && !editor.isDestroyed ? blocksOf(editor.state.doc) : null;
+      },
       onUnreachable: goAlone,
       url,
     });
+    connectionRef.current = connection;
     connection.start();
     return () => connection.stop();
-  }, [collabDocId, enterRoom, goAlone, leaveRoom, reconnected, url]);
+  }, [collabDocId, enterRoom, goAlone, leaveRoom, reconnected, swap, url]);
 
   // The stored text changed while it is shown untouched.
   useEffect(() => {
@@ -984,9 +1065,7 @@ function CollabEditor({
     }
     loadedRef.current = content;
     if (editor && !editor.isDestroyed) {
-      const { head } = editor.state.selection;
-      editor.commands.setContent(content, { emitUpdate: false });
-      editor.commands.setTextSelection(Math.min(head, editor.state.doc.content.size));
+      followContent(editor, content);
       baseRef.current = blocksOf(editor.state.doc);
     }
   }, [content]);
@@ -997,37 +1076,22 @@ function CollabEditor({
     }
   }, [caret, name, view.room]);
 
-  // Hold the focus the text cannot take yet.
-  useEffect(() => {
-    if (autofocus) {
-      wrapperRef.current?.focus({ preventScroll: true });
-    }
-  }, [autofocus]);
-
-  const locked = view.mode === 'joining';
+  const locked = view.mode === 'outdated';
   const detached = view.mode === 'alone' || (view.mode === 'live' && !connected);
-  const notice = useDelayed(locked ? 'joining' : detached ? 'alone' : null, 1_500);
+  const notice = useDelayed(view.mode === 'joining' ? 'joining' : detached ? 'alone' : null, 1_500);
 
   return (
-    // biome-ignore lint/a11y/noStaticElementInteractions: holds the focus for the moment the text is locked, so that typing does not reach the page's shortcuts; the interactive element is the contenteditable inside
+    // biome-ignore lint/a11y/noStaticElementInteractions: only observes focus leaving; the interactive element is the contenteditable inside
     <div
-      className="outline-none"
       onBlur={e => {
         if (hasLeft(e)) {
           onBlur?.();
         }
       }}
-      onKeyDown={e => {
-        if (e.target === wrapperRef.current && e.key !== 'Escape' && e.key !== 'Tab') {
-          e.stopPropagation();
-        }
-      }}
-      ref={wrapperRef}
-      tabIndex={-1}
     >
       <EditorSurface
         {...rest}
-        autofocus={view.focusAt}
+        autofocus={false}
         caretUser={{ ...caret, name }}
         content={view.content}
         key={view.key}
@@ -1039,29 +1103,27 @@ function CollabEditor({
           if (view.mode === 'live' && !change.remote && !connectedRef.current) {
             cutOffEditsRef.current = true;
           }
+          const isSynced = view.mode === 'live' && connectedRef.current;
           onChangeRef.current?.(html, {
             remote: change.remote,
-            synced: view.mode === 'live' && connectedRef.current,
+            saveNow: isSynced ? saveNow : undefined,
+            synced: isSynced,
           });
         }}
         onEditor={editor => {
           editorRef.current = editor;
           baseRef.current ??= blocksOf(editor.state.doc);
+          historyRef.current.note(editor.state.doc, false);
+          placeCaret(editor);
         }}
-        onTransaction={editor => {
-          const trail = trailRef.current;
-          editor.state.doc.forEach(node => {
-            trail.add(node);
-          });
-          for (const oldest of trail) {
-            if (trail.size <= MAX_TRAIL) {
-              break;
-            }
-            trail.delete(oldest);
-          }
-        }}
+        onTransaction={(editor, remote) => historyRef.current.note(editor.state.doc, !remote)}
         room={view.room}
       />
+      {view.mode === 'outdated' && (
+        <p className="mt-1 text-xs text-danger-subtle-foreground" role="alert">
+          {t('editor.collab.outdated')}
+        </p>
+      )}
       {notice && (
         <p className="mt-1 text-xs text-muted-foreground" role="status">
           {t(notice === 'joining' ? 'editor.collab.joining' : 'editor.collab.alone')}

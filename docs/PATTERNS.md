@@ -641,7 +641,7 @@ const handleUpdate = useCallback((id, patch) => {
 - Wrap page components with `observer()` from `mobx-react-lite` so they re-render on store changes
 - In an `observer`, compute derived data directly in render, or key a `useMemo` on the store's computed `all` (for example `[teamStore.all]`). **Never key on `pool.size`**: an update, a rename or an archive replaces an entry without changing the size, so the memo goes stale.
 - Use `useStore()` to access the `RootStore` from context — never import `getRootStore()` directly in components
-- `TransactionQueue` instances share a singleton in-memory FIFO backed by an IndexedDB `pendingTransactions` table. The `new TransactionQueue()` per component mount with `useMemo(() => new TransactionQueue(), [])` convention still holds — every instance enqueues into the shared queue. Pending transactions persist across page reloads. Each persisted row is stamped with the `orgId`/`userId` of the session that enqueued it; `SyncProvider` calls `TransactionQueue.setActiveSession({orgId, userId})` with the session the server rendered the page for, and `TransactionQueue.hydrate(session)` loads only that session's rows. Another user's rows are deleted; the same user's rows for another workspace are kept until they return to it (a deliberate workspace switch discards them, after the UI warns). Rows also name the tab that sends them (`tabId`, kept alive by a Web Lock): a tab takes over only rows whose tab has closed, so no write is sent twice. Tabs announce themselves on a `BroadcastChannel` and watch each other's locks, so a closed tab's writes go out from any tab still open, without a reload. An `UNAUTHENTICATED` answer never drops a write: it stays at the head until the session is renewed or the same user signs in again. Callbacks (`onSuccess`/`onError`) live in-memory only and don't survive reload — rehydrated transactions fire fire-and-forget and reconcile via the WebSocket SyncAction stream; one the server refuses goes to the default error handler `SyncProvider` registers, with its variables.
+- `TransactionQueue` instances share a singleton in-memory FIFO backed by an IndexedDB `pendingTransactions` table. The `new TransactionQueue()` per component mount with `useMemo(() => new TransactionQueue(), [])` convention still holds — every instance enqueues into the shared queue. Pending transactions persist across page reloads; until IndexedDB has a write it is also in `localStorage`, because a page that is closing cannot finish an IndexedDB write. Each persisted row is stamped with the `orgId`/`userId` of the session that enqueued it; `SyncProvider` calls `TransactionQueue.setActiveSession({orgId, userId})` with the session the server rendered the page for, and `TransactionQueue.hydrate(session)` loads only that session's rows. Another user's rows are deleted; the same user's rows for another workspace are kept until they return to it (a deliberate workspace switch discards them, after the UI warns). Rows also name the tab that sends them (`tabId`, kept alive by a Web Lock): a tab takes over only rows whose tab has closed, so no write is sent twice. Tabs announce themselves on a `BroadcastChannel` and watch each other's locks, so a closed tab's writes go out from any tab still open, without a reload. An `UNAUTHENTICATED` answer never drops a write: it stays at the head until the session is renewed or the same user signs in again. Callbacks (`onSuccess`/`onError`) live in-memory only and don't survive reload — rehydrated transactions fire fire-and-forget and reconcile via the WebSocket SyncAction stream; one the server refuses goes to the default error handler `SyncProvider` registers, with its variables.
 - **An optimistic row is created under its final id.** Generate the UUID on the client, use it for the store row and as `input.id`, so writes queued before the server answers have a row to land on. Never use a placeholder id. An issue without a number yet is recognised with `isUnsavedIdentifier(identifier)`. When a create is refused, the queue drops every write to that row and folds their fields into the create's `input`, which `onError(err, variables)` receives; `reportRejectedCreate` offers it back to the user.
 - **A rollback restores only the fields it changed** (`priorValues`), never the whole snapshot: other changes, including the issue's number, may have arrived since the write was queued.
 - The frontend still does **not** use Apollo Client — mutations are plain template strings passed to `txQueue.enqueue()`
@@ -1530,7 +1530,7 @@ The `TipTapEditor` component (`src/components/editor/tiptap-editor.tsx`) is used
 
 - Extensions: StarterKit, Highlight, TaskList, Table, CodeBlockLowlight, Image, Mention, `SlashCommands`, `MermaidNode`, `EmbedNode` (YouTube / Loom / generic), `DetailsNode` (collapsible sections)
 - `mentionUsers` prop feeds the `MentionList` suggestion component
-- Image upload: toolbar button → `POST /api/upload` → `File` row → URL inserted as an image node. File attachments use the same flow via `file-attachments.tsx`. The route goes by the file's first bytes (`sniffFileType`), not its name or declared type: a mismatch is refused with `code: 'CONTENT_MISMATCH'`, which clients word through `uploadErrorMessage`.
+- Image upload: toolbar button, paste and drop (§45) → `POST /api/upload` → `File` row → URL inserted as an image node. File attachments use the same flow via `file-attachments.tsx`. The route goes by the file's first bytes (`sniffFileType`), not its name or declared type: a mismatch is refused with `code: 'CONTENT_MISMATCH'`, which clients word through `uploadErrorMessage`.
 - Slash commands are wired via the `SlashCommands` extension; the popup is driven by `slash-command-list.tsx`; items are filtered on the translated titles the menu shows
 - The slash menu and every mention flavour share `suggestion-popup.ts`, which mounts the popup inside the enclosing `<dialog>` when there is one: a modal dialog is in the browser's top layer and makes `document.body` children inert
 - `onBlur` means focus left the whole editor. It does not fire for moves to the toolbar, link dialog or embed/diagram inputs, nor when the window loses focus (native file chooser). A caller that saves on blur must also save on window `blur`, as `IssueDetailContent` does. A node view that unmounts its focused control must call `editor.commands.focus()`, or the editor never sees itself being left
@@ -1800,29 +1800,50 @@ Reference: `src/server/services/project.service.ts`, `src/server/graphql/resolve
 
 The TipTap editor accepts pasted/dropped image blobs via ProseMirror's
 `editorProps.handlePaste` / `handleDrop` hooks. The wrinkle: `/api/uploads`
-only serves files whose `File` row is attached to a parent issue/project the
-caller can see (`FileService.findByKeyInOrg`). Posting to `/api/upload`
-without a parent creates an orphan `File` row whose URL 404s for everyone.
+only serves files that belong to an issue, project or document the caller can
+see (`FileService.findByKeyInOrg`). Posting to `/api/upload` without a parent
+creates an orphan `File` row whose URL 404s for everyone.
 
-To avoid the orphan trap, the editor accepts two optional props:
+To avoid the orphan trap, the editor accepts three optional props:
 
 ```ts
 <TipTapEditor
   uploadIssueId={issue.id}    // or
-  uploadProjectId={project.id}
+  uploadProjectId={project.id} // or
+  uploadDocumentId={document.id}
 />
 ```
+
+A `File` has no document column. The key names the document instead
+(`doc-<document id>-<file id>.png`, minted by the server), so whoever may read
+the document may read its images and whoever may edit it may add some. Do not
+send the document's project as the parent: a team document would then show its
+images to people outside the team, and one without a project had no parent at all.
 
 `insertPastedImage(file, editorRef, ctx)` branches:
 
 - **With parent context**: POST to `/api/upload` as multipart, append
-  `issueId` / `projectId` to the form, insert the returned CDN URL.
-- **Without parent context**: read the blob as a base64 data URL and embed
-  inline (same fallback as the toolbar button, capped at 2 MB).
+  `issueId` / `projectId` / `documentId` to the form, insert the returned URL.
+- **Without parent context**, or when the upload failed: embed it as a base64 data
+  URL, but only if the text then still fits into `MAX_RICH_TEXT_LENGTH`
+  (`src/lib/rich-text-limit.ts`, 100,000 characters). Otherwise a toast refuses it.
+  A text that is too long can never be saved, so nothing may make it so silently;
+  the editor shows an alert when it happens anyway.
+
+`Image` needs `allowBase64: true` for this: without it the parser drops stored
+`data:` images, and the next save deletes them.
+
+### What the editor does not know
+
+Parsing HTML into a schema skips what the schema has no rule for, and saving then
+deletes it. `unsupported-schema.ts` catches players, frames, canvases and unknown
+`data-type` elements and carries their HTML along, encoded, in
+`<div data-type="unsupported" data-html="…">`; the editor shows a placeholder and
+never renders that HTML. Pasted web pages lose such elements instead.
 
 The upload context is captured in a ref so the paste handler — created once
 at editor mount — always sees fresh ids. Currently threaded through
-`IssueDetailPanel` description editor and `CommentComposer`; other call
+`IssueDetailPanel` description editor, `CommentComposer` and the document editor; other call
 sites (ProjectUpdate / InitiativeUpdate composers) get the inline fallback.
 
 Reference: `src/components/editor/tiptap-editor.tsx`, `src/app/api/upload/route.ts`, `src/server/services/file.service.ts`.
@@ -2182,15 +2203,45 @@ shows or saves one. It goes through three modes:
 
 | Mode | Shown | Editable |
 | --- | --- | --- |
-| `joining` | the stored HTML in a plain editor | no |
+| `joining` | the stored HTML in a plain editor | yes, so that no key is lost |
 | `alone` | the same editor, with a notice, when the room does not answer within 4s, or at once when offline | yes |
 | `live` | the room's document | yes |
+| `outdated` | the last text, with an alert to reload: the room holds a node or mark this version does not know, and y-tiptap deletes those | no |
 
-Joining is retried all along. On success, whatever was written while alone is
-merged into the room (`mergeBlocks` in `src/lib/rich-text-merge.ts`, a three-way
-merge per top-level block that keeps both versions of a block both sides
-rewrote). The shared document is filled or merged **before** the live editor
-mounts.
+Joining is retried all along. On success, whatever was written meanwhile is
+merged into the room, and the live editor takes over in one synchronous step
+(`flushSync`), caret included: a key pressed in between would be lost.
+
+### Merging
+
+`mergeBlocks` / `mergeHtml` (`src/lib/rich-text-merge.ts`) merge three ways, block
+by block. Lists, quotes and tables both sides changed are merged inside, item by
+item and cell by cell; a paragraph both sides rewrote stays in both versions.
+Only in the first 30 seconds after opening does a change go *into* the other
+version (`mergeTyping`), as it would have in the room. `room-merge.ts` holds what
+the editor adds:
+
+- **Whose text it is** (`BlockHistory`). My copy of a paragraph somebody else wrote
+  is not my opinion: if the room has another version, that one wins.
+- **What it started from.** The base moves on only when the text is in the HTML
+  column, which the server announces (`COLLAB_SAVING`, `COLLAB_SAVED`). Text that
+  is only in the room is lost with it, and a base that had it would read that loss
+  as a deletion. A client with unsent edits skips that round.
+- **One after another.** Clients that come back bring each other's text along, so
+  they ask for a turn (`COLLAB_MERGE_REQUEST`); two at once would add it twice.
+- **The caret** is mapped by block and letter (`mapCaret`), never by position, and
+  only changed blocks are written to the Yjs document (`writeMerged`), so that
+  colleagues typing in the others are not disturbed.
+
+`rich-text-merge.fuzz.test.ts` plays random edits, lost rooms and rejoining people;
+run it with `FUZZ_ROUNDS=4000` after touching any of this.
+
+### Patched `@tiptap/y-tiptap`
+
+`.yarn/patches/` fixes its caret recovery: after a structural change by somebody
+else it looks for the caret's paragraph by content, and an empty line is taken for
+any other empty line. The patch leaves the caret alone while what it is attached to
+still exists. 3.3.3 does not fix this; `live-caret.test.tsx` fails without it.
 
 ### Cold-start seeding
 
@@ -2216,6 +2267,7 @@ not the Yjs state, so text that only reached the state is lost to everybody but
 the editor. Three writers keep the column up to date:
 
 1. **The Yjs server** (`server.ts`, `save-text.ts`) for text the room holds: 5s
+   (documents, which have no webhooks and readers who only see saved text: 1s)
    after the last edit, at most 60s after the first, and when the room empties
    (after a second, for the leaving client's own save). The document stays in
    memory until its text is saved. It writes in the name of the last editor and
@@ -2242,13 +2294,17 @@ On the client, `onChange(html, change)` says what to do with an edit:
 - `change.synced === false`: the room does not have it. Send what it started from
   along (`descriptionBase` / `contentBase`, see `useUnsyncedBase`) and the server
   merges under the row lock instead of overwriting.
-- A save of text the live document has replaces what is stored, but only while it
-  is fresh. `TransactionQueue` adds its `lateInput` (the base) once the write is
+- `change.synced === true`: the server saves it. A client does not do that itself: it
+  cannot know what else has been stored. To have it at once (leaving a description),
+  call `change.saveNow()`; it is false when the server may lack part of the text, and
+  then the client saves.
+- Such a save of text the live document has (that, or once after saves of its own)
+  replaces what is stored, but only while it is fresh. `TransactionQueue` adds its `lateInput` (the base) once the write is
   more than 5s old, so one replayed after hours offline is merged, not written
   over newer work. Without collaboration every save carries its base.
 
-Known limit: HTML saved past a room that is live for others is overwritten when
-one of them saves on blur. The Yjs server's own save merges it instead.
+Known limit: HTML saved past a room that is live for others does not appear in it
+until everybody has left. The Yjs server's saves merge it, so it stays stored.
 
 ### Feature flag
 

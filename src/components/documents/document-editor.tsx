@@ -154,8 +154,10 @@ export const DocumentEditor = observer(function DocumentEditor({
       if (change.remote && !saveQueue.hasPending('content')) {
         return;
       }
-      contentBase.note(change, documentStore.findById(documentId)?.content ?? '');
-      saveQueue.schedule('content', html);
+      const stored = documentStore.findById(documentId)?.content ?? '';
+      if (contentBase.note(change, stored) || saveQueue.hasPending('content')) {
+        saveQueue.schedule('content', html);
+      }
     },
     [contentBase, documentId, documentStore, saveQueue],
   );
@@ -422,7 +424,7 @@ export const DocumentEditor = observer(function DocumentEditor({
               placeholder={t('documents.startWriting')}
               readOnly={readOnly}
               showToolbar
-              uploadProjectId={doc.projectId ?? undefined}
+              uploadDocumentId={documentId}
             />
           </div>
         </div>

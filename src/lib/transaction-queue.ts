@@ -296,6 +296,11 @@ export class TransactionQueue {
     if (!session) {
       return;
     }
+    for (const tx of readHandovers()) {
+      if (belongsTo(tx, session)) {
+        dropHandover(tx.id);
+      }
+    }
     try {
       await db.pendingTransactions
         .where('[orgId+userId]')
@@ -321,13 +326,11 @@ export class TransactionQueue {
     let mine: DBPendingTransaction[];
     let foreign: DBPendingTransaction[];
     try {
-      [mine, foreign] = await Promise.all([
-        claimRows(session),
-        db.pendingTransactions
-          .where('[orgId+userId]')
-          .notEqual([session.orgId, session.userId])
-          .toArray(),
-      ]);
+      mine = await claimRows(session);
+      foreign = await db.pendingTransactions
+        .where('[orgId+userId]')
+        .notEqual([session.orgId, session.userId])
+        .toArray();
     } catch (err) {
       log.warn('Hydrate failed', err);
       return;
@@ -463,10 +466,13 @@ async function claimRows(session: ActiveSession): Promise<DBPendingTransaction[]
       .sortBy('createdAt');
   const locks = webLocks();
   if (!locks) {
+    await finishHandovers();
     return read();
   }
   await registerTab();
   const claim = async (): Promise<DBPendingTransaction[]> => {
+    // Under the lock too: a slower tab would store again what this one has sent.
+    await finishHandovers();
     const { held = [] } = await locks.query();
     // A tab holds its own lock exclusively; the ones watching it, shared.
     const open = new Set(held.filter(l => l.mode === 'exclusive').map(l => l.name));
@@ -545,9 +551,64 @@ async function dropWritesTo(rejected: Transaction): Promise<void> {
   await Promise.all(settled);
 }
 
+/**
+ * A page that is closed or reloaded does not get to finish an IndexedDB write, and
+ * leaving is when the last edit is saved. So each write is also here, which is
+ * synchronous, until IndexedDB has it.
+ */
+const HANDOVER_PREFIX = 'bilinear:queue-write:';
+
+function handOver(tx: Transaction): void {
+  try {
+    localStorage.setItem(HANDOVER_PREFIX + tx.id, JSON.stringify(tx));
+  } catch {
+    // Full or not available: IndexedDB alone, as good as it gets.
+  }
+}
+
+function dropHandover(id: string): void {
+  try {
+    localStorage.removeItem(HANDOVER_PREFIX + id);
+  } catch {
+    // Not available, so there is nothing to remove.
+  }
+}
+
+function readHandovers(): Transaction[] {
+  const found: Transaction[] = [];
+  try {
+    for (const key of Object.keys(localStorage)) {
+      if (key.startsWith(HANDOVER_PREFIX)) {
+        found.push(JSON.parse(localStorage.getItem(key) ?? '') as Transaction);
+      }
+    }
+  } catch (err) {
+    log.warn('Reading unfinished writes failed', err);
+  }
+  return found;
+}
+
+/** Stores what closed tabs could not. A tab that is open finishes its own. */
+async function finishHandovers(): Promise<void> {
+  const left = readHandovers().filter(tx => !queue.some(own => own.id === tx.id));
+  if (left.length === 0) {
+    return;
+  }
+  const { held = [] } = (await webLocks()?.query()) ?? {};
+  const open = new Set(held.filter(l => l.mode === 'exclusive').map(l => l.name));
+  for (const tx of left) {
+    if (!(tx.tabId && open.has(TAB_LOCK_PREFIX + tx.tabId))) {
+      await db.pendingTransactions.put(tx);
+      dropHandover(tx.id);
+    }
+  }
+}
+
 async function persist(tx: Transaction): Promise<void> {
+  handOver(tx);
   try {
     await db.pendingTransactions.put(tx);
+    dropHandover(tx.id);
   } catch (err) {
     // If IndexedDB is unavailable (private browsing quota, schema mismatch),
     // fall through and process from memory only. Reload-survival is lost but
@@ -557,6 +618,7 @@ async function persist(tx: Transaction): Promise<void> {
 }
 
 async function unpersist(id: string): Promise<void> {
+  dropHandover(id);
   try {
     await db.pendingTransactions.delete(id);
   } catch (err) {

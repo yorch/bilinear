@@ -91,6 +91,7 @@ const NODE_VALUES: Record<string, string> = {
   mention: 'id',
   mermaid: 'code',
   projectMention: 'id',
+  unsupported: 'html',
 };
 
 function readDoc(doc: Y.Doc): Fingerprint {
@@ -188,6 +189,8 @@ function readHtml(html: string | null | undefined): Fingerprint {
       out.addValue('code', attrs.get('data-code'));
     } else if (type === 'embed') {
       out.addValue('url', attrs.get('data-url'));
+    } else if (type === 'unsupported') {
+      out.addValue('html', attrs.get('data-html'));
     } else if (tag === 'li' && attrs.get('data-checked') === 'true') {
       out.addText('[x]');
     }

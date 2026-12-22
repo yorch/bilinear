@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import type { Editor } from '@tiptap/react';
 import type { ComponentProps } from 'react';
 import { describe, expect, it, vi } from 'vitest';
+import { toast } from '@/lib/toast';
 import { suggestionPopupHost } from './suggestion-popup';
 import { TipTapEditor } from './tiptap-editor';
 
@@ -209,5 +210,84 @@ describe('TipTapEditor on a slow first render', () => {
       getHTML.mockRestore();
       getter.mockRestore();
     }
+  });
+});
+
+describe('what the editor cannot show or save', () => {
+  const instance = (el: HTMLElement) => (el as HTMLElement & { editor: Editor }).editor;
+  const saved = (onChange: ReturnType<typeof vi.fn>) => onChange.mock.lastCall?.[0] as string;
+  const type = (el: HTMLElement) =>
+    act(() => {
+      instance(el).view.dispatch(instance(el).state.tr.insertText('x', 1));
+    });
+  const image = (size: number) => new File([new Uint8Array(size)], 'a.png', { type: 'image/png' });
+  const pasteImage = (el: HTMLElement, file: File) => {
+    const event = new Event('paste', { bubbles: true, cancelable: true });
+    Object.assign(event, {
+      clipboardData: {
+        getData: () => '',
+        items: [{ getAsFile: () => file, kind: 'file', type: file.type }],
+        types: ['Files'],
+      },
+    });
+    act(() => void el.dispatchEvent(event));
+  };
+
+  it('survives a save', async () => {
+    const onChange = vi.fn();
+    const frame = '<iframe src="https://example.com/a"></iframe>';
+    const chip = '<div data-type="chart" data-id="7"></div>';
+    const png = 'data:image/png;base64,AAAA';
+    const el = await renderEditor({
+      content: `<p>a</p>${frame}${chip}<p><img src="${png}"></p>`,
+      onChange,
+    });
+    expect(el.querySelector('iframe')).toBeNull();
+    type(el);
+    const kept = (html: string) =>
+      Array.from(html.matchAll(/data-html="([^"]*)"/g), match => decodeURIComponent(match[1]));
+    expect(kept(saved(onChange))).toEqual([frame, chip]);
+    expect(saved(onChange)).toContain(png);
+    // Also the next time.
+    act(() => {
+      instance(el).commands.setContent(saved(onChange));
+    });
+    type(el);
+    expect(kept(saved(onChange))).toEqual([frame, chip]);
+  });
+
+  it('goes to the server if it is an image in a document, whatever the size', async () => {
+    const upload = vi.fn(
+      async (_url: string, _init: { body: FormData }) =>
+        new Response(JSON.stringify({ url: '/api/uploads/doc-d1-1.png' })),
+    );
+    vi.stubGlobal('fetch', upload);
+    const onChange = vi.fn();
+    const el = await renderEditor({ content: '<p>a</p>', onChange, uploadDocumentId: 'd1' });
+    pasteImage(el, image(500_000));
+    await waitFor(() => expect(saved(onChange)).toContain('src="/api/uploads/doc-d1-1.png"'));
+    expect([...upload.mock.calls[0][1].body.keys()]).toEqual(['file', 'documentId']);
+    vi.unstubAllGlobals();
+  });
+
+  it('is an image that makes the text too long to save, and is refused', async () => {
+    const error = vi.spyOn(toast, 'error').mockImplementation(() => '');
+    const onChange = vi.fn();
+    const el = await renderEditor({ content: '<p>a</p>', onChange });
+    pasteImage(el, image(80_000));
+    await waitFor(() => expect(error).toHaveBeenCalledWith('editor.imageTooLarge'));
+    expect(onChange).not.toHaveBeenCalled();
+    pasteImage(el, image(1_000));
+    await waitFor(() => expect(saved(onChange)).toContain('data:image/png'));
+    error.mockRestore();
+  });
+
+  it('is a text that got too long, which it says', async () => {
+    const el = await renderEditor({ content: `<p>${'a'.repeat(99_990)}</p>` });
+    expect(screen.queryByRole('alert')).toBeNull();
+    act(() => {
+      instance(el).view.dispatch(instance(el).state.tr.insertText('b'.repeat(20), 1));
+    });
+    expect(screen.getByRole('alert')).toHaveTextContent('editor.tooLong');
   });
 });

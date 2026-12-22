@@ -890,7 +890,8 @@
   "editor": {
     "collab": {
       "alone": "Live editing is out of reach right now. You can keep writing: your text is saved and merged with other people's changes later.",
-      "joining": "Connecting to the live document…"
+      "joining": "Connecting to the live document…",
+      "outdated": "Somebody is editing this text with a newer version of the app. Reload the page to keep editing."
     },
     "detailsSummary": "Summary",
     "embed": {
@@ -900,7 +901,7 @@
       "urlLabel": "Embed URL (YouTube or Loom)",
       "videoTitle": "Embedded video"
     },
-    "imageTooLarge": "Image is too large (2 MB max)",
+    "imageTooLarge": "Image is too large to be added here. In a saved issue or document, larger ones can be added.",
     "imageUploadFailed": "Image upload failed",
     "linkPrompt": "URL",
     "mermaid": {
@@ -976,6 +977,7 @@
       "label": "Table controls",
       "toggleHeader": "Toggle header"
     },
+    "tooLong": "This text is too long to be saved. Shorten it, or remove a pasted image.",
     "toolbar": {
       "blockquote": "Blockquote",
       "bold": "Bold",
@@ -994,7 +996,8 @@
       "strikethrough": "Strikethrough",
       "taskList": "Task list",
       "underline": "Underline"
-    }
+    },
+    "unsupported": "This content cannot be shown here. It is kept as it is."
   },
   "email": {
     "assignment": {
@@ -1056,7 +1059,7 @@
     "teamNotFoundTitle": "Team not found",
     "tryAgain": "Try again",
     "unexpectedErrorDetail": "The page hit an unexpected error. Try again — if it keeps happening, reload or come back in a minute.",
-    "uploadContentMismatch": "This file isn’t what its name says. Use a real PNG, JPEG, GIF or WebP image, or a PDF.",
+    "uploadContentMismatch": "This file’s contents don’t match its name. Export it again or choose another file.",
     "workspaceNotFoundDetail": "The page you followed doesn't exist here, or it was moved or deleted.",
     "workspaceNotFoundTitle": "Page not found in this workspace"
   },
@@ -2263,7 +2266,8 @@
           "ssoEnforced": "Enforce SSO",
           "triggerConfig": "trigger settings",
           "triggerType": "trigger"
-        }
+        },
+        "unset": "not set"
       },
       "exportCsv": "Export CSV",
       "exportError": "Failed to export the audit log",

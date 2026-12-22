@@ -284,6 +284,60 @@ Dates use the order of the locale ("23 dic").
 - **Uploads go by content.** png/jpg/gif/webp/pdf are checked by signature and stored under their real type. SVG is not checked (always served as a download).
 - Smaller: invitation limit names the real number; Redeliver fits, reports the outcome, no skeleton flash; suspension reason wraps and is capped at 500; AI model names at 100; AI limit has its own message; audit log says what changed for SAML and rules, names the impersonating admin and refused actions, SCIM roster rows carry the team name; deleted teams not counted on the tenant page.
 
+### Retest: coming back together, caret, images
+
+- **Merging per item, with an owner.** Text that comes back to a room was merged by
+  top-level block and counted everything on the screen as this person's. Two people
+  ticking boxes doubled the list; a colleague's paragraph was doubled when only an
+  older version of it was on my screen. Now lists, quotes and tables merge inside
+  (`rich-text-merge.ts`), a copy I never typed in gives way to the room's version
+  (`BlockHistory`), returning clients merge one after another (server hands out
+  turns), and the base moves on when the server says the HTML column has the text.
+  Trap: not earlier. Text that is only in the room is lost with it, and a base that
+  had it would read the loss as a deletion.
+- **The caret** is mapped by paragraph and letter, not by number, and the live editor
+  replaces the plain one in one synchronous step. With `setTimeout` focus a key was
+  lost in between, or landed in somebody else's paragraph.
+- **Typing works from the first moment.** The text used to be locked until the room
+  answered, which swallowed keys. It is usable at once; what was typed goes into the
+  room when it answers. In the first 30 s it goes into the room's version of the same
+  paragraph; later both versions stay.
+- **`@tiptap/y-tiptap` 3.0.12 is patched** (`.yarn/patches`): a colleague's Enter moved
+  my caret from my empty line to theirs. 3.3.3 has the same fault. Drop the patch only
+  if `live-caret.test.tsx` passes without it.
+- **Images.** `data:` images were dropped on load and deleted by the next save
+  (`allowBase64`). Documents had no upload parent, so theirs were inline; they are
+  uploaded now, the key names the document (`doc-<id>-…`), no migration. Inline is left
+  for unsaved texts and failed uploads, only while the text stays under 100,000
+  characters.
+- **Content the editor does not know** (an iframe from the API) stays as a placeholder
+  instead of being deleted. A room with nodes from a newer version locks an older tab
+  with a request to reload.
+- **A line somebody is writing is never replaced by an older copy of it.** With three
+  people a stale screen could take a colleague's line for its own earlier text and drop
+  it, drop my just begun line because the stored text once had the same letters, or
+  take a new line "c" for the start of an outdated "c170 …". Carets are announced later
+  than the text, so a block also counts as occupied where its writer last added something.
+  Trap: the fuzz's random generator had overflowed into short cycles and missed this.
+- **Leaving the page keeps the last edit.** The save made on reload or close went
+  through IndexedDB, which a closing page never finishes; the queue now also keeps each
+  write in localStorage until IndexedDB has it. Documents no longer save live text from
+  the client: that overwrote what others had stored in the meantime. The server saves
+  documents after 1 s of quiet (issues: 5 s) so read-only viewers still see edits soon.
+
+Trap for tests: HTML loses the spaces at the end of a paragraph, so a restored line may
+differ from the same line on the screen by just that. The merge must still keep one of
+the two; the fuzz now trims at random.
+
+**From the review of it**
+- Merging HTML nested without end took cubic time (7.5 KB froze the server for 49 s). Beyond 16 levels blocks merge whole.
+- Leaving a description in a live room asks the Yjs server to save (`COLLAB_SAVE_REQUEST`) instead of writing the HTML itself: only the server knows which stored text is its own.
+- The record of who typed what is limited by size, not by node count: each key in a long list is a new version of the whole list.
+
+### Retest: offline preload
+
+- A preload has to use the same `import()` expression as the component: each one is compiled to its own loader with its own chunks, so the editor was never fetched ahead and opening an issue offline crashed in a fresh browser. One loader per module in `src/lib/lazy-chunks.ts`; a test forbids a second. "Try again" reloads the page after a failed chunk, because React keeps the failure.
+
 ---
 
 ## Recently shipped (2026-12-22, fixes from the browser validation)
