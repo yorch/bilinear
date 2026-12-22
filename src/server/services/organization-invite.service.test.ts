@@ -189,6 +189,17 @@ describe('OrganizationInviteService.create', () => {
       TooManyInvitesError,
     );
   });
+
+  it('names the limit that applies to the workspace, not the default', async () => {
+    prisma.organizationInvite.count.mockResolvedValue(1);
+    const limited = new OrganizationInviteService(
+      prisma as never,
+      { getInt: async () => 1 } as never,
+    );
+    await expect(limited.create({ ...OWNER, email: 'a@b.com', role: 'member' })).rejects.toThrow(
+      'at most 1 pending invitation.',
+    );
+  });
 });
 
 describe('OrganizationInviteService.accept', () => {

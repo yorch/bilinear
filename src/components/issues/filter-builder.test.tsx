@@ -140,3 +140,24 @@ describe('AddFilterForm field changes', () => {
     expect(screen.getByText('issues.estimate')).toBeTruthy();
   });
 });
+
+describe('FilterBuilder focus', () => {
+  it('goes into the form on open and back to the button on Cancel', () => {
+    render(<FilterBuilder {...base} filterSet={{ composition: 'and', conditions: [] }} />);
+    fireEvent.click(screen.getByRole('button', { name: 'issues.filter' }));
+    expect(screen.getByRole('button', { name: 'issues.status' })).toHaveFocus();
+    const cancel = screen.getByRole('button', { name: 'common.cancel' });
+    cancel.focus();
+    fireEvent.click(cancel);
+    expect(screen.getByRole('button', { name: 'issues.filter' })).toHaveFocus();
+  });
+
+  it('returns to the condition that was edited', () => {
+    render(
+      <FilterBuilder {...base} filterSet={set({ field: 'priority', operator: 'eq', value: 1 })} />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'issues.editFilter' }));
+    fireEvent.keyDown(document.activeElement as Element, { key: 'Escape' });
+    expect(screen.getByRole('button', { name: 'issues.editFilter' })).toHaveFocus();
+  });
+});

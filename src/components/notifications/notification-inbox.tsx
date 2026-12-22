@@ -234,7 +234,7 @@ const NotificationItem = observer(function NotificationItem({
         {target ? (
           <Link
             className="mt-0.5 flex min-w-0 items-baseline gap-2 text-sm hover:underline"
-            data-inbox-link
+            data-inbox-link={id}
             href={target.href}
             // Following the notification is reading it. Without this the row
             // stayed unread after the user had opened the issue, and they had
@@ -367,6 +367,9 @@ const NotificationItem = observer(function NotificationItem({
 
 /** Which slice of the inbox the list is showing. */
 type InboxTab = 'all' | 'snoozed' | 'unread';
+
+/** Where the visitor left the inbox, so that J and K go on from there on return. */
+let lastOpened: { id: string; index: number } | null = null;
 
 export const NotificationInbox = observer(function NotificationInbox() {
   const store = useStore();
@@ -577,8 +580,23 @@ export const NotificationInbox = observer(function NotificationInbox() {
   const moveFocus = (step: 1 | -1) => {
     const links = [...(listRef.current?.querySelectorAll<HTMLElement>('[data-inbox-link]') ?? [])];
     const at = links.indexOf(document.activeElement as HTMLElement);
-    const next = at === -1 ? (step === 1 ? 0 : links.length - 1) : at + step;
-    links[next]?.focus();
+    let next = at === -1 ? (step === 1 ? 0 : links.length - 1) : at + step;
+    if (at === -1 && lastOpened) {
+      // A row that was opened is read now, so it has usually left its place to
+      // the row that came after it.
+      const { id, index } = lastOpened;
+      const stayed = links[index]?.dataset.inboxLink === id;
+      next = Math.min(step === 1 && !stayed ? index : index + step, links.length - 1);
+      lastOpened = null;
+    }
+    links[Math.max(0, next)]?.focus();
+  };
+  const rememberOpened = (e: React.MouseEvent) => {
+    const link = (e.target as Element).closest<HTMLElement>('[data-inbox-link]');
+    if (link) {
+      const links = [...(listRef.current?.querySelectorAll('[data-inbox-link]') ?? [])];
+      lastOpened = { id: link.dataset.inboxLink ?? '', index: links.indexOf(link) };
+    }
   };
   useHotkeys('j', () => moveFocus(1), { skipUnderOverlay: true });
   useHotkeys('k', () => moveFocus(-1), { skipUnderOverlay: true });
@@ -671,6 +689,7 @@ export const NotificationInbox = observer(function NotificationInbox() {
       <div
         {...tabPanelProps('inbox-tab', tab)}
         className="min-h-0 flex-1 overflow-y-auto"
+        onClickCapture={rememberOpened}
         ref={listRef}
       >
         {loading && <RowsSkeleton className="px-4 py-4" count={6} />}

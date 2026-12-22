@@ -13,7 +13,7 @@ import {
 } from '@/lib/graphql-queries';
 import { toast } from '@/lib/toast';
 import { cn, TOUCH_TARGET } from '@/lib/utils';
-import { isOffTeam } from '@/lib/viewer-team-roles';
+import { isOffTeam, isTeamRolePending } from '@/lib/viewer-team-roles';
 import type { IssueDetail, IssueLabel, IssueUser, WorkflowState } from '@/types/issues';
 import { ArchivedIssueBanner } from './archived-issue-banner';
 import { IssueActionsMenu } from './issue-actions-menu';
@@ -158,7 +158,7 @@ export const IssueDetailPanel = observer(function IssueDetailPanel({
   const t = useTranslations();
   // Subscribing needs team membership.
   const { subscribed, toggle } = useIssueSubscription(
-    issue && !isOffTeam(issue.teamId) ? issue.id : undefined,
+    issue && !isOffTeam(issue.teamId) && !isTeamRolePending(issue.teamId) ? issue.id : undefined,
   );
 
   useHotkeys('shift+s', toggle, {}, [subscribed, issue?.id]);

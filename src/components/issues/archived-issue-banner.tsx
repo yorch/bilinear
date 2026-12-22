@@ -5,7 +5,7 @@ import { observer } from 'mobx-react-lite';
 import { Button } from '@/components/ui/button';
 import { useIssueRemoval } from '@/hooks/use-issue-removal';
 import { useTranslations } from '@/hooks/use-translations';
-import { isOffTeam } from '@/lib/viewer-team-roles';
+import { isOffTeam, isTeamRolePending } from '@/lib/viewer-team-roles';
 import { useStore } from '@/providers/store-provider';
 
 /** Says an open issue is archived, and offers the way back. Renders nothing otherwise. */
@@ -28,7 +28,7 @@ export const ArchivedIssueBanner = observer(function ArchivedIssueBanner({
     >
       <Archive aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
       <span className="min-w-0 flex-1">{t('issues.archivedNotice')}</span>
-      {!isOffTeam(issue.teamId) && (
+      {!isOffTeam(issue.teamId) && !isTeamRolePending(issue.teamId) && (
         <Button onClick={() => unarchive(issueId)} size="sm" type="button" variant="outline">
           {t('issues.unarchive')}
         </Button>

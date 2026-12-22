@@ -24,6 +24,7 @@ import { useDocumentTitle } from '@/hooks/use-document-title';
 import { useFormatters } from '@/hooks/use-formatters';
 import { useOrgRole } from '@/hooks/use-org-role';
 import { useRetryableFetch } from '@/hooks/use-retryable-fetch';
+import { useTeamWideAccess } from '@/hooks/use-team-wide-access';
 import { useTranslations } from '@/hooks/use-translations';
 import { getCycleDisplayName, isActiveCycle, lastCycleDay } from '@/lib/cycle-utils';
 import { gql, gqlMutate, gqlQuery } from '@/lib/graphql';
@@ -194,22 +195,23 @@ export const CycleDetailView = observer(function CycleDetailView({
     null,
   );
 
-  // Scope / carryover metrics, which the server refuses to team guests
+  // Scope / carryover metrics, which the server refuses to guests
   const isTeamGuest = !!cycle && isViewerTeamGuest(cycle.teamId);
+  const mayReadScope = useTeamWideAccess(cycle?.teamId) === 'allowed';
   const {
     data: scopeMetrics,
     error: scopeMetricsError,
     refetch: fetchScopeMetrics,
   } = useRetryableFetch<ScopeMetrics | null>(
     () =>
-      isTeamGuest
-        ? Promise.resolve(null)
-        : gqlQuery<ScopeMetrics | null>(
+      mayReadScope
+        ? gqlQuery<ScopeMetrics | null>(
             CYCLE_SCOPE_METRICS_QUERY,
             { cycleId },
             'analyticsCycleScopeMetrics',
-          ),
-    [cycleId, isTeamGuest],
+          )
+        : Promise.resolve(null),
+    [cycleId, mayReadScope],
     null,
   );
 
@@ -326,15 +328,18 @@ export const CycleDetailView = observer(function CycleDetailView({
   // may read but not change.
   const canEdit = canWriteToTeam(cycle.teamId) && !isGuest;
   const canRemoveIssues = canWriteToTeam(cycle.teamId) || isTeamGuest;
+  const isResolved = (stateId: string) => {
+    const type = workflowStateStore.findById(stateId)?.type;
+    return type === 'completed' || type === 'canceled';
+  };
 
   // Once completed, the progress above is the cycle's record and no longer says
   // what is left in it.
   const unfinishedCount = cycle.completedAt
-    ? cycleIssues.filter(i => {
-        const type = workflowStateStore.findById(i.stateId)?.type;
-        return type !== 'completed' && type !== 'canceled';
-      }).length
+    ? cycleIssues.filter(i => !isResolved(i.stateId)).length
     : scopeCount - completedCount;
+  // A guest's list is short because they see less, not because issues left.
+  const leftCount = cycle.completedAt && mayReadScope ? scopeCount - cycleIssues.length : 0;
   const showRollover =
     canEdit && (cycle.completedAt ? unfinishedCount > 0 : isActive || endsAtMs <= now);
 
@@ -882,15 +887,22 @@ export const CycleDetailView = observer(function CycleDetailView({
                 {t('cycles.detail.issuesHeading', { count: cycleIssues.length })}
               </h3>
             </div>
+            {leftCount > 0 && (
+              <p className="mt-1 text-xs text-muted-foreground">
+                {t('cycles.detail.leftSinceCompleted', { count: leftCount })}
+              </p>
+            )}
             <div className="mt-2 flex flex-col gap-0.5">
               {cycleIssues.length === 0 ? (
-                <p className="py-8 text-center text-xs text-muted-foreground">
-                  {t('cycles.detail.noIssuesBefore')}{' '}
-                  <kbd className="mx-0.5 rounded border border-border px-1 font-mono text-[10px]">
-                    Q
-                  </kbd>{' '}
-                  {t('cycles.detail.noIssuesAfter')}
-                </p>
+                leftCount > 0 ? null : (
+                  <p className="py-8 text-center text-xs text-muted-foreground">
+                    {t('cycles.detail.noIssuesBefore')}{' '}
+                    <kbd className="mx-0.5 rounded border border-border px-1 font-mono text-[10px]">
+                      Q
+                    </kbd>{' '}
+                    {t('cycles.detail.noIssuesAfter')}
+                  </p>
+                )
               ) : (
                 cycleIssues.map(issue => {
                   return (
@@ -912,7 +924,8 @@ export const CycleDetailView = observer(function CycleDetailView({
                         {issue.title}
                       </Link>
                       <IssueTrailing issue={issue} />
-                      {canRemoveIssues && (
+                      {/* Work done in a completed cycle is its record. */}
+                      {canRemoveIssues && !(cycle.completedAt && isResolved(issue.stateId)) && (
                         <button
                           className={cn(
                             // Faded, not `hidden`: it must stay in the tab order and on touch.

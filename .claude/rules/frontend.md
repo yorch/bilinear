@@ -56,6 +56,10 @@ boundary held at ≥3:1 for WCAG 1.4.11. Bound an input with `border-input`.
   wrapping a fixed-size icon. These are strings rather than a `Button` variant
   because most such controls are raw `<button>`/`<Link>` elements and
   `SelectPopover` renders its own trigger, exposing only `triggerClassName`.
+- A class containing `overflow-auto` / `overflow-x-auto` / `overflow-y-auto` makes the
+  element `position: relative` (base layer in `globals.css`), so `sr-only` and other
+  absolute children stay inside the scroller. A hand-written scroll container needs
+  `relative` itself, or such a child makes the whole document scrollable.
 - Typography: `--font-sans` is Instrument Sans, `--font-mono` is Geist Mono, both
   vendored under `src/app/fonts` and loaded with `next/font/local` (never
   `next/font/google` — the build must not depend on a font CDN). Identifiers,

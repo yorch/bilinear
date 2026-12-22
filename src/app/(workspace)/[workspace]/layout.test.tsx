@@ -8,6 +8,7 @@ const redirect = vi.hoisted(() =>
 const state = vi.hoisted(() => ({
   claim: { orgId: 'org-1', userId: 'u1' } as Record<string, string>,
   path: '/old/team/ENG?x=1',
+  refreshCookie: true,
 }));
 const findOrg = vi.fn();
 const findRetired = vi.fn();
@@ -23,6 +24,7 @@ vi.mock('@/server/lib/prisma', () => ({
   prisma: { organization: { findUnique: (...a: unknown[]) => findOrg(...a) } },
 }));
 vi.mock('@/server/lib/session-claim', () => ({
+  hasRefreshCookie: async () => state.refreshCookie,
   readSessionClaim: async () => state.claim,
 }));
 vi.mock('@/server/services/organization.service', () => ({
@@ -64,6 +66,43 @@ describe('WorkspaceGuardLayout renamed workspaces', () => {
   it('explains an unknown key instead of opening another workspace', async () => {
     findRetired.mockResolvedValue(null);
     await expect(run()).rejects.toThrow('REDIRECT:/no-access?workspace=old');
+  });
+});
+
+describe('WorkspaceGuardLayout workspace mismatch', () => {
+  const RENEW = 'REDIRECT:/api/auth/refresh?next=%2Fold%2Fteam%2FENG%3Fx%3D1';
+  const usable = new Set<string>();
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    state.refreshCookie = true;
+    findOrg.mockResolvedValue({ id: 'org-1', name: 'X' });
+    findSsoGate.mockResolvedValue(null);
+    usable.clear();
+    usable.add('org-1');
+    findMembership.mockImplementation(async (_user: string, id: string) =>
+      usable.has(id) ? { organization: { id, name: 'X' } } : null,
+    );
+  });
+
+  it.each(['', 'org-gone'])(
+    'renews a session whose own workspace is %j instead of offering a switch',
+    async orgId => {
+      state.claim = { orgId, userId: 'u1' };
+      await expect(run()).rejects.toThrow(RENEW);
+    },
+  );
+
+  it('offers the switch to someone working in another workspace', async () => {
+    usable.add('org-2');
+    state.claim = { orgId: 'org-2', userId: 'u1' };
+    await expect(run()).resolves.toBeTruthy();
+  });
+
+  it('does not loop when the session cannot be renewed', async () => {
+    state.refreshCookie = false;
+    state.claim = { orgId: '', userId: 'u1' };
+    await expect(run()).resolves.toBeTruthy();
   });
 });
 

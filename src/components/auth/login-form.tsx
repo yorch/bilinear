@@ -1,7 +1,7 @@
 'use client';
 
 import { useRouter, useSearchParams } from 'next/navigation';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { AuthField } from '@/components/auth/auth-field';
 import {
   beginOAuth,
@@ -13,6 +13,7 @@ import { GitHubIcon, GoogleIcon } from '@/components/auth/provider-icons';
 import { SsoEntry } from '@/components/auth/sso-entry';
 import { Button } from '@/components/ui/button';
 import { useTranslations } from '@/hooks/use-translations';
+import { hasSignedIn } from '@/lib/auth-session';
 import { gql } from '@/lib/graphql';
 import { EMAIL_LOGIN_MUTATION } from '@/lib/graphql-queries';
 import { rememberPostAuthNext, safeRelativePath } from '@/lib/safe-path';
@@ -66,6 +67,15 @@ export function LoginForm({ providers }: { providers: LoginProviders }) {
   const [emailError, setEmailError] = useState<string | null>(null);
   const suspended = searchParams.get(LOGIN_ACCOUNT_PARAM) === 'suspended';
   const busy = loading || oauthPending !== null;
+
+  // Back after signing in shows this page from the router's cache; asking the
+  // server again sends the visitor on, unless they are here for another session.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: once per visit
+  useEffect(() => {
+    if (hasSignedIn() && !ssoReason) {
+      router.refresh();
+    }
+  }, []);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();

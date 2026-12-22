@@ -57,6 +57,7 @@ export class NotificationStore {
       baselineLaneUnread: observable,
       baselineUnread: observable,
       clock: observable,
+      dropMany: action,
       hasMore: observable,
       loadState: observable,
       markAllRead: action,
@@ -352,6 +353,13 @@ export class NotificationStore {
     }
     this.baselineLaneUnread = baseline;
     this.upsertMany(notifications);
+  }
+
+  /** Take rows out at once; a fetch must follow, to put the counts right. */
+  dropMany(ids: Iterable<string>) {
+    for (const id of ids) {
+      this.pool.delete(id);
+    }
   }
 
   optimisticUpdate(id: string, patch: Partial<DBNotification>) {

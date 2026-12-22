@@ -96,7 +96,8 @@ export function VerifyCodeForm() {
       // Store tokens in httpOnly cookies via the session API
       await installSessionCookies({ accessToken, refreshToken });
 
-      router.push(next);
+      // Replaces this entry: Back must not return to a form for a spent code.
+      router.replace(next);
     } catch (err) {
       // A wrong/expired code is the expected failure and gets its own copy;
       // any other rejected request shows the server's message. A transport

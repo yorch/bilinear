@@ -8,10 +8,11 @@ import {
   withWorkspaceKey,
 } from '@/lib/deep-link';
 import { noAccessPath } from '@/lib/no-access';
+import { sessionRenewalPath } from '@/lib/session-renewal';
 import { ssoLoginPath } from '@/lib/sso-login';
 import { PageHydrated } from '@/providers/page-hydrated';
 import { prisma } from '@/server/lib/prisma';
-import { readSessionClaim } from '@/server/lib/session-claim';
+import { hasRefreshCookie, readSessionClaim } from '@/server/lib/session-claim';
 import { OrganizationService } from '@/server/services/organization.service';
 import { UserService } from '@/server/services/user.service';
 
@@ -36,6 +37,9 @@ import { UserService } from '@/server/services/user.service';
  *   user out of what they were doing. The interstitial is a client
  *   component, so it can read the full path and land the user on the exact
  *   page they were linked to.
+ * - **Mismatch, but the session has no workspace it can open** (it was re-issued
+ *   while its only one was suspended, or it was removed from the one it was in) —
+ *   nothing to switch away from, so the session is renewed, which picks one.
  * - **The org enforces SSO and this session isn't from it, or this is an SSO
  *   session for a different org** — back to sign-in, with the reason and the
  *   path to return to.
@@ -117,15 +121,26 @@ export default async function WorkspaceGuardLayout({
     await ssoRedirect('bound');
   }
 
-  // The session's own org is re-derived rather than trusted, so a claim
-  // that has since been revoked doesn't leave the user staring at a switch
-  // prompt for a workspace they're already supposed to be in.
   const target = urlOrg
     ? await userService.findUsableMembership(claim.userId, urlOrg.id, claim)
     : null;
 
   if (!target) {
     redirect(noAccessPath(workspace));
+  }
+
+  // The session's own org is re-derived rather than trusted. Without a refresh
+  // cookie there is nothing to renew, and the prompt below still works.
+  const inUsableOrg =
+    claim.impersonatorId ||
+    (claim.orgId && (await userService.findUsableMembership(claim.userId, claim.orgId, claim)));
+  if (!inUsableOrg && (await hasRefreshCookie())) {
+    redirect(
+      sessionRenewalPath(
+        safePathUnder((await headers()).get(REQUEST_PATH_HEADER), `/${workspace}`) ??
+          `/${workspace}`,
+      ),
+    );
   }
 
   return (

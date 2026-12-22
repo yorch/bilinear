@@ -7,6 +7,7 @@ import { AssigneeSelect } from '@/components/properties/assignee-select';
 import { DueDatePicker } from '@/components/properties/due-date-picker';
 import { priorityLabelKey } from '@/components/properties/priority-icon';
 import { PrioritySelect } from '@/components/properties/priority-select';
+import { ConfirmDialog } from '@/components/shared/confirm-dialog';
 import { LoadError } from '@/components/shared/load-error';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -33,7 +34,8 @@ const PROJECT_UPDATE_MUTATION = `mutation ($id: ID!, $input: ProjectUpdateInput!
 const PROJECT_TEAMS_MEMBERS_QUERY = `query ($id: ID!) {
   project(id: $id) {
     id
-    teams { id name }
+    hiddenTeamCount
+    teams { id name private }
     members { id displayName }
   }
 }`;
@@ -52,8 +54,19 @@ const PROJECT_REMOVE_MEMBER_MUTATION = `mutation ($projectId: ID!, $userId: ID!)
 }`;
 
 interface Membership {
+  /** Private teams of the project the viewer cannot see; the server never says which. */
+  hiddenTeamCount: number;
   members: { displayName: string; id: string }[];
-  teams: { id: string; name: string }[];
+  teams: { id: string; name: string; private: boolean }[];
+}
+
+const NO_MEMBERSHIP: Membership = { hiddenTeamCount: 0, members: [], teams: [] };
+
+/** A change of teams that would show the project to the whole workspace. */
+interface Publishing {
+  mutation: string;
+  teamId: string;
+  teamName: string;
 }
 
 interface ProjectPropertiesPanelProps {
@@ -81,6 +94,7 @@ export const ProjectPropertiesPanel = observer(function ProjectPropertiesPanel({
   const [draftName, setDraftName] = useState(project.name);
   const [editingDescription, setEditingDescription] = useState(false);
   const [draftDescription, setDraftDescription] = useState(project.description);
+  const [publishing, setPublishing] = useState<Publishing | null>(null);
 
   const {
     data: membership,
@@ -94,9 +108,9 @@ export const ProjectPropertiesPanel = observer(function ProjectPropertiesPanel({
         PROJECT_TEAMS_MEMBERS_QUERY,
         { id: project.id },
         'project',
-      )) ?? { members: [], teams: [] },
+      )) ?? NO_MEMBERSHIP,
     [project.id],
-    { members: [], teams: [] },
+    NO_MEMBERSHIP,
   );
 
   async function update(input: Record<string, unknown>) {
@@ -132,6 +146,39 @@ export const ProjectPropertiesPanel = observer(function ProjectPropertiesPanel({
       await reloadMembership({ silent: true });
     } catch {
       toast.error(t('projects.failedToUpdate'));
+    }
+  }
+
+  // The query's answer can predate a team being made private or public.
+  const isPrivate = (team: { id: string; private: boolean }) =>
+    teamStore.findById(team.id)?.private ?? team.private;
+  const { hiddenTeamCount } = membership;
+  // The server's rule: a project is limited to its teams, its lead and its
+  // members while it has a team and every one of them is private.
+  const isLimited =
+    membership.teams.length + hiddenTeamCount > 0 && membership.teams.every(isPrivate);
+
+  function addTeam(team: { id: string; name: string; private: boolean }) {
+    if (isLimited && !team.private) {
+      setPublishing({
+        mutation: PROJECT_ADD_TEAM_MUTATION,
+        teamId: team.id,
+        teamName: team.name,
+      });
+    } else {
+      void changeMembership(PROJECT_ADD_TEAM_MUTATION, { teamId: team.id });
+    }
+  }
+
+  function removeTeam(team: { id: string; name: string }) {
+    if (isLimited && membership.teams.length + hiddenTeamCount === 1) {
+      setPublishing({
+        mutation: PROJECT_REMOVE_TEAM_MUTATION,
+        teamId: team.id,
+        teamName: team.name,
+      });
+    } else {
+      void changeMembership(PROJECT_REMOVE_TEAM_MUTATION, { teamId: team.id });
     }
   }
 
@@ -333,9 +380,7 @@ export const ProjectPropertiesPanel = observer(function ProjectPropertiesPanel({
                     <button
                       aria-label={t('projects.removeTeam', { name: team.name })}
                       className="rounded-full text-muted-foreground hover:text-foreground"
-                      onClick={() =>
-                        void changeMembership(PROJECT_REMOVE_TEAM_MUTATION, { teamId: team.id })
-                      }
+                      onClick={() => removeTeam(team)}
                       type="button"
                     >
                       <X className="h-3 w-3" />
@@ -362,7 +407,7 @@ export const ProjectPropertiesPanel = observer(function ProjectPropertiesPanel({
                           key={team.id}
                           onClick={() => {
                             close();
-                            void changeMembership(PROJECT_ADD_TEAM_MUTATION, { teamId: team.id });
+                            addTeam(team);
                           }}
                           type="button"
                         >
@@ -373,6 +418,12 @@ export const ProjectPropertiesPanel = observer(function ProjectPropertiesPanel({
                   )}
                 </SelectPopover>
               )}
+              <p className="w-full text-xs text-muted-foreground">
+                {canWriteContent && hiddenTeamCount > 0 && (
+                  <>{t('projects.hiddenTeams', { count: hiddenTeamCount })} </>
+                )}
+                {t(isLimited ? 'projects.visibleToTeams' : 'projects.visibleToWorkspace')}
+              </p>
             </div>
           </div>
 
@@ -430,6 +481,24 @@ export const ProjectPropertiesPanel = observer(function ProjectPropertiesPanel({
           </div>
         </>
       )}
+      <ConfirmDialog
+        confirmLabel={t('projects.publishConfirm')}
+        message={t(
+          publishing?.mutation === PROJECT_ADD_TEAM_MUTATION
+            ? 'projects.publishByAdding'
+            : 'projects.publishByRemoving',
+          { team: publishing?.teamName ?? '' },
+        )}
+        onCancel={() => setPublishing(null)}
+        onConfirm={() => {
+          if (publishing) {
+            void changeMembership(publishing.mutation, { teamId: publishing.teamId });
+          }
+          setPublishing(null);
+        }}
+        open={publishing !== null}
+        title={t('projects.publishTitle')}
+      />
     </fieldset>
   );
 });

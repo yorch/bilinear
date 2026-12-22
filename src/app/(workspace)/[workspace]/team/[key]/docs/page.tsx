@@ -4,6 +4,7 @@ import { Plus } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
 import { useParams } from 'next/navigation';
 import { DocumentList, useCreateDocument } from '@/components/documents/document-list';
+import { TeamNotFound } from '@/components/layouts/workspace-not-found';
 import { SyncErrorState } from '@/components/shared/sync-error-state';
 import { Button } from '@/components/ui/button';
 import { PageHeader } from '@/components/ui/page-header';
@@ -34,11 +35,7 @@ const TeamDocsPage = observer(function TeamDocsPage() {
   }
 
   if (!team) {
-    return (
-      <div className="flex flex-1 items-center justify-center text-sm text-muted-foreground">
-        {t('documents.teamNotFound')}
-      </div>
-    );
+    return <TeamNotFound />;
   }
 
   return (

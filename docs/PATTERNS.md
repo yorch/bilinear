@@ -1530,7 +1530,7 @@ The `TipTapEditor` component (`src/components/editor/tiptap-editor.tsx`) is used
 
 - Extensions: StarterKit, Highlight, TaskList, Table, CodeBlockLowlight, Image, Mention, `SlashCommands`, `MermaidNode`, `EmbedNode` (YouTube / Loom / generic), `DetailsNode` (collapsible sections)
 - `mentionUsers` prop feeds the `MentionList` suggestion component
-- Image upload: toolbar button → `POST /api/upload` → `File` row → URL inserted as an image node. File attachments use the same flow via `file-attachments.tsx`.
+- Image upload: toolbar button → `POST /api/upload` → `File` row → URL inserted as an image node. File attachments use the same flow via `file-attachments.tsx`. The route goes by the file's first bytes (`sniffFileType`), not its name or declared type: a mismatch is refused with `code: 'CONTENT_MISMATCH'`, which clients word through `uploadErrorMessage`.
 - Slash commands are wired via the `SlashCommands` extension; the popup is driven by `slash-command-list.tsx`; items are filtered on the translated titles the menu shows
 - The slash menu and every mention flavour share `suggestion-popup.ts`, which mounts the popup inside the enclosing `<dialog>` when there is one: a modal dialog is in the browser's top layer and makes `document.body` children inert
 - `onBlur` means focus left the whole editor. It does not fire for moves to the toolbar, link dialog or embed/diagram inputs, nor when the window loses focus (native file chooser). A caller that saves on blur must also save on window `blur`, as `IssueDetailContent` does. A node view that unmounts its focused control must call `editor.commands.focus()`, or the editor never sees itself being left
@@ -1945,7 +1945,9 @@ middleware layer exposes four guards:
   needs. Never use them for a write. In the UI the same people are
   `isOffTeam(teamId)` (`src/lib/viewer-team-roles.ts`): hide or disable every
   edit, show `TeamReadOnlyNotice`, and call `useIssueWriteGuard()` before an
-  optimistic write
+  optimistic write. Roles are fetched after the page renders. Until then
+  `isTeamRolePending(teamId)` is true, `isOffTeam` false and `canWriteToTeam`
+  false: show no edit and no notice, and ask for nothing a guest is refused
 - `isTeamGuest(...)` / `getGuestTeamIds(prisma, userId, orgId)` —
   boolean lookups; read paths use these to narrow result sets so the
   guest only sees issues they created/are assigned to.
@@ -1968,7 +1970,8 @@ paths are backdoors around the top-level filter. The Project.issues
 path is the tricky one: a project can span teams, so it applies the whole
 sync visibility scope — nothing from private teams the caller is outside of,
 and creator-or-assignee only on teams where they are a guest.
-`Project.teams` drops the same private teams via `canSeeTeam`.
+`Project.teams` drops the same private teams via `canSeeTeam`, and
+`Project.hiddenTeamCount` says how many were dropped, never which.
 
 ```ts
 // Project.issues, and the counts behind progress/scope/history/burn-up:
@@ -1991,6 +1994,11 @@ follow the same rule. `getSyncVisibility` resolves it into
   its teams, lead or members, and a team turning private or public
   (`syncProjectsOfTeam`). Whoever makes a change that would hide the project from
   themselves is added as a member (`keepActorOnProject`).
+- The properties panel asks first when a change of teams would show the project
+  to the whole workspace: its last team removed, or a public one added while all
+  the others are private. A private team the viewer cannot see counts.
+- A list the server sends with other rows' names or text in it (favourites, the
+  inbox) is not cleaned by the sync stream. Give it `useVisibilityRefresh`.
 
 A new way to reach a project, or anything with a `projectId`, needs the same
 check and a row in `project-visibility.db.test.ts`.
@@ -2001,7 +2009,10 @@ chart agree. The stored `Initiative.progress` is one value for everybody, so it
 counts only projects and issues that everybody can see.
 
 **Aggregates are not narrowed, they are refused:** the team-scoped `analytics*`
-queries count every issue of the team, so they use `requireTeamMemberNotGuest`.
+queries count every issue of the team, so they use `requireTeamWideReader`: full
+members of the team, and workspace members reading a public team from outside.
+Guests of either kind are refused. In the UI ask `useTeamWideAccess(teamId)`
+before fetching one; it is `pending` until the viewer's roles are known.
 
 **Workspace guests** (org role `guest`) are read-only on projects and
 initiatives: every mutation in those two resolvers starts with
@@ -2200,9 +2211,31 @@ as if it had been alone.
 
 ### Saving the HTML column
 
-The parent saves `editor.getHTML()` to `Issue.description` / `Document.content`,
-which search, sync, webhooks and email read. `onChange(html, change)` says what
-to do with it:
+Search, sync, webhooks and email read `Issue.description` / `Document.content`,
+not the Yjs state, so text that only reached the state is lost to everybody but
+the editor. Three writers keep the column up to date:
+
+1. **The Yjs server** (`server.ts`, `save-text.ts`) for text the room holds: 5s
+   after the last edit, at most 60s after the first, and when the room empties
+   (after a second, for the leaving client's own save). The document stays in
+   memory until its text is saved. It writes in the name of the last editor and
+   merges from the HTML the room started from. `render-html.ts` turns a `Y.Doc`
+   into HTML without a browser, so **it has to list the same extensions as
+   `tiptap-editor.tsx`**; `render-html.test.tsx` compares the two. Content it does
+   not know throws, and is then left to the client.
+2. **The editing client**, on blur, on leaving, when the page is hidden or closed
+   (`useLeavePage`), and, only for text the room does *not* have, 3s after typing
+   stops. A pause in a live room saves nothing from the client: every client in
+   the room would write the same text.
+3. **A sweep in the sync server** (`restore-unsaved.ts`, 20s after start and every
+   10 minutes, also with collaboration off) for what a crash left behind. It only
+   touches rows whose state belongs to the current HTML, waits until a row has
+   been quiet for 3 minutes, and restores quietly: synced to clients, but no
+   notification or webhook.
+
+The Yjs server therefore needs `REDIS_URL` as well as the database.
+
+On the client, `onChange(html, change)` says what to do with an edit:
 
 - `change.remote`: somebody else's edit. Refresh a save that is already pending,
   but never start one, or opening an issue would save it.
@@ -2214,8 +2247,8 @@ to do with it:
   more than 5s old, so one replayed after hours offline is merged, not written
   over newer work. Without collaboration every save carries its base.
 
-Known limit: HTML saved past a room that is live for others is overwritten by
-their next save.
+Known limit: HTML saved past a room that is live for others is overwritten when
+one of them saves on blur. The Yjs server's own save merges it instead.
 
 ### Feature flag
 
@@ -2397,7 +2430,7 @@ All security-relevant events are recorded as append-only rows in `audit_log_entr
 - **Auth resolver coverage** — `emailVerify` emits `auth.login`; `logout` emits `auth.logout`; SAML callback emits `auth.login` with `metadata: { method: 'saml' }`.
 - **Org/team mutations** — `teamCreate` → `team.created`; `teamDelete` → `team.deleted`; `organizationMemberUpdateRole` → `member.role_changed`.
 - **Issue mutations** — `issueDelete` → `issue.deleted`; `issuesBulkUpdate` → `issue.bulk_updated`.
-- **SAML config** — `samlConfigurationSave` → `saml.enabled` or `saml.configured`; `samlConfigurationDelete` → `saml.disabled`.
+- **SAML config** — `samlConfigurationSave` → `saml.enabled` / `saml.disabled` when that switch moved, else `saml.configured`, with the changed settings' names in `metadata.changed`; `samlConfigurationDelete` → `saml.disabled`.
 - **SCIM tokens** — `scimTokenCreate` → `scim.token_created`; `scimTokenRevoke` → `scim.token_revoked`.
 - **SCIM changes** — `ScimProvisioningService` records what the directory actually changed as `scim.user_*` / `scim.group_*`, with `userId: null` and the names in `metadata`. A retry that changes nothing writes nothing.
 - **Impersonation** — `impersonationAuditPlugin` (`server/graphql/impersonation-audit.ts`) records every mutation of an impersonated session as `impersonation.action` in both the platform log and the workspace's, naming the admin and the impersonated user. Field names only, never variables. `AuditLogService.log` also adds `metadata.impersonatorId` to every other entry such a session writes. Document typing (Yjs) and file uploads do not go through GraphQL and are not recorded; the banner says so, so change both together.
@@ -2418,7 +2451,7 @@ SP-initiated SAML 2.0 SSO. The XML signature is checked with `xml-crypto` over a
 - **Response validation** — the response is parsed strictly (a DOCTYPE is refused) and read by namespace, so an IdP may use any prefix, or none. It must hold exactly one Assertion with exactly one signature and one reference, using an allow-listed algorithm, and the reference must point at that Assertion. `verifyXmlSignature` returns the verified element and every claim is read from it, never from the surrounding document: that is the defence against signature wrapping. Text is read from DOM nodes, so entities are decoded and a comment inside a NameID cannot truncate it. Do not go back to regular expressions here. Failures throw `SamlParseError` with a `code`.
 - **Links from the SAML routes start at `env.APP_URL`**, not `req.url`: behind a proxy or in a container the request host is `0.0.0.0`.
 - **`idpCert` handling** — accepts PEM or the bare base64 an IdP's metadata shows, one RSA certificate, and stores PEM. An expired certificate is accepted (IdPs keep signing with them) and the settings page shows the date. `saveConfig` keeps the stored one when `idpCert` is omitted. Turning SSO on needs a valid certificate; `SamlInvalidConfigError.reason` tells the page which field to mark.
-- **Turning on `ssoEnforced`** needs a sign-in, or a test naming a current member, that worked with these exact settings in the last 30 days (Redis `saml:worked:<org>`, a fingerprint of URL, entity id, certificate and email attribute). Settings that are already enforced can still be edited.
+- **Turning on `ssoEnforced`** needs a sign-in, or a test naming a current member, that worked with these exact settings in the last 30 days (Redis `saml:worked:<org>`, a fingerprint of URL, entity id, certificate and email attribute). While it is on, a change to any of those four that hasn't worked yet is refused (`enforced_change_untested`) unless the input says `untestedConfirmed: true`: a certificate rotation can't be tested beforehand, but it may not lock people out silently. `SamlConfiguration.connectionProven` drives the page's "nobody has signed in with this" notice.
 - **Open redirect** — the SAML callback sanitizes the relay-state redirect path: must start with `/` but not `//` (protocol-relative URL guard).
 - **Who may change it** — `samlConfigurationSave` / `samlConfigurationDelete` are **owner** only, and refuse impersonation and API keys (`requireSamlOwner`). The identity provider decides who a sign-in is, so an admin who could repoint it could sign in as the owner. Admins may read the config (`samlConfiguration`) and run Test SSO; the settings page is read-only for them.
 - **Test SSO** — `initiate?…&test=1` puts `test` in the relay state; the callback then validates the assertion, reports `?ssoTest=<result>` to the settings page, and issues no session and writes no account, membership or invitation. While SSO is still disabled only an owner's own session may start one: `initiate` issues a single-use nonce (Redis, 10 minutes) that the callback claims, and a response for a disabled configuration without it is refused.
@@ -2711,7 +2744,10 @@ key. `src/app/(workspace)/[workspace]/layout.tsx` now compares the segment
 to the session: match renders, a mismatch the viewer is a member of renders
 `WorkspaceMismatch` (an explicit switch prompt — re-issuing a session
 because someone followed a GET link is how a link logs a user out of what
-they were doing), and anything else redirects to `/`. The prompt is a client
+they were doing). A member whose session has no workspace it can open (its only
+one was suspended when the token was re-issued) has nothing to switch from, so
+it is renewed through `GET /api/auth/refresh` instead. Anyone else goes to
+`/no-access`. The prompt is a client
 component specifically so it can read `window.location.pathname` and land
 the user on the page they were linked to; server layouts don't receive the
 request path. `destinationFor` rebases that path onto the target workspace
@@ -3228,7 +3264,7 @@ Returning the error rather than a pre-extracted message is the point, and it was
 
 Two outcomes are answers rather than failures, and neither is retryable — offering a Retry that can never succeed is worse than offering none. **A missing row is data**: `admin/tenants/[id]` lets `fetchTenant` resolve to `null`, so it never trips `error` at all. **A refusal does trip `error`**, because the fetcher throws — so check `isPermissionError(cause)` *before* the `error` branch and render the terminal message there, as `settings/audit-log` does. That ordering is the whole contract: get it backwards and a non-admin is handed a Retry button that can only fail.
 
-`settings/webhooks` masks its retry with `error && !forbidden` but has no forbidden message of its own, so a non-admin currently falls through to the empty state — see REVIEW_BACKLOG §4.8.
+A page only some roles may read also calls `useRetryOnRoleChange(cause, refetch)`: the settings nav follows a promotion live, and the page has to as well.
 
 Render the fallback string, not `cause`, on workspace-facing surfaces: `getErrorMessage(cause, …)` returns the server's own English text, which is the diagnostic an operator wants in `(admin)/admin/**` and untranslated noise for everyone else.
 

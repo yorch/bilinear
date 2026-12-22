@@ -34,6 +34,13 @@ vi.mock('@/server/lib/prisma', () => ({
   },
 }));
 
+vi.mock('./save-text', () => ({
+  saveCollabText: async ({ html }: { html: string }) => {
+    row.content = html;
+    return true;
+  },
+}));
+
 const require = createRequire(import.meta.url);
 const WebSocket = require('ws');
 const Y = require('yjs');

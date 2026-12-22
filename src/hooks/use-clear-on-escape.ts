@@ -23,7 +23,10 @@ export function useClearOnEscape(active: boolean, onClear: () => void) {
       }
       const target = e.target instanceof Element ? e.target : null;
       if (
-        target?.closest('input, textarea, [contenteditable="true"], dialog, [role="menu"]') ||
+        // Ticking a row leaves the focus on its checkbox, which has no use for Escape.
+        target?.closest(
+          'input:not([type="checkbox"]), textarea, [contenteditable="true"], dialog, [role="menu"]',
+        ) ||
         document.querySelector('[aria-haspopup][aria-expanded="true"], [role="dialog"]')
       ) {
         return;

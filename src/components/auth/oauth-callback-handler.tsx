@@ -98,7 +98,8 @@ export function OAuthCallbackHandler({ provider }: { provider: OAuthProvider }) 
 
         // Restores the destination stashed before the OAuth redirect (an
         // invitation link, typically); falls back to '/' for a plain login.
-        router.push(consumePostAuthNext());
+        // Replaces this entry: Back must not re-run a spent exchange.
+        router.replace(consumePostAuthNext());
       } catch (err) {
         log.error('OAuth exchange threw', err, { provider: provider.label });
         setError(t('common.somethingWentWrong'));

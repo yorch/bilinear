@@ -1,6 +1,7 @@
 import Link from 'next/link';
 import { redirect } from 'next/navigation';
 import { AuthHeader } from '@/components/auth/auth-header';
+import { ForgetWorkspace } from '@/components/auth/forget-workspace';
 import { SignOutButton } from '@/components/auth/sign-out-button';
 import { Button } from '@/components/ui/button';
 import { getServerTranslations } from '@/lib/i18n/server';
@@ -54,6 +55,7 @@ export default async function NoAccessPage({
 
   return (
     <div className="flex flex-col gap-6">
+      <ForgetWorkspace urlKey={workspace} />
       <AuthHeader brandMark subtitle={copy.subtitle} title={copy.title} />
       <div className="flex flex-col gap-2">
         {home && (

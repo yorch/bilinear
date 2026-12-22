@@ -5,11 +5,8 @@ import { readSessionClaim } from '@/server/lib/session-claim';
 import { WorkspaceNoTeams } from './workspace-no-teams';
 
 /**
- * Workspace root — redirects to the first team the viewer can open.
- *
- * Linear-style: landing on /<workspace> always forwards you to the first
- * accessible team (private teams you are not in are skipped) so that all workspace-level URL assumptions in tests and the UI
- * are consistent.
+ * Workspace root: /<workspace> always forwards to a team (see
+ * `pickLandingTeamKey`), which workspace-level URLs in tests and the UI rely on.
  */
 export default async function WorkspacePage({
   params,

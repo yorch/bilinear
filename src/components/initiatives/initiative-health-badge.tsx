@@ -129,6 +129,12 @@ export const InitiativeHealthBadge = observer(function InitiativeHealthBadge({
       });
     })
     .join('; ');
+  const detail = [
+    t('initiatives.health.derivedHint'),
+    why && t('initiatives.health.derivedWhy', { reasons: why }),
+  ]
+    .filter(Boolean)
+    .join(' ');
   const full = (
     <span
       className={cn(
@@ -144,16 +150,12 @@ export const InitiativeHealthBadge = observer(function InitiativeHealthBadge({
       )}
       <Badge
         data-testid="initiative-derived-health"
-        title={`${t('initiatives.health.derivedHint')} ${why}`}
+        title={detail}
         tone={rollup.manualHealth ? 'outline' : healthTone(rollup.health)}
       >
         {t('initiatives.health.derived', { health: label(rollup.health) })}
       </Badge>
-      {showReasons && (
-        <span className="basis-full text-xs text-muted-foreground">
-          {t('initiatives.health.derivedHint')} {why}
-        </span>
-      )}
+      {showReasons && <span className="basis-full text-xs text-muted-foreground">{detail}</span>}
     </span>
   );
   if (!compact) {
@@ -165,11 +167,7 @@ export const InitiativeHealthBadge = observer(function InitiativeHealthBadge({
   return (
     <>
       <span className={cn('inline-flex sm:hidden', className)}>
-        <Badge
-          data-testid="initiative-health-compact"
-          title={`${t('initiatives.health.derivedHint')} ${why}`}
-          tone={healthTone(effective)}
-        >
+        <Badge data-testid="initiative-health-compact" title={detail} tone={healthTone(effective)}>
           {label(effective)}
         </Badge>
       </span>

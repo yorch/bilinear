@@ -62,6 +62,7 @@ export const SAML_FAILURES = [
   'issuer',
   'malformed',
   'not_yet_valid',
+  'refused',
   'signature',
   'unsigned',
   'used',
@@ -76,6 +77,7 @@ export type SamlConfigProblem =
   | 'certificate_multiple'
   | 'enforce_disabled'
   | 'enforce_untested'
+  | 'enforced_change_untested'
   | 'sso_url';
 
 /**

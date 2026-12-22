@@ -44,6 +44,7 @@ import { useModKey } from '@/hooks/use-mod-key';
 import { useOrgRole } from '@/hooks/use-org-role';
 import { useRetryableFetch } from '@/hooks/use-retryable-fetch';
 import { useTranslations } from '@/hooks/use-translations';
+import { useVisibilityRefresh } from '@/hooks/use-visibility-refresh';
 import { gql, gqlQuery } from '@/lib/graphql';
 import { FAVORITE_DELETE_MUTATION, FAVORITES_QUERY } from '@/lib/graphql-queries';
 import { isPathWithin } from '@/lib/issue-nav';
@@ -211,6 +212,13 @@ const SidebarFavoritesSection = observer(function SidebarFavoritesSection({
     },
     [favStoreKey],
     [],
+  );
+  useVisibilityRefresh(
+    store => store.favoriteStore.all.map(f => f.entityId),
+    lost => {
+      setFavorites(prev => prev.filter(f => !lost.has(f.entityId)));
+      void fetchFavorites({ background: true, silent: true });
+    },
   );
 
   async function removeFavorite(id: string) {

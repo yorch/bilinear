@@ -307,9 +307,27 @@ export class ScimProvisioningService {
     userIds: string[],
   ): Promise<void> {
     if (userIds.length > 0) {
+      const [people, name] = await Promise.all([
+        this.describeUsers(userIds),
+        this.teamName(teamId),
+      ]);
       this.logGroup('scim.group_updated', orgId, teamId, {
-        [change]: await this.describeUsers(userIds),
+        [change]: people,
+        ...(name ? { name } : {}),
       });
+    }
+  }
+
+  private async teamName(teamId: string): Promise<string | null> {
+    try {
+      const team = await this.prisma.team.findUnique({
+        select: { displayName: true },
+        where: { id: teamId },
+      });
+      return team?.displayName ?? null;
+    } catch (err) {
+      log.warn({ err, teamId }, 'could not name a team for the audit log');
+      return null;
     }
   }
 

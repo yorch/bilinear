@@ -22,6 +22,11 @@ beforeEach(() => {
   storeHolder.current = new RootStore();
 });
 
+vi.mock('@/lib/viewer-team-roles', async original => ({
+  ...(await original<typeof import('@/lib/viewer-team-roles')>()),
+  canWriteToTeam: () => true,
+  isTeamRolePending: () => false,
+}));
 vi.mock('@/hooks/use-translations', () => ({
   useTranslations: () => (key: string, params?: Record<string, unknown>) =>
     params ? `${key}:${JSON.stringify(params)}` : key,
@@ -30,6 +35,7 @@ vi.mock('@/hooks/use-translations', () => ({
 vi.mock('@/hooks/use-formatters', () => ({
   useFormatters: () => ({
     formatDate: (v: Date) => v.toISOString().slice(0, 10),
+    formatDueDate: (v: string) => v,
     intlLocale: 'en-US',
   }),
 }));

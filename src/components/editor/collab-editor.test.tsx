@@ -7,8 +7,10 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 const ISSUE = '00000000-0000-0000-0000-00000000e0c1';
 const OTHER = '00000000-0000-0000-0000-00000000e0c2';
 
+type SavedText = Parameters<typeof import('@/server/yjs/save-text').saveCollabText>[0];
 const db = vi.hoisted(() => ({
   rows: new Map<string, { description: string | null; descriptionState: Uint8Array | null }>(),
+  saves: [] as SavedText[],
 }));
 vi.mock('@/server/lib/jwt', () => ({
   verifyWsTicket: async (userId: string) => ({ orgId: 'o1', userId }),
@@ -37,17 +39,31 @@ vi.mock('@/server/lib/prisma', () => {
     },
   };
 });
+vi.mock('@/server/yjs/save-text', async () => {
+  const { mergeHtml } = await import('@/lib/rich-text-merge');
+  return {
+    saveCollabText: async (save: SavedText) => {
+      const row = db.rows.get(save.entity.id);
+      if (row) {
+        row.description = mergeHtml(save.base, save.html, row.description ?? '');
+      }
+      db.saves.push(save);
+      return true;
+    },
+  };
+});
 vi.mock('@/hooks/use-translations', () => {
   const t = (key: string) => key;
   return { useTranslations: () => t };
 });
 vi.mock('@/hooks/use-mod-key', () => ({ useModKey: () => 'Ctrl' }));
-const PORT = 18238;
+const PORT = 18248;
 vi.mock('@/providers/collab-provider', () => ({
-  useCollabConfig: () => ({ enabled: true, serverUrl: 'ws://127.0.0.1:18238' }),
+  useCollabConfig: () => ({ enabled: true, serverUrl: 'ws://127.0.0.1:18248' }),
 }));
 
 import type { Editor } from '@tiptap/react';
+import { hashHtml, packState, unpackState } from '@/server/yjs/collab-state';
 import { server } from '@/server/yjs/server';
 import { type EditorChange, TipTapEditor } from './tiptap-editor';
 
@@ -130,6 +146,7 @@ afterAll(async () => {
   await server.destroy();
 });
 beforeEach(() => {
+  db.saves.length = 0;
   db.rows.set(ISSUE, { description: '<p>stored text</p>', descriptionState: null });
   db.rows.set(OTHER, { description: '<p>other issue</p>', descriptionState: null });
   vi.stubGlobal('fetch', async () => new Response(JSON.stringify({ ticket: 'ana' })));
@@ -211,6 +228,118 @@ describe('opening', () => {
     await waitFor(() => expect(roomText(OTHER)).toContain('other issue'));
     expect(roomText(OTHER)).not.toContain('stored');
   });
+});
+
+describe('the saved text', () => {
+  const stored = () => db.rows.get(ISSUE)?.description;
+
+  it('is written by the server when the only editor is gone without saving', async () => {
+    db.rows.set(ISSUE, { description: null, descriptionState: null });
+    const ana = mount();
+    await live(ana.container);
+    ana.type('typed');
+    act(() => {
+      field(ana.container).editor.chain().selectAll().toggleBold().run();
+    });
+    await waitFor(() => expect(roomText()).toContain('bold'));
+    ana.unmount();
+    await waitFor(() => expect(stored()).toBe('<p><strong>typed</strong></p>'), { timeout: 5_000 });
+    expect(db.saves.map(save => save.actorId)).toEqual(['ana']);
+    await roomClosed();
+
+    // The state agrees with it, so the next session starts from the same document.
+    const ben = mount();
+    await live(ben.container);
+    expect(ben.text()).toBe('typed');
+    ben.unmount();
+    await roomClosed();
+    expect(db.saves).toHaveLength(1);
+  }, 15_000);
+
+  it('is not written again if the client that left had saved it', async () => {
+    const ana = mount();
+    await live(ana.container);
+    ana.type(' A');
+    await waitFor(() => expect(roomText()).toContain('stored text A'));
+    ana.unmount();
+    Object.assign(db.rows.get(ISSUE) ?? {}, { description: '<p>stored text A</p>' });
+    await roomClosed();
+    expect(db.saves).toEqual([]);
+  });
+
+  it('is written once typing stopped, once, while others stay in the room', async () => {
+    const ana = mount();
+    const ben = mount({ collabUserName: 'Ben' });
+    await Promise.all([live(ana.container), live(ben.container)]);
+    ana.type(' A');
+    await waitFor(() => expect(ben.text()).toBe('stored text A'));
+    ana.unmount();
+    server.hocuspocus.flushPendingStores();
+    await new Promise(resolve => setTimeout(resolve, 2_000));
+    expect(db.saves).toEqual([]);
+    await waitFor(() => expect(stored()).toBe('<p>stored text A</p>'), { timeout: 6_000 });
+    expect(ben.mine()).toEqual([]);
+    ben.unmount();
+    await roomClosed();
+    expect(db.saves).toHaveLength(1);
+  }, 20_000);
+
+  it('is not touched by opening, or by using the editor without changing anything', async () => {
+    db.rows.set(ISSUE, { description: '<h1>Only a heading</h1>\n', descriptionState: null });
+    const ana = mount({ autofocus: 'end' });
+    await live(ana.container);
+    act(() => {
+      field(ana.container).editor.commands.focus('end');
+    });
+    await waitFor(() => expect(roomText()).toContain('heading'));
+    ana.unmount();
+    await roomClosed();
+    expect(db.saves).toEqual([]);
+    expect(stored()).toBe('<h1>Only a heading</h1>\n');
+  });
+
+  it('is repaired when the room knows more than it does', async () => {
+    db.rows.set(ISSUE, { description: null, descriptionState: null });
+    const ana = mount();
+    await live(ana.container);
+    ana.type('lost');
+    await waitFor(() => expect(roomText()).toContain('lost'));
+    ana.unmount();
+    await roomClosed();
+    const row = db.rows.get(ISSUE);
+    const state = row?.descriptionState as Uint8Array;
+    const { update } = unpackState(state);
+    Object.assign(row ?? {}, {
+      description: null,
+      descriptionState: packState(update, hashHtml(null)),
+    });
+    db.saves.length = 0;
+
+    const ben = mount();
+    await live(ben.container);
+    expect(ben.text()).toBe('lost');
+    ben.unmount();
+    await waitFor(() => expect(stored()).toBe('<p>lost</p>'), { timeout: 5_000 });
+    expect(db.saves[0].actorId).toBeNull();
+  }, 15_000);
+
+  it('keeps what was put into it from elsewhere, next to what was typed', async () => {
+    const ana = mount();
+    await live(ana.container);
+    ana.type(' A');
+    await waitFor(() => expect(roomText()).toContain('stored text A'));
+    Object.assign(db.rows.get(ISSUE) ?? {}, {
+      description: '<p>stored text</p><p>from the API</p>',
+    });
+    ana.unmount();
+    await waitFor(() => expect(stored()).toBe('<p>from the API</p><p>stored text A</p>'), {
+      timeout: 5_000,
+    });
+    await roomClosed();
+    const ben = mount();
+    await live(ben.container);
+    expect(ben.text()).toBe('from the APIstored text A');
+  }, 15_000);
 });
 
 describe('without the server', () => {

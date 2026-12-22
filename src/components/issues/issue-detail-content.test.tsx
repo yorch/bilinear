@@ -2,10 +2,12 @@ import { cleanup, fireEvent, render, screen, within } from '@testing-library/rea
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { IssueDetailContent } from './issue-detail-content';
 
-const offTeam = vi.hoisted(() => ({ value: false }));
+const offTeam = vi.hoisted(() => ({ guest: false, pending: false, value: false }));
+vi.mock('@/hooks/use-org-role', () => ({ useOrgRole: () => ({ isGuest: offTeam.guest }) }));
 vi.mock('@/lib/viewer-team-roles', async original => ({
   ...(await original<typeof import('@/lib/viewer-team-roles')>()),
   isOffTeam: () => offTeam.value,
+  isTeamRolePending: () => offTeam.pending,
 }));
 vi.mock('@/components/teams/team-read-only-notice', () => ({ TeamReadOnlyNotice: () => null }));
 
@@ -79,7 +81,7 @@ vi.mock('./issue-picker', () => ({ IssuePicker: () => null }));
 vi.mock('./issue-reaction-bar', () => ({ IssueReactionBar: () => null }));
 vi.mock('./issue-reminder-chip', () => ({ IssueReminderChip: () => null }));
 vi.mock('./pull-requests-section', () => ({ PullRequestsSection: () => null }));
-vi.mock('./relations-section', () => ({ RelationsSection: () => null }));
+vi.mock('./relations-section', () => ({ RelationsSection: () => <div>relations</div> }));
 vi.mock('./sub-issue-list', () => ({ SubIssueList: () => null }));
 
 afterEach(cleanup);
@@ -119,6 +121,36 @@ const FIELDS = [
   'issueDetail.properties.dueDate',
   'issueDetail.properties.estimate',
 ];
+
+describe('IssueDetailContent sections for a guest', () => {
+  afterEach(() => Object.assign(offTeam, { guest: false, pending: false, value: false }));
+
+  it('are not asked for until it is known that the guest is on the team', () => {
+    const shown = (state: Partial<typeof offTeam>) => {
+      Object.assign(offTeam, { guest: true, pending: false, value: false }, state);
+      const { queryByText, unmount } = renderContent('page');
+      const visible = queryByText('relations') !== null;
+      unmount();
+      return visible;
+    };
+    expect(shown({ pending: true })).toBe(false);
+    expect(shown({ value: true })).toBe(false);
+    expect(shown({})).toBe(true);
+    expect(shown({ guest: false, pending: true })).toBe(true);
+  });
+});
+
+describe('IssueDetailContent while the team role is loading', () => {
+  afterEach(() => Object.assign(offTeam, { guest: false, pending: false, value: false }));
+
+  it.each([true, false])('offers no edit it might have to take back (pending: %s)', pending => {
+    Object.assign(offTeam, { pending });
+    renderContent('page');
+    expect(screen.queryByRole('button', { name: 'issueDetail.editDescription' }) === null).toBe(
+      pending,
+    );
+  });
+});
 
 describe('IssueDetailContent property labels', () => {
   it('panel layout: every field name appears exactly once (the row label, no chip repeat)', () => {
@@ -263,6 +295,39 @@ describe('IssueDetailContent description saves', () => {
     expect(view.onUpdate.mock.calls).toEqual([
       ['i1', { description: '<p>typed</p>', descriptionBase: '<p>old</p>' }],
     ]);
+  });
+
+  it('saves unsynced text once typing pauses, and leaves synced text to the server', () => {
+    vi.useFakeTimers();
+    try {
+      const { edit, onUpdate, open } = setup();
+      open();
+      edit('<p>live</p>');
+      vi.advanceTimersByTime(60_000);
+      expect(onUpdate).not.toHaveBeenCalled();
+      edit('<p>a</p>', false, false);
+      vi.advanceTimersByTime(2_000);
+      edit('<p>ab</p>', false, false);
+      vi.advanceTimersByTime(2_000);
+      expect(onUpdate).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1_000);
+      expect(onUpdate.mock.calls.map(call => call[1].description)).toEqual(['<p>ab</p>']);
+      vi.advanceTimersByTime(60_000);
+      expect(onUpdate).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('saves when the page is closed or reloaded', () => {
+    const { edit, onUpdate, open } = setup();
+    open();
+    edit('<p>typed</p>');
+    fireEvent(window, new Event('pagehide'));
+    expect(onUpdate).toHaveBeenCalledWith('i1', {
+      description: '<p>typed</p>',
+      descriptionLateBase: '<p>old</p>',
+    });
   });
 
   it('ticking a box saves it and does not open the editor', () => {

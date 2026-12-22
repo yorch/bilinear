@@ -1817,3 +1817,14 @@ what is listed here.
 - Webhook payload viewer.
 - Settings nav still hides Import/Export from members although a member can import by URL.
 - `organization.logoUrl` still accepts external http(s) URLs.
+
+### 11.10 From the retest
+
+- Bold, links and other formatting-only changes made through the API while a room is live are overwritten by the room's next save. Words are kept.
+- A mention in text restored after a crash of the Yjs server notifies nobody.
+- The sweep that restores unsaved text scans by `updated_at`, which has no index; not measured on a large database.
+- A writer whose access is revoked mid-edit blocks saving for the room until it empties.
+- Sticky column headings inside swimlanes; "Remove from project/cycle" in the bulk bar shows even when nothing is set.
+- A private team whose last owner has left cannot be managed from the app.
+- Malformed ids give an internal error in queries other than `project` and `customView`.
+- Per-workspace limits beyond the six in the console; platform audit filter and export; webhook next-retry time.

@@ -3,6 +3,7 @@
 import { observer } from 'mobx-react-lite';
 import { useParams } from 'next/navigation';
 import { CycleListView } from '@/components/cycles/cycle-list-view';
+import { TeamNotFound } from '@/components/layouts/workspace-not-found';
 import { SyncErrorState } from '@/components/shared/sync-error-state';
 import { PageSkeleton } from '@/components/ui/skeleton';
 import { useDocumentTitle } from '@/hooks/use-document-title';
@@ -32,11 +33,7 @@ const TeamCyclesPage = observer(function TeamCyclesPage() {
   }
 
   if (!team) {
-    return (
-      <div className="flex flex-1 items-center justify-center text-sm text-muted-foreground">
-        {t('cycles.teamNotFound')}
-      </div>
-    );
+    return <TeamNotFound />;
   }
 
   return <CycleListView teamId={team.id} teamKey={teamKey} workspaceKey={workspace} />;

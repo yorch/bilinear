@@ -731,6 +731,15 @@ describe('projectResolvers', () => {
       ]);
       const teams = await projectResolvers.Project.teams(TEST_PROJECT as never, {}, ctx as never);
       expect(teams.map(t => t.id)).toEqual([TEST_TEAM.id]);
+      // That there is another is said; which one is not.
+      expect(
+        await projectResolvers.Project.hiddenTeamCount(TEST_PROJECT as never, {}, ctx as never),
+      ).toBe(1);
+    });
+
+    it('answers NOT_FOUND for an id that is not one, without asking the database', async () => {
+      await testAuthGuard(projectResolvers.Query.project, { id: 'apollo' }, ctx, 'NOT_FOUND');
+      expect(ctx.prisma.project.findUnique).not.toHaveBeenCalled();
     });
 
     it.each([

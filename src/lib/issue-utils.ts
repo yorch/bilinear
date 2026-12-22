@@ -1,5 +1,4 @@
-import type { Locale as DateFnsLocale } from 'date-fns';
-import { differenceInCalendarDays, format, isToday } from 'date-fns';
+import { differenceInCalendarDays, isToday } from 'date-fns';
 import { parseDate } from './date-parse';
 
 /**
@@ -72,15 +71,13 @@ export function getDueDateColor(
   return 'text-muted-foreground';
 }
 
-export function formatDueDate(
-  dueDate: string | null | undefined,
-  dateFnsLocale?: DateFnsLocale,
-): string {
+/** Day and short month in the order the locale uses: "Dec 22", "22 dic". */
+export function formatDueDate(dueDate: string | null | undefined, intlLocale = 'en-US'): string {
   const date = parseDate(dueDate);
   if (!date) {
     return '';
   }
-  return format(date, 'MMM d', dateFnsLocale ? { locale: dateFnsLocale } : undefined);
+  return date.toLocaleDateString(intlLocale, { day: 'numeric', month: 'short' });
 }
 
 /**

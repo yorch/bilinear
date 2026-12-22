@@ -24,6 +24,9 @@ export const MIN_PRIORITY = 0;
 /** Upper bound of the issue priority scale (4 = low). */
 export const MAX_PRIORITY = 4;
 
+/** Character-length cap for why a workspace was suspended. The dialog's field has the same. */
+export const MAX_SUSPENSION_REASON_LENGTH = 500;
+
 /** Character-length cap for a webhook's display name. */
 export const MAX_WEBHOOK_NAME_LENGTH = 256;
 

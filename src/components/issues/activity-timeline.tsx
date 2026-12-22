@@ -29,7 +29,9 @@ interface IssueActivity {
   createdAt: string;
   field: string;
   id: string;
+  newStateName: string | null;
   newValue: string | null;
+  oldStateName: string | null;
   oldValue: string | null;
 }
 
@@ -87,8 +89,11 @@ const EVENT_KEYS: Record<string, string> = {
 /**
  * Renders a stored activity value for a reader: ids become the entity's current
  * name (or "unavailable" once it is gone or not visible to the viewer).
+ * `serverName` names what this client has no row for: an archived status.
  */
-function useActivityValue(): (field: string, value: string) => string {
+type FormatValue = (field: string, value: string, serverName?: string | null) => string;
+
+function useActivityValue(): FormatValue {
   const t = useTranslations();
   const { formatDate } = useFormatters();
   const { cycleStore, issueStore, labelStore, projectStore, userStore, workflowStateStore } =
@@ -116,14 +121,14 @@ function useActivityValue(): (field: string, value: string) => string {
     }
   };
 
-  return (field, value) => {
+  return (field, value, serverName) => {
     if (field === 'priority') {
       return t(priorityLabelKey(Number(value)));
     }
     if (field === 'dueDate' || field === 'startDate') {
       return formatDate(parseDate(value) ?? value);
     }
-    return nameOf(field, value) ?? t('issueDetail.activity.unknownValue');
+    return nameOf(field, value) ?? serverName ?? t('issueDetail.activity.unknownValue');
   };
 }
 
@@ -135,7 +140,7 @@ function getFieldLabel(field: string, t: ReturnType<typeof useTranslations>): st
 function formatActivityDescription(
   activity: IssueActivity,
   t: ReturnType<typeof useTranslations>,
-  formatValue: (field: string, value: string) => string,
+  formatValue: FormatValue,
 ): string {
   const actorName = activity.actor?.displayName ?? t('issueDetail.activity.system');
   const eventKey = EVENT_KEYS[activity.field];
@@ -160,14 +165,14 @@ function formatActivityDescription(
     return t('issueDetail.activity.set', {
       actor: actorName,
       field,
-      value: formatValue(activity.field, activity.newValue),
+      value: formatValue(activity.field, activity.newValue, activity.newStateName),
     });
   }
   return t('issueDetail.activity.changed', {
     actor: actorName,
     field,
-    newValue: formatValue(activity.field, activity.newValue),
-    oldValue: formatValue(activity.field, activity.oldValue),
+    newValue: formatValue(activity.field, activity.newValue, activity.newStateName),
+    oldValue: formatValue(activity.field, activity.oldValue, activity.oldStateName),
   });
 }
 

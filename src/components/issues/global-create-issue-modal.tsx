@@ -13,7 +13,7 @@ import { useOrgRole } from '@/hooks/use-org-role';
 import { useTranslations } from '@/hooks/use-translations';
 import { defaultIssueStateId } from '@/lib/issue-default-state';
 import { toIssueLabels, toIssueUsers } from '@/lib/issue-mappers';
-import { canWriteToTeam, isOffTeam } from '@/lib/viewer-team-roles';
+import { canWriteToTeam, isOffTeam, isTeamRolePending } from '@/lib/viewer-team-roles';
 import { useStore } from '@/providers/store-provider';
 
 /**
@@ -92,6 +92,11 @@ const GlobalCreateIssueModalInner = observer(function GlobalCreateIssueModalInne
   const handleCreate = useIssueCreate(team, states);
   const labels = toIssueLabels(labelStore.all.filter(l => !l.teamId || l.teamId === team?.id));
   const users = toIssueUsers(userStore.all);
+
+  // Not known yet which teams take a new issue: neither the form nor "no teams".
+  if (!team && teamStore.all.some(option => isTeamRolePending(option.id))) {
+    return null;
+  }
 
   if (!team) {
     const joinable = isGuest

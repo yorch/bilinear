@@ -21,13 +21,14 @@ import { Button } from '@/components/ui/button';
 import { EmptyState } from '@/components/ui/empty-state';
 import { PageHeader } from '@/components/ui/page-header';
 import { POPOVER_ITEM_CLASS, SelectPopover } from '@/components/ui/select-popover';
+import { useLeavePage } from '@/hooks/use-leave-page';
 import { useOrgRole } from '@/hooks/use-org-role';
 import { useTranslations } from '@/hooks/use-translations';
 import { gqlMutate } from '@/lib/graphql';
 import { toast } from '@/lib/toast';
 import { TransactionQueue } from '@/lib/transaction-queue';
 import { cn, TOUCH_TARGET_SQUARE } from '@/lib/utils';
-import { canWriteToTeam } from '@/lib/viewer-team-roles';
+import { canWriteToTeam, isTeamRolePending } from '@/lib/viewer-team-roles';
 import { useStore } from '@/providers/store-provider';
 
 interface DocumentEditorProps {
@@ -106,6 +107,8 @@ export const DocumentEditor = observer(function DocumentEditor({
     },
     [contentBase, saveQueue],
   );
+
+  useLeavePage(() => saveQueue.flush());
 
   // Sync title from the store when a remote update arrives — but never over a
   // local edit that is still waiting to be saved OR sent and unacknowledged, or
@@ -382,7 +385,7 @@ export const DocumentEditor = observer(function DocumentEditor({
           )}
         </div>
       )}
-      {!canWrite && (
+      {!canWrite && !(doc.teamId && isTeamRolePending(doc.teamId)) && (
         <p
           className="border-b border-border bg-muted/50 px-4 py-2 text-sm text-foreground-secondary md:px-8"
           role="note"

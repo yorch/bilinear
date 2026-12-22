@@ -24,6 +24,7 @@ import { TeamReadOnlyNotice } from '@/components/teams/team-read-only-notice';
 import { Badge } from '@/components/ui/badge';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { useFormatters } from '@/hooks/use-formatters';
+import { useLeavePage } from '@/hooks/use-leave-page';
 import { useOrgRole } from '@/hooks/use-org-role';
 import { useTranslations } from '@/hooks/use-translations';
 import { collectDescendantIds } from '@/lib/issue-hierarchy';
@@ -31,7 +32,7 @@ import { buildIssueHref } from '@/lib/issue-nav';
 import { getBranchName } from '@/lib/issue-utils';
 import { toast } from '@/lib/toast';
 import { cn, TOUCH_TARGET } from '@/lib/utils';
-import { isOffTeam } from '@/lib/viewer-team-roles';
+import { isOffTeam, isTeamRolePending } from '@/lib/viewer-team-roles';
 import { useStore } from '@/providers/store-provider';
 import type { IssueDetail, IssueLabel, IssueUser, WorkflowState } from '@/types/issues';
 import { ActivityTimeline } from './activity-timeline';
@@ -74,6 +75,9 @@ export interface IssueDetailContentProps {
   users: IssueUser[];
 }
 
+/** How long typing has to pause before a description the live document lacks is saved. */
+const DESC_SAVE_IDLE_MS = 3_000;
+
 type DiscussionTab = 'comments' | 'activity';
 
 /**
@@ -96,8 +100,8 @@ export const IssueDetailContent = observer(function IssueDetailContent({
   const { userStore, teamStore, issueStore } = useStore();
   // A public team's issue, seen from outside the team. The server lets workspace
   // members read all of it and guests only what is synced to them, and refuses
-  // both every write.
-  const readOnly = isOffTeam(issue.teamId);
+  // both every write. Nothing is offered until it is known which of these it is.
+  const readOnly = isOffTeam(issue.teamId) || isTeamRolePending(issue.teamId);
   const { isGuest } = useOrgRole();
   const openProperty = readOnly ? null : requestedProperty;
   useReadIssueNotifications(issue.id);
@@ -117,6 +121,7 @@ export const IssueDetailContent = observer(function IssueDetailContent({
   const descDirtyRef = useRef(false);
   const descBase = useUnsyncedBase();
   const lastDescSaveRef = useRef<ReturnType<typeof descBase.take>>(null);
+  const descTimerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
   const [branchCopied, setBranchCopied] = useState(false);
   const [tab, setTab] = useState<DiscussionTab>('comments');
   const titleRef = useRef<HTMLTextAreaElement>(null);
@@ -192,6 +197,7 @@ export const IssueDetailContent = observer(function IssueDetailContent({
   };
 
   const commitDesc = () => {
+    clearTimeout(descTimerRef.current);
     if (!descDirtyRef.current) {
       return;
     }
@@ -236,6 +242,7 @@ export const IssueDetailContent = observer(function IssueDetailContent({
       }
     };
   });
+  useLeavePage(() => leaveRef.current());
   useEffect(() => {
     if (!editingDesc) {
       return;
@@ -578,6 +585,11 @@ export const IssueDetailContent = observer(function IssueDetailContent({
               descDirtyRef.current = true;
               descBase.note(change, issue.description ?? '');
               setDescDraft(html);
+              // What the live document has, the server saves by itself.
+              if (!change.synced) {
+                clearTimeout(descTimerRef.current);
+                descTimerRef.current = setTimeout(() => commitDescRef.current(), DESC_SAVE_IDLE_MS);
+              }
             }}
             placeholder={t('issueDetail.descriptionPlaceholderFull')}
             readOnly={false}
@@ -665,7 +677,7 @@ export const IssueDetailContent = observer(function IssueDetailContent({
 
   // A guest outside the team may not read these, so asking would only fail.
   const sections =
-    readOnly && isGuest ? null : (
+    isGuest && readOnly ? null : (
       <>
         <IssueReactionBar currentUserId={currentUserId} issueId={issue.id} readOnly={readOnly} />
         {!readOnly && <AiInsights issueId={issue.id} />}

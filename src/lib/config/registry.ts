@@ -231,6 +231,7 @@ export const SETTINGS: readonly SettingDefinition[] = [
     visibleTo: 'platform-admin',
   }),
   defineSetting({
+    bounds: { max: 100, min: 0 },
     default: '',
     editableBy: 'platform-admin',
     env: { mode: 'default', name: 'ANTHROPIC_MODEL' },
@@ -242,6 +243,7 @@ export const SETTINGS: readonly SettingDefinition[] = [
     visibleTo: 'platform-admin',
   }),
   defineSetting({
+    bounds: { max: 100, min: 0 },
     default: '',
     editableBy: 'platform-admin',
     env: { mode: 'default', name: 'OPENAI_MODEL' },

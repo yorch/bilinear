@@ -9,6 +9,7 @@
 
 import { env } from '@/server/lib/env';
 import { childLogger } from '@/server/lib/logger';
+import { updateEffectsIdle } from '@/server/services/issue-update';
 import { server } from './server';
 
 const log = childLogger({ module: 'yjs' });
@@ -36,7 +37,10 @@ async function shutdown() {
   // `destroy()` waits for every room to store and unload. One that cannot be
   // stored never unloads, so the wait needs an end.
   const stopped = await Promise.race([
-    server.destroy().then(() => true),
+    server
+      .destroy()
+      .then(updateEffectsIdle)
+      .then(() => true),
     new Promise<false>(resolve => setTimeout(() => resolve(false), SHUTDOWN_DEADLINE_MS)),
   ]);
   if (!stopped) {

@@ -3,6 +3,11 @@ import { describe, expect, it, vi } from 'vitest';
 import { IssueListView } from './issue-list-view';
 import type { IssueRowData } from './issue-row';
 
+vi.mock('@/lib/viewer-team-roles', async original => ({
+  ...(await original<typeof import('@/lib/viewer-team-roles')>()),
+  canWriteToTeam: () => true,
+  isTeamRolePending: () => false,
+}));
 vi.mock('@/hooks/use-translations', () => ({
   useTranslations: () => (key: string, params?: Record<string, unknown>) =>
     params ? `${key}:${JSON.stringify(params)}` : key,

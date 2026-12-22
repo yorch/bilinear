@@ -44,6 +44,24 @@ export interface IssueUpdateDeps {
   webhook: Pick<WebhookService, 'dispatchEvents' | 'isTeamPrivate'>;
 }
 
+const pendingEffects = new Set<Promise<unknown>>();
+
+/** Lets {@link updateEffectsIdle} wait for `work`, which must not reject. */
+export function runInBackground(work: Promise<unknown>): void {
+  pendingEffects.add(work);
+  void work.finally(() => pendingEffects.delete(work));
+}
+
+/**
+ * Resolves when no effect is running. A process that is about to exit has to wait
+ * for it: the write is committed, so nobody would send its notifications again.
+ */
+export async function updateEffectsIdle(): Promise<void> {
+  while (pendingEffects.size > 0) {
+    await Promise.all(pendingEffects);
+  }
+}
+
 /** Columns that get a line in the issue's activity timeline when they change. */
 const TRACKED_FIELDS = [
   'stateId',
@@ -187,7 +205,9 @@ export async function runIssueUpdateEffects(
     return;
   }
   const background = (effect: string, run: () => Promise<unknown>) => {
-    void run().catch(err => log.error({ effect, err, orgId }, 'Issue update side effect failed'));
+    runInBackground(
+      run().catch(err => log.error({ effect, err, orgId }, 'Issue update side effect failed')),
+    );
   };
 
   background('notifications', async () => {

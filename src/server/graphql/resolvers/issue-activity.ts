@@ -7,6 +7,21 @@ import type { GraphQLContext } from '../context';
 import { getRequestVisibility } from '../request-visibility';
 import { requireIssueReader } from '../team-access';
 
+/**
+ * The status behind a `stateId` entry. Clients are not sent archived states, so
+ * they cannot name one themselves; anyone who may read the history may.
+ */
+async function stateName(
+  activity: IssueActivity,
+  id: string | null,
+  ctx: GraphQLContext,
+): Promise<string | null> {
+  if (activity.field !== 'stateId' || !id) {
+    return null;
+  }
+  return (await ctx.loaders.workflowState.load(id))?.name ?? null;
+}
+
 export const issueActivityResolvers = {
   IssueActivity: {
     actor: async (activity: IssueActivity, _args: unknown, ctx: GraphQLContext) => {
@@ -15,6 +30,10 @@ export const issueActivityResolvers = {
       }
       return ctx.services.user.findById(activity.actorId);
     },
+    newStateName: (activity: IssueActivity, _args: unknown, ctx: GraphQLContext) =>
+      stateName(activity, activity.newValue, ctx),
+    oldStateName: (activity: IssueActivity, _args: unknown, ctx: GraphQLContext) =>
+      stateName(activity, activity.oldValue, ctx),
   },
 
   Query: {

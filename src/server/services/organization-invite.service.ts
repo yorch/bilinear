@@ -68,8 +68,10 @@ export class AlreadyMemberError extends Error {
 }
 
 export class TooManyInvitesError extends Error {
-  constructor() {
-    super(`An organization can have at most ${MAX_PENDING_INVITES} pending invitations`);
+  constructor(max: number) {
+    super(
+      `This workspace can have at most ${max} pending invitation${max === 1 ? '' : 's'}. Revoke one, or wait until one is accepted.`,
+    );
     this.name = 'TooManyInvitesError';
   }
 }
@@ -215,7 +217,7 @@ export class OrganizationInviteService {
       this.config.getInt(INVITE_EXPIRY_DAYS_KEY, { orgId: params.orgId }),
     ]);
     if (pending >= maxPending) {
-      throw new TooManyInvitesError();
+      throw new TooManyInvitesError(maxPending);
     }
     const { exceeded } = await checkFixedWindow(
       `rl:invite:${params.orgId}:${email}`,

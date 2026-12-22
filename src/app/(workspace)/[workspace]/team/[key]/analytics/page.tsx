@@ -7,6 +7,7 @@ import { BarColumns } from '@/components/analytics/bar-columns';
 import { CycleVelocitySection } from '@/components/analytics/cycle-velocity-section';
 import { InsightsSection } from '@/components/analytics/insights-section';
 import { StatCard } from '@/components/analytics/stat-card';
+import { TeamNotFound } from '@/components/layouts/workspace-not-found';
 import { InlineRetry } from '@/components/shared/inline-retry';
 import { SyncErrorState } from '@/components/shared/sync-error-state';
 import { ColorDot } from '@/components/ui/color-dot';
@@ -17,12 +18,12 @@ import { PageSkeleton } from '@/components/ui/skeleton';
 import { useDocumentTitle } from '@/hooks/use-document-title';
 import { useFormatters } from '@/hooks/use-formatters';
 import { useRetryableFetch } from '@/hooks/use-retryable-fetch';
+import { useTeamWideAccess } from '@/hooks/use-team-wide-access';
 import { useTranslations } from '@/hooks/use-translations';
 import { formatAvgCycleDays } from '@/lib/format-cycle-days';
 import { gqlQuery } from '@/lib/graphql';
 import { stateChartColor } from '@/lib/planning-utils';
 import { cn } from '@/lib/utils';
-import { isViewerTeamGuest } from '@/lib/viewer-team-roles';
 import { useStore } from '@/providers/store-provider';
 
 // ---------------------------------------------------------------------------
@@ -238,6 +239,7 @@ const TeamAnalyticsPage = observer(function TeamAnalyticsPage() {
 
   const team = teamStore.findByKey(teamKey);
   const teamId = team?.id ?? null;
+  const access = useTeamWideAccess(team?.id);
 
   // ── Date-range preset ─────────────────────────────────────────────────────
 
@@ -439,14 +441,14 @@ const TeamAnalyticsPage = observer(function TeamAnalyticsPage() {
     refetch: retryTeamHealth,
   } = useRetryableFetch<TeamHealthResult | null>(
     () =>
-      teamId
+      teamId && access === 'allowed'
         ? gqlQuery<TeamHealthResult>(
             TEAM_HEALTH_QUERY,
             { input: { teamId } },
             'analyticsTeamHealth',
           )
         : Promise.resolve(null),
-    [teamId],
+    [teamId, access],
     null,
   );
 
@@ -461,14 +463,14 @@ const TeamAnalyticsPage = observer(function TeamAnalyticsPage() {
   }
 
   if (!team) {
-    return (
-      <div className="flex flex-1 items-center justify-center text-sm text-muted-foreground">
-        {t('analytics.team.teamNotFound')}
-      </div>
-    );
+    return <TeamNotFound />;
   }
 
-  if (isViewerTeamGuest(team.id)) {
+  if (access === 'pending') {
+    return <PageSkeleton />;
+  }
+
+  if (access === 'refused') {
     return (
       <EmptyState
         className="flex-1"

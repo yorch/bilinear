@@ -215,7 +215,7 @@ function TenantsInner() {
                         {tenant.urlKey} · {tenant.dataRegion}
                       </p>
                       {tenant.suspendedReason ? (
-                        <p className="mt-0.5 text-xs text-warning-subtle-foreground">
+                        <p className="mt-0.5 text-xs text-warning-subtle-foreground wrap-anywhere">
                           {tenant.suspendedReason}
                         </p>
                       ) : null}

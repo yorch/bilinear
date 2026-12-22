@@ -20,10 +20,10 @@ import { useIssueShortcuts } from '@/hooks/use-issue-shortcuts';
 import { useIssueUpdate } from '@/hooks/use-issue-update';
 import { useRetryableFetch } from '@/hooks/use-retryable-fetch';
 import { useTranslations } from '@/hooks/use-translations';
-import { gqlMutate, isGqlErrorCode } from '@/lib/graphql';
+import { gqlMutate, isGqlErrorCode, isPermissionError } from '@/lib/graphql';
 import { toIssueDetail, toIssueLabels, toIssueSyncRow, toIssueUsers } from '@/lib/issue-mappers';
 import { getErrorMessage } from '@/lib/utils';
-import { isOffTeam } from '@/lib/viewer-team-roles';
+import { isOffTeam, isTeamRolePending } from '@/lib/viewer-team-roles';
 import { useStore } from '@/providers/store-provider';
 import type { IssueDetail, IssueLabel, IssueUser, WorkflowState } from '@/types/issues';
 
@@ -65,7 +65,8 @@ const IssueDetailPage = observer(function IssueDetailPage() {
   const { workspace, id: key } = useParams<{ workspace: string; id: string }>();
   const router = useRouter();
   const searchParams = useSearchParams();
-  const { issueStore, teamStore, workflowStateStore, labelStore, userStore } = useStore();
+  const { issueStore, teamStore, workflowStateStore, labelStore, syncStore, userStore } =
+    useStore();
 
   // `from`/`fromLabel` are set by list pages (my-issues, project, custom
   // views, etc.) when linking into this route, so close/breadcrumb can
@@ -158,15 +159,19 @@ const IssueDetailPage = observer(function IssueDetailPage() {
 
   // A NOT_FOUND is an answer, not a failure — it renders as "no such issue"
   // rather than as something worth retrying. An issue deleted remotely while
-  // open leaves the store and lands here too.
-  const notFound = !storeIssue && !loading && (isGqlErrorCode(cause, 'NOT_FOUND') || !loadFailed);
+  // open leaves the store and lands here too, and so does one whose team just
+  // turned private, which a guest is refused rather than told is missing.
+  const notFound =
+    !storeIssue &&
+    !loading &&
+    (!loadFailed || isGqlErrorCode(cause, 'NOT_FOUND') || isGqlErrorCode(cause, 'FORBIDDEN'));
 
   // The default (store-backed) updater: optimistic write, queue, rollback and
   // reconcile all land in the pool this page now reads.
   const handleUpdate = useIssueUpdate();
 
   const { subscribed, toggle: toggleSubscription } = useIssueSubscription(
-    issue && !isOffTeam(issue.teamId) ? issue.id : undefined,
+    issue && !isOffTeam(issue.teamId) && !isTeamRolePending(issue.teamId) ? issue.id : undefined,
   );
   useHotkeys('shift+s', toggleSubscription, {}, [subscribed, issue?.id]);
 
@@ -191,7 +196,10 @@ const IssueDetailPage = observer(function IssueDetailPage() {
     onUpdate: handleUpdate,
   });
 
-  if (!issue && loading) {
+  // A guest may be synced an issue they may not ask for by id, so a refusal only
+  // counts once the first sync is in.
+  const syncPending = syncStore.status === 'idle' || syncStore.status === 'bootstrapping';
+  if (!issue && (loading || (syncPending && isPermissionError(cause)))) {
     return <DetailPanelSkeleton />;
   }
 

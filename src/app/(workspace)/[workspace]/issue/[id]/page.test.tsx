@@ -1,5 +1,6 @@
 import { act, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { GqlError } from '@/lib/graphql';
 import { RootStore } from '@/stores/root-store';
 import IssueDetailPage from './page';
 
@@ -83,5 +84,15 @@ describe('/issue/[id]', () => {
     gqlMutate.mockResolvedValue({ issue: null });
     await open('OPS-99');
     expect(screen.getByTestId('workspace-not-found')).toBeTruthy();
+  });
+
+  it('treats an issue a guest is refused as missing, once the first sync is in', async () => {
+    gqlMutate.mockRejectedValue(new GqlError('Not a member of this team', 'FORBIDDEN'));
+    holder.store.syncStore.setStatus('bootstrapping');
+    await open(ID);
+    expect(screen.queryByTestId('workspace-not-found')).toBeNull();
+    act(() => holder.store.syncStore.setStatus('connected'));
+    expect(screen.getByTestId('workspace-not-found')).toBeTruthy();
+    expect(screen.queryByText('Not a member of this team')).toBeNull();
   });
 });

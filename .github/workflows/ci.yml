@@ -145,6 +145,7 @@ jobs:
           PROJECT_TEST_DB: ${{ env.DATABASE_URL }}
           STALE_ISSUE_TEST_DB: ${{ env.DATABASE_URL }}
           TEAM_TEST_DB: ${{ env.DATABASE_URL }}
+          YJS_TEXT_TEST_DB: ${{ env.DATABASE_URL }}
         run: >-
           yarn vitest run --no-file-parallelism
           src/server/services/duplicate-suggestion.db.test.ts
@@ -155,6 +156,8 @@ jobs:
           src/server/services/stale-issue.db.test.ts
           src/server/services/team-config.db.test.ts
           src/server/services/team.db.test.ts
+          src/server/yjs/save-text.db.test.ts
+          src/server/yjs/server.db.test.ts
 
       - name: Seed test database
         run: yarn db:seed

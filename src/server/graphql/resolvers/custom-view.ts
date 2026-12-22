@@ -1,6 +1,7 @@
 import { GraphQLError } from 'graphql';
 import type { CustomView } from '../../../generated/prisma';
 import { isCustomViewVisible } from '../../lib/entity-visibility';
+import { UUID_RE } from '../../lib/uuid';
 import { requireAuth, requireTeamMember } from '../../middleware/auth';
 import {
   type CustomViewCreateInput,
@@ -152,7 +153,7 @@ export const customViewResolvers = {
     customView: async (_parent: unknown, { id }: { id: string }, ctx: GraphQLContext) => {
       requireAuth(ctx);
 
-      const customView = await ctx.services.customView.findById(id);
+      const customView = UUID_RE.test(id) ? await ctx.services.customView.findById(id) : null;
       if (!customView || customView.organizationId !== ctx.orgId) {
         throw new GraphQLError('Custom view not found', {
           extensions: { code: 'NOT_FOUND' },

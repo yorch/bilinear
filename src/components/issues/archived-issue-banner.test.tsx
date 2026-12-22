@@ -7,6 +7,11 @@ vi.mock('@/hooks/use-translations', () => ({ useTranslations: () => (key: string
 vi.mock('@/hooks/use-issue-removal', () => ({
   useIssueRemoval: () => ({ unarchive: state.unarchive }),
 }));
+vi.mock('@/lib/viewer-team-roles', async original => ({
+  ...(await original<typeof import('@/lib/viewer-team-roles')>()),
+  canWriteToTeam: () => true,
+  isTeamRolePending: () => false,
+}));
 vi.mock('@/providers/store-provider', () => ({
   useStore: () => ({
     issueStore: { findById: (id: string) => ({ archivedAt: state.archivedAt, id, teamId: 't1' }) },

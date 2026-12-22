@@ -97,6 +97,42 @@ export function auditResourceLabel(
   return { id: resolveName?.(resourceType, resourceId) ?? resourceId.slice(0, 8), type };
 }
 
+/**
+ * One line under the action for the rows whose label alone hides what happened:
+ * which settings changed, and what a platform admin did while impersonating.
+ */
+export function auditDetail(
+  t: (key: string, params?: Record<string, string | number>) => string,
+  action: string,
+  metadata: Record<string, unknown> | null | undefined,
+): string | null {
+  const strings = (value: unknown): string[] =>
+    Array.isArray(value) ? value.filter(v => typeof v === 'string') : [];
+  if (action === 'impersonation.action') {
+    const operations = strings(metadata?.operations).join(', ');
+    return operations && metadata?.failed === true
+      ? t('settings.auditLog.detail.failed', { operations })
+      : operations || null;
+  }
+  const changed = strings(metadata?.changed).map(field => {
+    const key = `settings.auditLog.detail.fields.${field}`;
+    const label = t(key);
+    return label === key ? field : label;
+  });
+  return changed.length > 0
+    ? t('settings.auditLog.detail.changed', { fields: changed.join(', ') })
+    : null;
+}
+
+/** The platform admin behind an impersonated session's row; the row's user is who they acted as. */
+export function auditImpersonator(
+  action: string,
+  metadata: Record<string, unknown> | null | undefined,
+): string | null {
+  const name = action.startsWith('impersonation.') ? metadata?.impersonatorName : null;
+  return typeof name === 'string' && name ? name : null;
+}
+
 export interface AuditNameLookups {
   member: (id: string) => string | null;
   team: (id: string) => string | null;

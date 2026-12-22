@@ -13,6 +13,7 @@ import { IssueListView, type ListGroupBy } from '@/components/issues/issue-list-
 import { LazyIssueDetailPanel } from '@/components/issues/lazy-issue-detail-panel';
 import { ALL_GROUP_OPTIONS, ListDisplayControls } from '@/components/issues/list-display-controls';
 import { ViewToggle } from '@/components/issues/view-toggle';
+import { TeamNotFound } from '@/components/layouts/workspace-not-found';
 import { type GanttItem, GanttView } from '@/components/roadmap/gantt-view';
 import { ConfirmDialog } from '@/components/shared/confirm-dialog';
 import { SyncErrorState } from '@/components/shared/sync-error-state';
@@ -216,11 +217,7 @@ const BacklogPage = observer(function BacklogPage() {
   }
 
   if (!team) {
-    return (
-      <div className="flex flex-1 items-center justify-center text-sm text-muted-foreground">
-        {t('issues.teamNotFound')}
-      </div>
-    );
+    return <TeamNotFound />;
   }
 
   const csvExport = (

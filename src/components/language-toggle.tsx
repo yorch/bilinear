@@ -51,7 +51,10 @@ export function LanguageToggle({ className, compact = false }: LanguageTogglePro
 
   return (
     <fieldset
-      className={cn('flex items-center gap-0.5 rounded-md bg-muted p-0.5 border-0 m-0', className)}
+      className={cn(
+        'relative flex items-center gap-0.5 rounded-md bg-muted p-0.5 border-0 m-0',
+        className,
+      )}
     >
       <legend className="sr-only">{t('language.language')}</legend>
       {locales.map(l => (

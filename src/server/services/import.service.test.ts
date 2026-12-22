@@ -22,6 +22,12 @@ describe('parseCsv', () => {
     expect(rows[1]).toEqual(['He said "hi"', 'ok']);
   });
 
+  it.each([';', '\t'])('splits a file separated by %j', delimiter => {
+    const { headers, rows } = parseCsv(`Title${delimiter}Status\nA, b${delimiter}Todo`);
+    expect(headers).toEqual(['Title', 'Status']);
+    expect(rows).toEqual([['A, b', 'Todo']]);
+  });
+
   it('ignores trailing blank lines and CRLF', () => {
     const { rows } = parseCsv('Title\r\nA\r\n\r\n');
     expect(rows).toEqual([['A']]);

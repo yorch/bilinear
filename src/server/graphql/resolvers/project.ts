@@ -5,6 +5,7 @@ import { DEFAULT_LIST_LIMIT, MAX_LIST_LIMIT } from '../../lib/limits';
 import { logger } from '../../lib/logger';
 import { clampLimit } from '../../lib/pagination';
 import { getSyncVisibility } from '../../lib/sync-visibility';
+import { UUID_RE } from '../../lib/uuid';
 import { isOrgAdmin, requireAuth, requireOrgNotGuest } from '../../middleware/auth';
 import { issueVisibilityWhere } from '../../services/analytics.service';
 import { IssueService } from '../../services/issue.service';
@@ -52,6 +53,14 @@ async function requireVisibleProject(
     throw new GraphQLError(notFound, { extensions: { code: 'NOT_FOUND' } });
   }
   return project;
+}
+
+/** The project's teams the caller may see, and how many others it has. */
+async function splitTeams(ctx: GraphQLContext, projectId: string) {
+  const teams = await ctx.services.project.getTeams(projectId);
+  const seen = await Promise.all(teams.map(team => canSeeTeam(ctx, team)));
+  const visible = teams.filter((_, i) => seen[i]);
+  return { hiddenCount: teams.length - visible.length, visible };
 }
 
 /** The same answer for a team that does not exist and one the caller cannot see. */
@@ -531,6 +540,9 @@ export const projectResolvers = {
       return ctx.loaders.user.load(project.creatorId);
     },
 
+    hiddenTeamCount: async (project: Project, _args: unknown, ctx: GraphQLContext) =>
+      (await splitTeams(ctx, project.id)).hiddenCount,
+
     issues: async (project: Project, _args: unknown, ctx: GraphQLContext) => {
       // A project spans teams, so this list is a backdoor around the
       // team-scoped `issues` query unless it applies the same scope: nothing
@@ -636,11 +648,8 @@ export const projectResolvers = {
       return result.scope;
     },
 
-    teams: async (project: Project, _args: unknown, ctx: GraphQLContext) => {
-      const teams = await ctx.services.project.getTeams(project.id);
-      const visible = await Promise.all(teams.map(team => canSeeTeam(ctx, team)));
-      return teams.filter((_, i) => visible[i]);
-    },
+    teams: async (project: Project, _args: unknown, ctx: GraphQLContext) =>
+      (await splitTeams(ctx, project.id)).visible,
 
     updates: async (project: Project, _args: unknown, ctx: GraphQLContext) =>
       ctx.services.project.getProjectUpdates(project.id),
@@ -657,6 +666,10 @@ export const projectResolvers = {
     project: async (_parent: unknown, { id }: { id: string }, ctx: GraphQLContext) => {
       requireAuth(ctx);
 
+      // Postgres rejects a malformed uuid outright; to the caller it is just not there.
+      if (!UUID_RE.test(id)) {
+        throw new GraphQLError('Project not found', { extensions: { code: 'NOT_FOUND' } });
+      }
       return requireVisibleProject(ctx, id);
     },
 

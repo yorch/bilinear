@@ -2,6 +2,13 @@ import { announceSession, endClientSession, getClientSession } from '@/lib/clien
 import { clearCommentDrafts } from '@/lib/comment-drafts';
 import { gql } from '@/lib/graphql';
 
+let signedInHere = false;
+
+/** Whether this document has completed a sign-in; a sign-out ends the document. */
+export function hasSignedIn(): boolean {
+  return signedInHere;
+}
+
 /**
  * Install a GraphQL auth result as httpOnly session cookies. Shared by every
  * login entry point (magic-link verify, OAuth callbacks) so the
@@ -19,6 +26,7 @@ export async function installSessionCookies(tokens: {
     method: 'POST',
   });
   if (res.ok) {
+    signedInHere = true;
     await adoptSession(tokens.accessToken);
   }
   return res.ok;

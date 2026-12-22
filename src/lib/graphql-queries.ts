@@ -284,6 +284,8 @@ export const ISSUE_ACTIVITIES_QUERY = `
       field
       oldValue
       newValue
+      oldStateName
+      newStateName
       createdAt
       actor {
         id

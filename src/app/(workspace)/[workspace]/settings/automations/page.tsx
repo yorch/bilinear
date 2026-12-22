@@ -20,6 +20,7 @@ import { RowsSkeleton } from '@/components/ui/skeleton';
 import { Switch } from '@/components/ui/switch';
 import { useDocumentTitle } from '@/hooks/use-document-title';
 import { useFormatters } from '@/hooks/use-formatters';
+import { useRetryOnRoleChange } from '@/hooks/use-retry-on-role-change';
 import { useRetryableFetch } from '@/hooks/use-retryable-fetch';
 import { useTranslations } from '@/hooks/use-translations';
 import { GqlError, gqlMutate } from '@/lib/graphql';
@@ -200,6 +201,7 @@ const AutomationsSettingsPage = observer(function AutomationsSettingsPage() {
     [],
     null,
   );
+  useRetryOnRoleChange(cause, load);
 
   const actionConfig = buildActionConfig(actionType, draft);
 

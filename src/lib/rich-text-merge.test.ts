@@ -27,6 +27,15 @@ describe('mergeBlocks', () => {
   });
 });
 
+it('does not repeat a block that was stored while I was still typing it', () => {
+  expect(mergeHtml('<p>a</p>', '<p>abcd</p>', '<p>abc</p>')).toBe('<p>abcd</p>');
+  expect(mergeHtml('', '<p>abcd</p><p>e</p>', '<p>ab</p><p>new</p>')).toBe(
+    '<p>abcd</p><p>e</p><p>new</p>',
+  );
+  // Not all of theirs is in mine, so both stay.
+  expect(mergeHtml('<p>a</p>', '<p>abcd</p>', '<p>abX</p>')).toBe('<p>abX</p><p>abcd</p>');
+});
+
 describe('splitHtmlBlocks', () => {
   it('splits at the top level only', () => {
     const blocks = [

@@ -53,10 +53,11 @@ export function importRowErrorMessage(err: unknown): string | null {
   return err instanceof Error && REPORTABLE_ROW_ERRORS.has(err.name) ? err.message : null;
 }
 
-/** Semicolon when the header line has more of them than commas, else comma. */
-function detectDelimiter(src: string): ',' | ';' {
-  let commas = 0;
-  let semicolons = 0;
+const DELIMITERS = [',', ';', '\t'] as const;
+
+/** Whichever of the delimiters the header line has most of; comma when in doubt. */
+function detectDelimiter(src: string): (typeof DELIMITERS)[number] {
+  const counts = { ',': 0, ';': 0, '\t': 0 };
   let inQuotes = false;
   for (const ch of src) {
     if (ch === '"') {
@@ -65,11 +66,12 @@ function detectDelimiter(src: string): ',' | ';' {
       if (ch === '\n') {
         break;
       }
-      commas += ch === ',' ? 1 : 0;
-      semicolons += ch === ';' ? 1 : 0;
+      if (ch === ',' || ch === ';' || ch === '\t') {
+        counts[ch]++;
+      }
     }
   }
-  return semicolons > commas ? ';' : ',';
+  return DELIMITERS.reduce((best, d) => (counts[d] > counts[best] ? d : best));
 }
 
 export interface ParsedCsv {
@@ -83,7 +85,8 @@ export interface ParsedCsv {
 
 /**
  * Parse CSV text into headers + rows. Handles quoted fields, escaped quotes
- * (""), delimiters/newlines inside quotes, and semicolon-separated files.
+ * (""), delimiters/newlines inside quotes, and files separated by
+ * semicolons or tabs.
  * Intentionally dependency-free.
  */
 export function parseCsv(text: string): ParsedCsv {
@@ -355,7 +358,8 @@ export class ImportService {
     for (let r = 0; r < rows.length; r++) {
       const cells = rows[r];
       const row = rowNumbers[r];
-      const title = cells[columns.title]?.trim();
+      // A title is one line everywhere it is shown.
+      const title = cells[columns.title]?.replace(/\s+/g, ' ').trim();
       if (!title) {
         result.errors.push({ code: 'MISSING_TITLE', message: null, row });
         result.skipped++;

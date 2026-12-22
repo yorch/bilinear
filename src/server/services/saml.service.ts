@@ -60,6 +60,8 @@ export interface SamlConfigInput {
   jitProvisioning?: boolean;
   nameAttribute?: string;
   ssoEnforced?: boolean;
+  /** Replace settings that are being enforced with ones nobody has signed in with yet. */
+  untestedConfirmed?: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -72,6 +74,8 @@ export interface SamlConfigInput {
 
 const DSIG_NS = 'http://www.w3.org/2000/09/xmldsig#';
 const SAML_NS = 'urn:oasis:names:tc:SAML:2.0:assertion';
+const SAMLP_NS = 'urn:oasis:names:tc:SAML:2.0:protocol';
+const STATUS_SUCCESS = 'urn:oasis:names:tc:SAML:2.0:status:Success';
 
 /** Parse XML, refusing what a lenient parser would repair and any DOCTYPE. */
 function parseXml(xml: string): Document {
@@ -130,6 +134,27 @@ function readAttribute(assertion: Element, name: string): string | null {
   return null;
 }
 
+/**
+ * Refuse an answer that says the sign-in failed. Such a Response carries no
+ * assertion and is usually unsigned, so without this it reads as a signing
+ * problem. Read from unverified XML, which is fine: it can only refuse.
+ */
+function assertStatusSuccess(doc: Document): void {
+  const status = onlyChild(
+    onlyChild(doc.documentElement, SAMLP_NS, 'Status'),
+    SAMLP_NS,
+    'StatusCode',
+  );
+  const value = status?.getAttribute('Value');
+  if (status && value && value !== STATUS_SUCCESS) {
+    const detail = onlyChild(status, SAMLP_NS, 'StatusCode')?.getAttribute('Value');
+    throw new SamlParseError(
+      `The identity provider answered ${detail ? `${value} (${detail})` : value}`,
+      'refused',
+    );
+  }
+}
+
 // Exact URIs: xml-crypto supports more than this, and a substring test would
 // accept anything that merely mentions a known name.
 const SIGNATURE_ALGORITHMS = {
@@ -177,6 +202,7 @@ function assertAllowedAlgorithm(
  */
 function verifyXmlSignature(xml: string, certPem: string): Element {
   const doc = parseXml(xml);
+  assertStatusSuccess(doc);
 
   const signatures = doc.getElementsByTagNameNS(DSIG_NS, 'Signature');
   if (signatures.length > 1) {
@@ -503,6 +529,24 @@ function connectionFingerprint(s: ConnectionSettings): string {
     .digest('hex');
 }
 
+/** Names of the settings a save changed, for the audit log. */
+export function samlConfigChanges(
+  before: SamlConfiguration | null,
+  after: SamlConfiguration,
+): string[] {
+  const fields = [
+    'enabled',
+    'ssoEnforced',
+    'idpSsoUrl',
+    'idpEntityId',
+    'idpCert',
+    'emailAttribute',
+    'nameAttribute',
+    'jitProvisioning',
+  ] as const;
+  return fields.filter(field => before?.[field] !== after[field]);
+}
+
 /** Test-only: clear the in-memory replay cache between test cases. */
 export function resetSamlReplayCacheForTests(): void {
   seenAssertionIds.clear();
@@ -555,20 +599,29 @@ export class SamlService {
           'enforce_disabled',
         );
       }
-      // Turning it on locks everyone but the owners out if the settings are
-      // wrong. Already on, a certificate rotation must stay possible.
-      const enforcedNow = stored?.enabled === true && stored.ssoEnforced;
+      // Wrong settings lock everyone but the owners out. Already on, a
+      // certificate rotation must stay possible, so that only takes a yes.
+      const enforcedNow = stored?.enabled === true && stored.ssoEnforced ? stored : null;
       const next = {
         emailAttribute: input.emailAttribute ?? 'email',
         idpCert,
         idpEntityId: input.idpEntityId,
         idpSsoUrl: input.idpSsoUrl,
       };
-      if (!enforcedNow && !(await this.hasWorked(orgId, next))) {
-        throw new SamlInvalidConfigError(
-          'These settings have not completed a sign-in yet',
-          'enforce_untested',
-        );
+      const accepted = enforcedNow
+        ? input.untestedConfirmed === true ||
+          connectionFingerprint(enforcedNow) === connectionFingerprint(next)
+        : false;
+      if (!accepted && !(await this.hasWorked(orgId, next))) {
+        throw enforcedNow
+          ? new SamlInvalidConfigError(
+              'SSO is enforced and these settings have not completed a sign-in yet; set untestedConfirmed to save them anyway',
+              'enforced_change_untested',
+            )
+          : new SamlInvalidConfigError(
+              'These settings have not completed a sign-in yet',
+              'enforce_untested',
+            );
       }
     }
 
@@ -630,6 +683,16 @@ export class SamlService {
 
   private async hasWorked(orgId: string, settings: ConnectionSettings): Promise<boolean> {
     return (await redis.get(`${WORKED_KEY_PREFIX}${orgId}`)) === connectionFingerprint(settings);
+  }
+
+  /** Whether a member got in with these settings lately; null when that can't be told. */
+  async isProven(config: SamlConfiguration): Promise<boolean | null> {
+    try {
+      return await this.hasWorked(config.organizationId, config);
+    } catch (err) {
+      log.warn({ err, orgId: config.organizationId }, 'Could not read the SAML test record');
+      return null;
+    }
   }
 
   /**

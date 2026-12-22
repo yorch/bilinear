@@ -92,7 +92,8 @@ export const MembersSection = observer(function MembersSection({ orgName }: Memb
   const [invitesFailed, setInvitesFailed] = useState(false);
   const [invitesReloadKey, setInvitesReloadKey] = useState(0);
   const [inviteEmails, setInviteEmails] = useState('');
-  const [inviteTeamIds, setInviteTeamIds] = useState<string[]>([]);
+  /** Null until chosen. */
+  const [pickedTeamIds, setPickedTeamIds] = useState<string[] | null>(null);
   const [inviteRole, setInviteRole] = useState<OrgRole>('member');
   const [inviting, setInviting] = useState(false);
   /** The pending invitation being revoked or sent again. */
@@ -161,6 +162,8 @@ export const MembersSection = observer(function MembersSection({ orgName }: Memb
   }, [canManage, invitesReloadKey]);
 
   const teams = [...teamStore.all].sort((a, b) => a.name.localeCompare(b.name));
+  // With one team there is little doubt where they belong.
+  const inviteTeamIds = pickedTeamIds ?? (teams.length === 1 ? [teams[0].id] : []);
 
   // Synced users intersected with the roster: a User row can linger in the
   // store after removal (nothing deletes Users), so membership decides who is
@@ -229,13 +232,18 @@ export const MembersSection = observer(function MembersSection({ orgName }: Memb
       return;
     }
     setInviting(true);
-    const replaced = new Set(invites.map(i => i.email));
+    const pending = new Map(invites.map(i => [i.email.toLowerCase(), i]));
     const sent: PendingInvite[] = [];
     const failed: string[] = [];
     let reason = '';
     for (const email of valid) {
       try {
-        sent.push(await createInvite(email, inviteRole, inviteTeamIds));
+        // Inviting someone again without choosing teams keeps the ones they had.
+        const teamIds =
+          inviteTeamIds.length > 0
+            ? inviteTeamIds
+            : (pending.get(email.toLowerCase())?.teams.map(team => team.id) ?? []);
+        sent.push(await createInvite(email, inviteRole, teamIds));
       } catch (err) {
         failed.push(email);
         reason = getErrorMessage(err, t('settings.workspace.inviteFailed'));
@@ -248,7 +256,7 @@ export const MembersSection = observer(function MembersSection({ orgName }: Memb
       const { email } = sent[0];
       toast.success(
         t(
-          replaced.has(email)
+          pending.has(email.toLowerCase())
             ? 'settings.workspace.inviteReplaced'
             : 'settings.workspace.inviteSent',
           { email },
@@ -428,7 +436,7 @@ export const MembersSection = observer(function MembersSection({ orgName }: Memb
               <InviteTeamsField
                 hint={t('settings.workspace.inviteTeamsHint')}
                 label={t('settings.workspace.inviteTeams')}
-                onChange={setInviteTeamIds}
+                onChange={setPickedTeamIds}
                 teams={teams}
                 value={inviteTeamIds}
               />
@@ -451,7 +459,9 @@ export const MembersSection = observer(function MembersSection({ orgName }: Memb
                   {invites.map(invite => (
                     <li className="flex items-center gap-3" key={invite.id}>
                       <div className="min-w-0 flex-1">
-                        <p className="truncate text-sm text-foreground">{invite.email}</p>
+                        <p className="text-sm text-foreground [overflow-wrap:anywhere]">
+                          {invite.email}
+                        </p>
                         <p className="text-xs text-muted-foreground">
                           {t(ROLE_LABEL_KEYS[invite.role as OrgRole] ?? 'settings.roles.member')}
                           {' · '}

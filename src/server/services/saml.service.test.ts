@@ -475,14 +475,49 @@ describe('SamlService', () => {
         expect(prisma.samlConfiguration.upsert).toHaveBeenCalledTimes(1);
       });
 
-      it('does not block edits while it is already on', async () => {
-        prisma.samlConfiguration.findUnique.mockResolvedValue({
+      describe('while it is already on', () => {
+        const stored = {
+          emailAttribute: 'email',
           enabled: true,
-          idpCert: 'OLD',
+          idpCert: IDP_CERTIFICATE,
+          idpEntityId: enforce.idpEntityId,
+          idpSsoUrl: enforce.idpSsoUrl,
           ssoEnforced: true,
+        };
+        beforeEach(() => {
+          prisma.samlConfiguration.findUnique.mockResolvedValue(stored);
         });
-        await save(enforce);
-        expect(prisma.samlConfiguration.upsert).toHaveBeenCalledTimes(1);
+
+        it('lets edits through that cannot stop a sign-in', async () => {
+          await save({ ...enforce, idpCert: undefined, nameAttribute: 'fullName' });
+          await save({ ...enforce, jitProvisioning: false });
+          expect(prisma.samlConfiguration.upsert).toHaveBeenCalledTimes(2);
+        });
+
+        it.each<[string, Partial<SamlConfigInput>, { idpCert?: string }?]>([
+          ['certificate', {}, { idpCert: 'THE ONE IN USE' }],
+          ['email attribute', { emailAttribute: 'mail' }],
+          ['entity ID', { idpEntityId: 'https://other' }],
+          ['SSO URL', { idpSsoUrl: 'https://other.example.com/sso' }],
+        ])(
+          'asks before replacing the %s with an untested one',
+          async (_what, change, inUse = {}) => {
+            prisma.samlConfiguration.findUnique.mockResolvedValue({ ...stored, ...inUse });
+            await expect(save({ ...enforce, ...change })).rejects.toMatchObject({
+              reason: 'enforced_change_untested',
+            });
+            expect(prisma.samlConfiguration.upsert).not.toHaveBeenCalled();
+
+            await save({ ...enforce, ...change, untestedConfirmed: true });
+            expect(prisma.samlConfiguration.upsert).toHaveBeenCalledTimes(1);
+          },
+        );
+      });
+
+      it('cannot be switched on untested by confirming', async () => {
+        await expect(save({ ...enforce, untestedConfirmed: true })).rejects.toMatchObject({
+          reason: 'enforce_untested',
+        });
       });
     });
   });
@@ -632,6 +667,16 @@ describe('SamlService', () => {
       const samlResponse = buildSignedResponse({ digestAlg: 'sha1', sigAlg: 'rsa-sha1' });
       const claims = await service.parseAndValidateResponse(makeConfig(), samlResponse);
       expect(claims.email).toBe('user@example.com');
+    });
+
+    it('says so when the identity provider answers that the sign-in failed', async () => {
+      const xml = `<samlp:Response xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol"><samlp:Status><samlp:StatusCode Value="urn:oasis:names:tc:SAML:2.0:status:Responder"><samlp:StatusCode Value="urn:oasis:names:tc:SAML:2.0:status:AuthnFailed"/></samlp:StatusCode></samlp:Status></samlp:Response>`;
+      await expect(
+        service.parseAndValidateResponse(makeConfig(), Buffer.from(xml).toString('base64')),
+      ).rejects.toMatchObject({
+        code: 'refused',
+        message: expect.stringContaining('status:AuthnFailed'),
+      });
     });
 
     it('throws when the Issuer does not match the configured IdP entity ID', async () => {

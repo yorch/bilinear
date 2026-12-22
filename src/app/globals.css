@@ -492,6 +492,21 @@
   --brand-2: oklch(0.8 0.16 322.16);
 }
 
+/* A scroll container is the containing block of what it scrolls. Without this an
+   absolutely positioned descendant (`sr-only` is one) is placed against some
+   ancestor outside the scroller: it isn't clipped or scrolled with the rest, and
+   makes the document itself taller, so the whole app shell can be scrolled out of
+   view. In the base layer and at zero specificity, so `absolute`, `fixed` and
+   `sticky` still win. Dialogs and popovers take their position from the browser's
+   own stylesheet, which any author rule would override, hence the exclusion. */
+@layer base {
+  :where([class*="overflow-auto"], [class*="overflow-x-auto"], [class*="overflow-y-auto"]):where(
+    :not(dialog, [popover])
+  ) {
+    position: relative;
+  }
+}
+
 /* Baseline focus indicator for every focusable element.
 
    It is the fallback that catches what no primitive covers: the accent

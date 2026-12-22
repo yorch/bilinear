@@ -29,7 +29,8 @@ project whose teams are all private is visible only to those teams, its lead and
 members; a public team is readable from outside it and writable only from inside.
 
 **Deploying:** two additive migrations. Restart the WebSocket and Yjs servers with
-the web app; they share the new rules and message fields.
+the web app; they share the new rules and message fields. The Yjs server now needs
+`REDIS_URL`, and SMTP to send mention mail.
 
 ### Editor, documents, comments
 
@@ -222,6 +223,66 @@ the web app; they share the new rules and message fields.
 - Automations: rules can be edited; list shows values and where a rule can apply; a rule that applies nothing is not counted as a run; execution order matches list order; rule queries are owner/admin only.
 - Members on import/export: export shows an admins-only note; CSV/GitHub import stays (the server allows team members) but offers only teams they can write to.
 - Read-only API key mutation and foreign origin answer 403; URL-change copy says old links redirect; AI toggle disabled when no provider (`aiConfigured` query); JSON export has names, labels and bounded comments; webhook deliveries have Refresh and Redeliver (same delivery id).
+
+### Retest: first editor after a page load, and Back
+
+- TipTap destroys an editor that has not mounted within a millisecond of being created and makes another. With `immediatelyRender` the first effects still held the destroyed one and threw, so the first issue or document opened after a load usually crashed. Effects check `isDestroyed`.
+- Back left the issue panel open: Next's own `popstate` listener re-renders first, and a listener replaced during an event never hears it. Ours is added once.
+
+### Retest: text that was never saved, board, menus
+
+**Typed text no longer depends on a blur.** `Issue.description` and
+`Document.content` were written only when an editor lost focus (documents: 1s
+after typing), so a reload, closed tab or crash left the text in the Yjs state
+alone, invisible to search, sync, email and everybody not in the room. Now:
+- the Yjs server saves what a room holds (5s idle, 60s at most, and when the room
+  empties), merged from the HTML the room started from;
+- a client saves on hide and close, and after a 3s pause only when the room does
+  not have the text (alone, or collaboration off);
+- a sweep in the ws server restores rows that are already stale, also with
+  collaboration off.
+
+Why the server: every client in a room would otherwise save the same text at each
+pause, including other people's edits.
+
+**Traps**
+- `src/server/yjs/render-html.ts` must list the same extensions as
+  `tiptap-editor.tsx`. A test compares them. Unknown content throws and stays unsaved.
+- The Yjs server now needs Redis. Deploy web, ws and yjs together.
+- A room stays in memory until its text is saved.
+- The first sweep after a deploy reads every row that has a Yjs state.
+- Restored text is quiet: synced, no notification, no webhook.
+
+**Board.** Dropping a card no longer scrolls to the top (dnd-kit's drop animation
+scrolled it into view). Column headings stick; for that the pane now scrolls
+sideways too, not the board. Left/Right in a keyboard drag go to the next column.
+
+**Menus.** Tab out of a popover, select or the issue menu closes it. Escape clears
+a selection made with checkboxes. The filter form takes and returns the focus.
+Dates use the order of the locale ("23 dic").
+
+### Retest: projects, access, planning
+
+- **Changing a project's teams asks before it publishes.** Removing the last private team, or adding a public one to a private-only project, showed it to everyone without a word. The properties panel now asks and says who will see it, has a standing "Visible to ..." line, and mentions private teams the viewer can't see (`Project.hiddenTeamCount`: a number, never a name).
+- **Lost access also clears copied text.** Favourites and inbox excerpts are server-made lists that carry other rows' names; the sync stream never cleaned them. `useVisibilityRefresh` refetches when a row they point at leaves the stores or after a snapshot reload (`syncStore.snapshotCount`). Trap: a snapshot reload empties the pools before it refills them, so the hook waits 100 ms before it judges.
+- **Controls wait for the viewer's team roles.** `canWriteToTeam` is false and the issue page read-only until the first lookup ends; a failed lookup counts as "may write" and the server decides. Trap for tests: a component test that never loads roles sees no write controls; call `loadViewerTeamRoles([])` with a mocked answer.
+- **Team analytics** can be read by workspace members outside a public team (`requireTeamWideReader`); guests of either kind are refused and see an explanation instead of failed cards.
+- **History names archived statuses** (`IssueActivity.oldStateName` / `newStateName`).
+- **`/no-access` wipes the cached workspace** from the browser (`ForgetWorkspace`).
+- **Landing team** is the first one the viewer is on. One "Team not found" page for all team routes, which says the team may be private.
+- **Admin-only pages follow a promotion live** (`useRetryOnRoleChange`).
+- Spanish: "incidencia" is now "tarea" everywhere.
+- Decision: owners may see a private team's name in totals and on projects they can open, but nothing links there.
+
+### Retest: administration
+
+- **Restored workspace opens again.** A session re-issued during a suspension has no org, and the `[workspace]` guard offered a "switch" with a dead sidebar. It now renews the session (`GET /api/auth/refresh`) when the claim's org isn't usable. Trap: `/login` sends a signed-in visitor back to `next`, so a failed renewal (`?renewal=failed`) must render the form or the three redirect in a circle; without a refresh cookie the switch prompt stays.
+- **Enforced SSO can't be changed silently.** Changing URL, entity ID, certificate or email attribute while enforced is refused (`enforced_change_untested`) unless those settings have signed a member in, or `untestedConfirmed: true`. The page asks, with the number of people affected. `connectionProven` (null when Redis is down) drives a standing notice. Confirming never bypasses the test when switching enforcement on.
+- **IdP "sign-in failed" answers** (StatusCode) are reported as that, not as "not signed".
+- **CSV import** maps common column names (EN/ES), lists unused columns, warns about a likely status column, reads tabs, UTF-16 and Windows text (with a note), counts only rows that will import, and stays disabled when the file was refused. `src/lib/csv-mapping.ts`.
+- **Shell can't be scrolled away.** Base-layer rule: every `overflow-*-auto` element is `position: relative`. Trap: author CSS beats the browser's own `dialog`/`[popover]` positioning at any specificity, so both are excluded.
+- **Uploads go by content.** png/jpg/gif/webp/pdf are checked by signature and stored under their real type. SVG is not checked (always served as a download).
+- Smaller: invitation limit names the real number; Redeliver fits, reports the outcome, no skeleton flash; suspension reason wraps and is capped at 500; AI model names at 100; AI limit has its own message; audit log says what changed for SAML and rules, names the impersonating admin and refused actions, SCIM roster rows carry the team name; deleted teams not counted on the tenant page.
 
 ---
 

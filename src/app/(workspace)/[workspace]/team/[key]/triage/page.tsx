@@ -1,6 +1,5 @@
 'use client';
 import { ArrowLeft, Inbox } from 'lucide-react';
-
 import { observer } from 'mobx-react-lite';
 import Link from 'next/link';
 import { useParams, usePathname } from 'next/navigation';
@@ -20,6 +19,7 @@ import {
   triageMutate,
 } from '@/components/issues/triage-mutations';
 import { TriageSnoozeMenu } from '@/components/issues/triage-snooze-menu';
+import { TeamNotFound } from '@/components/layouts/workspace-not-found';
 import { AssigneeSelect } from '@/components/properties/assignee-select';
 import { LabelSelect } from '@/components/properties/label-select';
 import { PriorityIcon } from '@/components/properties/priority-icon';
@@ -356,11 +356,7 @@ const TriagePage = observer(function TriagePage() {
   }
 
   if (!team) {
-    return (
-      <div className="flex flex-1 items-center justify-center text-sm text-muted-foreground">
-        {t('settings.triage.teamNotFound')}
-      </div>
-    );
+    return <TeamNotFound />;
   }
 
   if (!triageStateId) {

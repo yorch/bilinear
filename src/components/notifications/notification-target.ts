@@ -35,6 +35,18 @@ function str(value: unknown): string | null {
   return typeof value === 'string' && value ? value : null;
 }
 
+/** The ids of every row a notification may be about, whether or not they resolve. */
+export function notificationEntityIds({
+  data,
+  issueId,
+}: Pick<DBNotification, 'data' | 'issueId'>): string[] {
+  const payload = (data ?? {}) as Record<string, unknown>;
+  return [
+    issueId,
+    ...['issueId', 'projectId', 'documentId', 'initiativeId', 'entityId'].map(key => payload[key]),
+  ].flatMap(id => str(id) ?? []);
+}
+
 /**
  * Where a notification should take the reader.
  *

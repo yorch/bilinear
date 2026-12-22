@@ -29,11 +29,17 @@ interface CreateCycleModalProps {
   teamId: string;
 }
 
+const dateValues = (start: Date, end: Date) => ({
+  end: toDateInputValue(end.toISOString()),
+  start: toDateInputValue(start.toISOString()),
+});
+
 type CycleDates = Pick<DBCycle, 'endsAt' | 'startsAt'>;
 
 /**
- * Default range as `yyyy-mm-dd` values: `durationWeeks` long, from today or the
- * first later day on which it overlaps none of the team's `cycles`.
+ * Default range as `yyyy-mm-dd` values. When today is free it starts today and
+ * is cut short by the next of the team's `cycles`; otherwise it is
+ * `durationWeeks` long, from the first later day on which it overlaps none.
  */
 export function defaultCycleRange(
   durationWeeks: number,
@@ -43,7 +49,15 @@ export function defaultCycleRange(
   const dayAfter = (day: Date, days: number) =>
     new Date(day.getFullYear(), day.getMonth(), day.getDate() + days);
   const days = Math.max(1, durationWeeks) * 7;
-  let start = dayAfter(now, 0);
+  const today = dayAfter(now, 0);
+  let length = days;
+  while (length > 0 && findOverlappingCycle(cycles, today, dayAfter(today, length))) {
+    length--;
+  }
+  if (length > 0) {
+    return dateValues(today, dayAfter(today, length - 1));
+  }
+  let start = today;
   for (;;) {
     const taken = findOverlappingCycle(cycles, start, dayAfter(start, days));
     if (!taken) {
@@ -52,8 +66,7 @@ export function defaultCycleRange(
     // Ends at a midnight: that day is free. Any later: the next one is.
     start = dayAfter(lastCycleDay(taken.endsAt), 1);
   }
-  const end = dayAfter(start, days - 1);
-  return { end: toDateInputValue(end.toISOString()), start: toDateInputValue(start.toISOString()) };
+  return dateValues(start, dayAfter(start, days - 1));
 }
 
 /** True when both dates parse and the end is not before the start. */

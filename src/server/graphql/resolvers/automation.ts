@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { GraphQLError } from 'graphql';
 import { requireAuth, requireOrgAdmin, requireOrgRole } from '../../middleware/auth';
 import {
@@ -71,8 +72,12 @@ export const automationResolvers = {
       requireAuth(ctx);
       requireOrgRole(ctx, ['owner', 'admin']);
       try {
+        const before = await ctx.services.automation.findById(id, ctx.orgId);
         const rule = await ctx.services.automation.update(id, ctx.orgId, input, ctx.userId);
-        const changed = Object.keys(input);
+        // The form sends every field, so compare rather than list what was sent.
+        const changed = (
+          Object.keys(input) as Array<keyof RuleUpdateInput & keyof typeof rule>
+        ).filter(field => !isDeepStrictEqual(before?.[field], rule[field]));
         const toggled = changed.length === 1 && changed[0] === 'enabled';
         audit(
           ctx,

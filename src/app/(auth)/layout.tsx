@@ -17,7 +17,7 @@ export default function AuthLayout({ children }: { children: React.ReactNode }) 
   return (
     <div className="grid min-h-screen bg-background lg:grid-cols-[1.05fr_0.95fr]">
       <AuthCanvas />
-      <div className="relative flex flex-col items-center justify-center px-4 py-16 sm:px-6">
+      <div className="relative flex min-w-0 flex-col items-center justify-center px-4 py-16 sm:px-6">
         <div className="absolute right-3 top-3 flex items-center gap-1">
           <LanguageToggle compact />
           <ThemeToggle compact />

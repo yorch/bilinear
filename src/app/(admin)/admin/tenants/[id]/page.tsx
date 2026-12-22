@@ -232,7 +232,7 @@ export default function AdminTenantDetailPage() {
           </span>
         </div>
         {tenant.suspendedReason ? (
-          <p className="mt-1 text-xs text-warning-subtle-foreground">
+          <p className="mt-1 text-xs text-warning-subtle-foreground wrap-anywhere">
             {t('admin.tenants.suspendedReasonLabel', { reason: tenant.suspendedReason })}
           </p>
         ) : null}

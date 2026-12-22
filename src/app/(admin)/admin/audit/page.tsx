@@ -139,7 +139,9 @@ export default function AdminAuditPage() {
                               {platformAuditAction(t, entry.action)}
                             </p>
                             {detail && (
-                              <p className="break-words text-muted-foreground">{detail}</p>
+                              // Not `break-words`: that leaves the cell's minimum width at the
+                              // longest word, which pushes the other columns out of view.
+                              <p className="wrap-anywhere text-muted-foreground">{detail}</p>
                             )}
                           </div>
                         </div>

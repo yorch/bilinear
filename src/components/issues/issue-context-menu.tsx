@@ -439,7 +439,7 @@ export const IssueContextMenu = observer(function IssueContextMenu({
         // phone (it covered the issue title and clipped its button): dock it as a
         // full-width bottom sheet. `!` beats the inline pointer position.
         submenu === 'remind' &&
-          'max-md:!inset-x-0 max-md:!bottom-0 max-md:!left-0 max-md:!top-auto max-md:w-full max-md:rounded-b-none max-md:pb-[env(safe-area-inset-bottom)]',
+          'md:w-72 max-md:!inset-x-0 max-md:!bottom-0 max-md:!left-0 max-md:!top-auto max-md:w-full max-md:rounded-b-none max-md:pb-[env(safe-area-inset-bottom)]',
       )}
       onKeyDown={handleMenuKeyDown}
       ref={menuRef}

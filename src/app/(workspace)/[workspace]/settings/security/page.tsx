@@ -8,6 +8,7 @@ import { ConfirmDialog } from '@/components/shared/confirm-dialog';
 import { LoadError } from '@/components/shared/load-error';
 import { ReadOnlyField } from '@/components/shared/read-only-field';
 import { SettingToggleRow } from '@/components/shared/setting-toggle-row';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { PageHeader } from '@/components/ui/page-header';
@@ -17,6 +18,7 @@ import { useDocumentTitle } from '@/hooks/use-document-title';
 import { useFormatters } from '@/hooks/use-formatters';
 import { useOrgRole } from '@/hooks/use-org-role';
 import { useOrigin } from '@/hooks/use-origin';
+import { useRetryOnRoleChange } from '@/hooks/use-retry-on-role-change';
 import { useRetryableFetch } from '@/hooks/use-retryable-fetch';
 import { useTranslations } from '@/hooks/use-translations';
 import { gqlMutate, gqlQuery, isGqlErrorCode } from '@/lib/graphql';
@@ -29,6 +31,7 @@ import {
 } from '@/lib/sso-login';
 import { toast } from '@/lib/toast';
 import { cn, TOUCH_TARGET } from '@/lib/utils';
+import { useStore } from '@/providers/store-provider';
 
 // ---------------------------------------------------------------------------
 // GraphQL
@@ -38,6 +41,7 @@ const SAML_QUERY = `
   query SamlConfiguration {
     samlConfiguration {
       id
+      connectionProven
       emailAttribute
       enabled
       idpCertExpiresAt
@@ -57,6 +61,7 @@ const SAML_SAVE_MUTATION = `
       success
       configuration {
         id
+        connectionProven
         emailAttribute
         enabled
         idpCertExpiresAt
@@ -108,6 +113,7 @@ const SCIM_TOKEN_REVOKE_MUTATION = `
 // ---------------------------------------------------------------------------
 
 interface SamlConfig {
+  connectionProven: boolean | null;
   emailAttribute: string;
   enabled: boolean;
   id: string;
@@ -158,6 +164,7 @@ const TEST_RESULT_KEYS: Record<SsoTestResult, string> = {
   malformed: 'settings.security.testSsoFailed.malformed',
   member: 'settings.security.testSsoPassed',
   not_yet_valid: 'settings.security.testSsoFailed.notYetValid',
+  refused: 'settings.security.testSsoFailed.refused',
   signature: 'settings.security.testSsoFailed.signature',
   stranger: 'settings.security.testSsoStranger',
   unsigned: 'settings.security.testSsoFailed.unsigned',
@@ -167,7 +174,10 @@ const TEST_RESULT_KEYS: Record<SsoTestResult, string> = {
 type FieldName = 'idpCert' | 'idpSsoUrl' | 'ssoEnforced';
 
 /** Where the server's reason for not saving belongs on the form, and its wording. */
-const SAVE_PROBLEMS: Record<SamlConfigProblem, { field: FieldName; key: string }> = {
+const SAVE_PROBLEMS: Record<
+  Exclude<SamlConfigProblem, 'enforced_change_untested'>,
+  { field: FieldName; key: string }
+> = {
   certificate_invalid: { field: 'idpCert', key: 'settings.security.idpCertInvalid' },
   certificate_key: { field: 'idpCert', key: 'settings.security.idpCertNotRsa' },
   certificate_missing: { field: 'idpCert', key: 'settings.security.idpCertRequired' },
@@ -193,7 +203,11 @@ const SecuritySettingsPage = observer(function SecuritySettingsPage() {
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [pendingAction, setPendingAction] = useState<
-    { tokenId: string; type: 'revokeScim' } | { type: 'enforceSso' } | { type: 'removeSaml' } | null
+    | { tokenId: string; type: 'revokeScim' }
+    | { type: 'enforceSso' }
+    | { type: 'removeSaml' }
+    | { type: 'saveUntested' }
+    | null
   >(null);
   const [errors, setErrors] = useState<{
     idpCert?: string;
@@ -214,6 +228,11 @@ const SecuritySettingsPage = observer(function SecuritySettingsPage() {
   // an owner may change it. Read-only until the role is known.
   const { role } = useOrgRole();
   const canEditSaml = role === 'owner';
+  const { organizationMemberStore } = useStore();
+  /** Everyone enforcement leaves without another way in. */
+  const ssoOnlyPeople = Object.values(organizationMemberStore.rolesByUserId).filter(
+    r => r !== 'owner',
+  ).length;
   const searchParams = useSearchParams();
   const ssoTestResult = parseSsoTestResult(searchParams.get('ssoTest'));
   const ssoTestReference = parseSsoReference(searchParams.get('ref'));
@@ -280,6 +299,8 @@ const SecuritySettingsPage = observer(function SecuritySettingsPage() {
     [],
     [],
   );
+  useRetryOnRoleChange(samlCause, reloadSaml);
+  useRetryOnRoleChange(scimCause, reloadScim);
 
   // A failed read must not leave the last-known data on screen: the SAML form
   // would invite an overwrite of a config we no longer know, and a stale token
@@ -341,8 +362,7 @@ const SecuritySettingsPage = observer(function SecuritySettingsPage() {
     setErrors(prev => ({ ...prev, [key]: undefined }));
   }
 
-  async function handleSave(e: React.FormEvent) {
-    e.preventDefault();
+  async function handleSave(untestedConfirmed = false) {
     // Inline, field-attached errors; focus lands on the first invalid field.
     const next: typeof errors = {};
     if (!form.idpSsoUrl.trim()) {
@@ -375,6 +395,7 @@ const SecuritySettingsPage = observer(function SecuritySettingsPage() {
             jitProvisioning: form.jitProvisioning,
             nameAttribute: form.nameAttribute || 'name',
             ssoEnforced: form.ssoEnforced,
+            untestedConfirmed,
           },
         },
         'samlConfigurationSave',
@@ -397,7 +418,12 @@ const SecuritySettingsPage = observer(function SecuritySettingsPage() {
         });
       }
     } catch (err) {
-      const problem = SAVE_PROBLEMS[errorReason(err) as SamlConfigProblem];
+      const reason = errorReason(err);
+      if (reason === 'enforced_change_untested') {
+        setPendingAction({ type: 'saveUntested' });
+        return;
+      }
+      const problem = SAVE_PROBLEMS[reason as keyof typeof SAVE_PROBLEMS];
       if (!problem) {
         toastFailure(err, t('settings.security.samlConfigSaveError'));
         return;
@@ -594,9 +620,13 @@ const SecuritySettingsPage = observer(function SecuritySettingsPage() {
               {t('settings.security.samlDescription')}
             </p>
             {config && (
-              <span className="inline-block mt-2 rounded-full bg-success-subtle px-2.5 py-0.5 text-xs font-medium text-success-subtle-foreground">
-                {t('settings.security.configured')}
-              </span>
+              <Badge className="mt-2" tone={config.enabled ? 'success' : 'muted'}>
+                {t(
+                  config.enabled
+                    ? 'settings.security.configured'
+                    : 'settings.security.configuredOff',
+                )}
+              </Badge>
             )}
           </div>
 
@@ -635,10 +665,23 @@ const SecuritySettingsPage = observer(function SecuritySettingsPage() {
                 </div>
               </div>
 
+              {config?.ssoEnforced && config.connectionProven === false && (
+                <Notice tone="warning">
+                  <p>{t('settings.security.enforcedUnproven')}</p>
+                </Notice>
+              )}
+
               {role && !canEditSaml && <Notice>{t('settings.security.samlOwnerOnly')}</Notice>}
 
               {/* Configuration form */}
-              <form className="space-y-4" noValidate onSubmit={handleSave}>
+              <form
+                className="space-y-4"
+                noValidate
+                onSubmit={e => {
+                  e.preventDefault();
+                  void handleSave();
+                }}
+              >
                 <fieldset className="m-0 min-w-0 space-y-4 border-0 p-0" disabled={!canEditSaml}>
                   <div>
                     <label className="mb-1 block text-sm font-medium" htmlFor="idpSsoUrl">
@@ -820,14 +863,18 @@ const SecuritySettingsPage = observer(function SecuritySettingsPage() {
               ? t('settings.security.revoke')
               : pendingAction?.type === 'enforceSso'
                 ? t('settings.security.enforceSso')
-                : t('settings.security.remove')
+                : pendingAction?.type === 'saveUntested'
+                  ? t('settings.security.enforcedChangeSave')
+                  : t('settings.security.remove')
           }
           message={
             pendingAction?.type === 'revokeScim'
               ? t('settings.security.revokeScimTokenConfirm')
               : pendingAction?.type === 'enforceSso'
                 ? t('settings.security.enforceSsoConfirm')
-                : t('settings.security.removeSamlConfirm')
+                : pendingAction?.type === 'saveUntested'
+                  ? t('settings.security.enforcedChangeConfirm', { count: ssoOnlyPeople })
+                  : t('settings.security.removeSamlConfirm')
           }
           onCancel={() => setPendingAction(null)}
           onConfirm={() => {
@@ -837,6 +884,8 @@ const SecuritySettingsPage = observer(function SecuritySettingsPage() {
               setField('ssoEnforced', true);
             } else if (pendingAction?.type === 'removeSaml') {
               void handleDelete();
+            } else if (pendingAction?.type === 'saveUntested') {
+              void handleSave(true);
             }
             setPendingAction(null);
           }}
@@ -846,9 +895,17 @@ const SecuritySettingsPage = observer(function SecuritySettingsPage() {
               ? t('settings.security.revoke')
               : pendingAction?.type === 'enforceSso'
                 ? t('settings.security.enforceSsoTitle')
-                : t('settings.security.remove')
+                : pendingAction?.type === 'saveUntested'
+                  ? t('settings.security.enforcedChangeTitle')
+                  : t('settings.security.remove')
           }
-        />
+        >
+          {pendingAction?.type === 'saveUntested' && (
+            <p className="mt-2 text-sm text-muted-foreground">
+              {t('settings.security.enforcedChangeHint')}
+            </p>
+          )}
+        </ConfirmDialog>
       </div>
     </div>
   );

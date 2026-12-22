@@ -43,6 +43,7 @@ import { createIssueUpdateDeps } from '@/server/services/issue-update-deps';
 import { StaleIssueService } from '@/server/services/stale-issue.service';
 import { type SyncActionRow, SyncService } from '@/server/services/sync.service';
 import { WebhookService } from '@/server/services/webhook.service';
+import { restoreUnsavedText } from '@/server/yjs/restore-unsaved';
 import { createConnectionHandler } from './connection-handler';
 import { type ClientInfo, ConnectionManager } from './connection-manager';
 import { OrgBroadcaster, refreshScopes } from './org-broadcaster';
@@ -61,6 +62,9 @@ const WEBHOOK_RETRY_INTERVAL_MS = 30_000;
 const CYCLE_ROLLOVER_INTERVAL_MS = 5 * 60_000;
 // Close and archive issues past their team's configured period (in months).
 const STALE_ISSUE_SWEEP_INTERVAL_MS = 10 * 60_000;
+/** Look for text that a collaborative session never got to save. */
+const UNSAVED_TEXT_SWEEP_INTERVAL_MS = 10 * 60_000;
+const UNSAVED_TEXT_FIRST_SWEEP_MS = 20_000;
 /** Issue reminders fire within this window of their due time. */
 const REMINDER_SWEEP_INTERVAL_MS = 30_000;
 // Re-validate every live connection's auth (user still active, org not
@@ -480,6 +484,17 @@ const staleIssueTimer = setInterval(() => {
   });
 }, STALE_ISSUE_SWEEP_INTERVAL_MS);
 
+// ─── Unsaved collaborative text ─────────────────────────────────────────────
+// Here and not in the Yjs server: a workspace that switched collaboration off
+// still has the texts it left behind.
+const sweepUnsavedText = () => {
+  track(restoreUnsavedText()).catch((err: Error) => {
+    log.error({ err }, 'Unsaved text sweep failed');
+  });
+};
+const unsavedTextFirstTimer = setTimeout(sweepUnsavedText, UNSAVED_TEXT_FIRST_SWEEP_MS);
+const unsavedTextTimer = setInterval(sweepUnsavedText, UNSAVED_TEXT_SWEEP_INTERVAL_MS);
+
 /** Shorter than the 10s most process managers allow before SIGKILL. */
 const SHUTDOWN_DEADLINE_MS = 8_000;
 let shuttingDown = false;
@@ -494,6 +509,8 @@ async function shutdown() {
   clearInterval(cycleRolloverTimer);
   clearInterval(reminderTimer);
   clearInterval(staleIssueTimer);
+  clearTimeout(unsavedTextFirstTimer);
+  clearInterval(unsavedTextTimer);
   clearInterval(reauthTimer);
   clearInterval(syncPruneTimer);
   clearInterval(settingsPruneTimer);

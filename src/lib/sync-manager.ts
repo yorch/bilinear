@@ -894,6 +894,7 @@ export class SyncManager {
           batches.initiativeProjects as Parameters<typeof initiativeStore.upsertProjectLinks>[0],
         );
         syncStore.setLastSyncId(lastSyncId);
+        syncStore.snapshotLoaded();
         // Live actions applied while the snapshot was loading were just
         // overwritten by it, so the next delta has to apply them again.
         this.unconfirmed.ids.clear();

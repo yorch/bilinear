@@ -11,6 +11,7 @@ import {
   idpCertificateExpiry,
   type SamlConfigInput,
   SamlInvalidConfigError,
+  samlConfigChanges,
 } from '../../services/saml.service';
 import type { GraphQLContext } from '../context';
 import { mapServiceError } from '../types/errors';
@@ -57,10 +58,21 @@ export const samlResolvers = {
     ) => {
       requireSamlOwner(ctx);
       try {
+        const before = await ctx.services.saml.getConfig(ctx.orgId);
         const configuration = await ctx.services.saml.saveConfig(ctx.orgId, ctx.userId, input);
+        const wasEnabled = before?.enabled ?? false;
         void ctx.services.auditLog.log({
-          action: input.enabled ? 'saml.enabled' : 'saml.configured',
-          metadata: { idpEntityId: input.idpEntityId, ssoEnforced: input.ssoEnforced },
+          action:
+            configuration.enabled === wasEnabled
+              ? 'saml.configured'
+              : configuration.enabled
+                ? 'saml.enabled'
+                : 'saml.disabled',
+          metadata: {
+            changed: samlConfigChanges(before, configuration),
+            idpEntityId: configuration.idpEntityId,
+            ssoEnforced: configuration.ssoEnforced,
+          },
           orgId: ctx.orgId,
           userId: ctx.userId,
         });
@@ -84,6 +96,8 @@ export const samlResolvers = {
   },
 
   SamlConfiguration: {
+    connectionProven: (config: SamlConfiguration, _args: unknown, ctx: GraphQLContext) =>
+      ctx.services.saml.isProven(config),
     idpCertExpiresAt: (config: SamlConfiguration) => idpCertificateExpiry(config.idpCert),
   },
 };

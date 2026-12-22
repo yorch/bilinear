@@ -7,6 +7,17 @@ import { Button } from '@/components/ui/button';
 import { EmptyState } from '@/components/ui/empty-state';
 import { useTranslations } from '@/hooks/use-translations';
 
+/** A team URL that names no team the viewer can see. */
+export function TeamNotFound() {
+  const t = useTranslations();
+  return (
+    <WorkspaceNotFound
+      detail={t('errors.teamNotFoundDetail')}
+      title={t('errors.teamNotFoundTitle')}
+    />
+  );
+}
+
 /**
  * "Nothing here" rendered inside the app shell, so the sidebar, the command
  * palette and the user's place all survive. Used for an unknown URL under a

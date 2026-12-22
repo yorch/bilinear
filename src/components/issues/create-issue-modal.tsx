@@ -2,7 +2,7 @@
 
 import { Users } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
-import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { TipTapEditor } from '@/components/editor/tiptap-editor.lazy';
 import { AssigneeSelect } from '@/components/properties/assignee-select';
 import { CycleSelect } from '@/components/properties/cycle-select';
@@ -18,7 +18,7 @@ import { ModalDialog } from '@/components/ui/modal-dialog';
 import { SelectPopover } from '@/components/ui/select-popover';
 import { Switch } from '@/components/ui/switch';
 import { useTranslations } from '@/hooks/use-translations';
-import { gqlQuery } from '@/lib/graphql';
+import { gqlQuery, isGqlErrorCode } from '@/lib/graphql';
 import { toast } from '@/lib/toast';
 import { cn, getErrorMessage } from '@/lib/utils';
 import { useStore } from '@/providers/store-provider';
@@ -134,6 +134,7 @@ export const CreateIssueModal = observer(function CreateIssueModal({
   const [form, setForm] = useState<FormState>(() =>
     initialForm(defaultStateId, states[0]?.id, draft),
   );
+  const mentionUsers = useMemo(() => users.map(u => ({ id: u.id, label: u.displayName })), [users]);
   const [submitting, setSubmitting] = useState(false);
   const [templateOpen, setTemplateOpen] = useState(false);
   const [aiAvailable, setAiAvailable] = useState(false);
@@ -271,7 +272,11 @@ export const CreateIssueModal = observer(function CreateIssueModal({
         patchForm({ title: suggestion.title });
       }
     } catch (err) {
-      toast.error(getErrorMessage(err, t('issueDetail.createModal.couldNotSuggestTitle')));
+      toast.error(
+        isGqlErrorCode(err, 'RATELIMITED')
+          ? t('issueDetail.ai.limitReached')
+          : getErrorMessage(err, t('issueDetail.createModal.couldNotSuggestTitle')),
+      );
     } finally {
       setSuggestingTitle(false);
     }
@@ -430,6 +435,7 @@ export const CreateIssueModal = observer(function CreateIssueModal({
           <TipTapEditor
             className="text-sm text-foreground"
             content={form.description}
+            mentionUsers={mentionUsers}
             onChange={html => patchForm({ description: html })}
             placeholder={t('issueDetail.createModal.descriptionPlaceholder')}
           />
@@ -505,6 +511,7 @@ export const CreateIssueModal = observer(function CreateIssueModal({
             label={t('issues.labels')}
             labels={labels}
             onChange={v => patchForm({ labelIds: v })}
+            showNames
             value={form.labelIds}
           />
           <DueDatePicker

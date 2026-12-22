@@ -6,6 +6,7 @@ import {
   type DragEndEvent,
   DragOverlay,
   type DragStartEvent,
+  type KeyboardCoordinateGetter,
   KeyboardSensor,
   MouseSensor,
   TouchSensor,
@@ -380,6 +381,7 @@ function BoardColumn({
   column,
   dropId,
   scroller,
+  stickyHeader = false,
   users,
   selectedId,
   selectedIds,
@@ -391,6 +393,8 @@ function BoardColumn({
   column: Column;
   dropId: string;
   scroller: HTMLElement | null;
+  /** Needs a board that does not scroll by itself: sticking is to the nearest scroller. */
+  stickyHeader?: boolean;
   users: IssueUser[];
   selectedId: string | null;
   selectedIds: Set<string>;
@@ -399,7 +403,7 @@ function BoardColumn({
   onMultiSelect: (e: React.MouseEvent, issueId: string, columnIssueIds: string[]) => void;
 }) {
   const t = useTranslations();
-  const { setNodeRef } = useDroppable({ id: dropId });
+  const { setNodeRef } = useDroppable({ data: COLUMN_DROP_DATA, id: dropId });
   const columnIssueIds = column.issues.map(i => i.id);
 
   const renderCard = (issue: IssueRowData) => (
@@ -418,7 +422,12 @@ function BoardColumn({
   return (
     <div className="flex w-[85vw] max-w-72 flex-shrink-0 flex-col sm:w-72">
       {/* Column header */}
-      <div className="mb-2 flex items-center gap-2 px-1">
+      <div
+        className={cn(
+          'mb-1 flex items-center gap-2 px-1 py-1',
+          stickyHeader && 'sticky top-0 z-10 bg-card',
+        )}
+      >
         {column.color && <ColorDot color={column.color} />}
         <span className="text-sm font-medium text-foreground-secondary">{column.label}</span>
         <span className="text-xs text-muted-foreground">{column.issues.length}</span>
@@ -603,6 +612,59 @@ function groupPatch(
   return issue.priority === priority ? {} : { priority };
 }
 
+// ─── Keyboard dragging ──────────────────────────────────────────────────────
+
+const COLUMN_DROP_DATA = { type: 'column' };
+
+/**
+ * Left and Right go to the neighbouring column, at about the same height. The
+ * stock getter looks for the closest target on that side, which includes the
+ * column the card is in.
+ */
+export const boardKeyboardCoordinates: KeyboardCoordinateGetter = (event, args) => {
+  const { active, collisionRect, droppableContainers, droppableRects } = args.context;
+  if ((event.code !== 'ArrowLeft' && event.code !== 'ArrowRight') || !(active && collisionRect)) {
+    return sortableKeyboardCoordinates(event, args);
+  }
+  event.preventDefault();
+  const targets = droppableContainers.getEnabled().flatMap(({ data, id }) => {
+    const rect = droppableRects.get(id);
+    return rect ? [{ id, isColumn: data.current?.type === COLUMN_DROP_DATA.type, rect }] : [];
+  });
+  const middle = (r: { left: number; width: number }) => r.left + r.width / 2;
+  const x = middle(collisionRect);
+  const side = event.code === 'ArrowRight' ? 1 : -1;
+  const column = targets
+    .filter(
+      ({ isColumn, rect }) =>
+        isColumn &&
+        (middle(rect) - x) * side > rect.width / 2 &&
+        // Of the same swimlane.
+        rect.top <= collisionRect.bottom &&
+        rect.bottom >= collisionRect.top,
+    )
+    .sort((a, b) => (middle(a.rect) - middle(b.rect)) * side)[0]?.rect;
+  if (!column) {
+    return undefined;
+  }
+  const card = targets
+    .filter(
+      ({ id, isColumn, rect }) =>
+        !isColumn &&
+        id !== active.id &&
+        middle(rect) > column.left &&
+        middle(rect) < column.right &&
+        rect.top >= column.top &&
+        rect.bottom <= column.bottom,
+    )
+    .sort(
+      (a, b) => Math.abs(a.rect.top - collisionRect.top) - Math.abs(b.rect.top - collisionRect.top),
+    )[0]?.rect;
+  return card
+    ? { x: card.left, y: card.top }
+    : { x: middle(column) - collisionRect.width / 2, y: column.top };
+};
+
 // ─── Main Board View ────────────────────────────────────────────────────────
 
 export function BoardView({
@@ -654,7 +716,7 @@ export function BoardView({
     activationConstraint: { delay: 200, tolerance: 5 },
   });
   const keyboardSensor = useSensor(KeyboardSensor, {
-    coordinateGetter: sortableKeyboardCoordinates,
+    coordinateGetter: boardKeyboardCoordinates,
   });
   const sensors = useSensors(mouseSensor, touchSensor, keyboardSensor);
 
@@ -881,7 +943,7 @@ export function BoardView({
       sensors={sensors}
     >
       {selectedIds.size > 0 && (
-        <div className="flex items-center gap-2 px-4 pt-3">
+        <div className="sticky left-0 flex w-fit items-center gap-2 px-4 pt-3">
           <span className="text-xs text-muted-foreground" role="status">
             {t('issues.selectedCount', { count: selectedIds.size })}
           </span>
@@ -908,7 +970,8 @@ export function BoardView({
           ))}
         </div>
       ) : (
-        <div className="flex gap-4 overflow-x-auto p-4" ref={boardRef}>
+        // The pane scrolls both ways, which is what lets the headings stick to it.
+        <div className="flex w-max min-w-full gap-4 px-4 pb-4 pt-3" ref={boardRef}>
           {lanes[0]?.columns.map(column => (
             <BoardColumn
               activeId={activeId}
@@ -921,13 +984,16 @@ export function BoardView({
               scroller={scroller}
               selectedId={selectedId}
               selectedIds={selectedIds}
+              stickyHeader
               users={users}
             />
           ))}
         </div>
       )}
 
-      <DragOverlay>
+      {/* The default drop animation scrolls the card into view, away from where
+          the user is working. */}
+      <DragOverlay dropAnimation={null}>
         {activeIssue &&
           (isDraggingMultiple ? (
             <div className="flex items-center gap-2 rounded-lg border border-brand bg-card px-4 py-3 shadow-e3">

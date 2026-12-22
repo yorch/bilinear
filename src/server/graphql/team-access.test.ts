@@ -7,7 +7,7 @@ import { cycleResolvers } from './resolvers/cycle';
 import { issueTemplateResolvers } from './resolvers/issue-template';
 import { labelResolvers } from './resolvers/label';
 import { workflowStateResolvers } from './resolvers/workflow-state';
-import { requireIssueReader, requireTeamReader } from './team-access';
+import { requireIssueReader, requireTeamReader, requireTeamWideReader } from './team-access';
 
 // Stands in for the team as well, whose own columns none of this reads.
 const ROW = { id: 'row', organizationId: TEST_ORG.id, teamId: TEST_TEAM.id };
@@ -89,6 +89,7 @@ describe('reading a public team from outside it', () => {
   it('is open to a workspace member', async () => {
     await expect(requireIssueReader(outsider('member'), issue as never)).resolves.toBeUndefined();
     await expect(requireTeamReader(outsider('member'), TEST_TEAM.id)).resolves.toBeUndefined();
+    await expect(requireTeamWideReader(outsider('member'), TEST_TEAM.id)).resolves.toBeUndefined();
   });
 
   it.each([
@@ -98,6 +99,7 @@ describe('reading a public team from outside it', () => {
   ])('is closed for %s', async (_name, role, team) => {
     await expect(requireIssueReader(outsider(role, team), issue as never)).rejects.toThrow();
     await expect(requireTeamReader(outsider(role, team), TEST_TEAM.id)).rejects.toThrow();
+    await expect(requireTeamWideReader(outsider(role, team), TEST_TEAM.id)).rejects.toThrow();
   });
 
   it('gives no write', async () => {

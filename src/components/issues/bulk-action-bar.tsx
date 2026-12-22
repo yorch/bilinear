@@ -205,7 +205,7 @@ export const BulkActionBar = observer(function BulkActionBar({
   totalCount,
 }: BulkActionBarProps) {
   const t = useTranslations();
-  const { formatDate } = useFormatters();
+  const { formatDate, formatDueDate } = useFormatters();
   const { cycleStore, projectStore, teamStore } = useStore();
   const params = useParams<{ key?: string }>();
   const [confirmingDelete, setConfirmingDelete] = useState(false);
@@ -329,7 +329,9 @@ export const BulkActionBar = observer(function BulkActionBar({
             type="button"
           >
             <span>{t(DUE_PRESET_LABEL[preset.key])}</span>
-            <span className="font-mono text-xs text-muted-foreground">{preset.date}</span>
+            <span className="font-mono text-xs text-muted-foreground">
+              {formatDueDate(preset.date)}
+            </span>
           </button>
         ))}
       </div>

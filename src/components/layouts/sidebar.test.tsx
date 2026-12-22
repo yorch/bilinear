@@ -1,4 +1,4 @@
-import { act, render, screen } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import { runInAction } from 'mobx';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DBTeam } from '@/lib/db';
@@ -52,6 +52,9 @@ function signInAs(role: string) {
     } as never);
   });
 }
+
+/** Lets `useVisibilityRefresh` take note of what is loaded before it changes. */
+const settle = () => act(() => new Promise(resolve => setTimeout(resolve, 150)));
 
 beforeEach(() => {
   storeHolder.current = new RootStore();
@@ -170,5 +173,38 @@ describe('Sidebar teams', () => {
       'href',
       '/acme/initiatives/i9',
     );
+  });
+
+  it('drops a favorite whose project the viewer loses, and brings it back with access', async () => {
+    signInAs('member');
+    const project = { id: 'p1', name: 'Apollo', slugId: 'apollo' };
+    const favorite = {
+      createdAt: '',
+      entity: { __typename: 'Project', ...project },
+      entityId: 'p1',
+      entityType: 'Project',
+      id: 'f1',
+      organizationId: 'org',
+      sortOrder: 0,
+      userId: 'me',
+    };
+    storeHolder.current.projectStore.upsertMany([project] as never);
+    gqlQuery.mockResolvedValue([favorite]);
+    await act(async () => {
+      render(<Sidebar workspaceKey="acme" />);
+    });
+    expect(screen.getByRole('link', { name: /Apollo/ })).toBeInTheDocument();
+
+    await settle();
+    gqlQuery.mockResolvedValue([]);
+    act(() => storeHolder.current.projectStore.applySyncAction('D', 'p1', null));
+    await waitFor(() => expect(screen.queryByRole('link', { name: /Apollo/ })).toBeNull());
+
+    gqlQuery.mockResolvedValue([favorite]);
+    act(() => {
+      storeHolder.current.projectStore.upsertMany([project] as never);
+      storeHolder.current.syncStore.snapshotLoaded();
+    });
+    expect(await screen.findByRole('link', { name: /Apollo/ })).toBeInTheDocument();
   });
 });

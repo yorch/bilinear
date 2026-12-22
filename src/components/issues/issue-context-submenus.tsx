@@ -35,17 +35,19 @@ export const ProjectPanel = observer(function ProjectPanel({
   const { projectStore } = useStore();
   return (
     <>
-      <button
-        className={cn(POPOVER_ITEM_CLASS, !issue.projectId && CURRENT)}
-        onClick={() => {
-          // A milestone belongs to its project, so leaving a project clears it.
-          onUpdate({ projectId: null, projectMilestoneId: null });
-          onClose();
-        }}
-        type="button"
-      >
-        {t('properties.project.removeFromProject')}
-      </button>
+      {issue.projectId && (
+        <button
+          className={POPOVER_ITEM_CLASS}
+          onClick={() => {
+            // A milestone belongs to its project, so leaving a project clears it.
+            onUpdate({ projectId: null, projectMilestoneId: null });
+            onClose();
+          }}
+          type="button"
+        >
+          {t('properties.project.removeFromProject')}
+        </button>
+      )}
       {projectStore.all.map(p => (
         <button
           className={cn(POPOVER_ITEM_CLASS, p.id === issue.projectId && CURRENT)}
@@ -70,16 +72,18 @@ export const CyclePanel = observer(function CyclePanel({ issue, onClose, onUpdat
   const cycles = cyclesForPicker(cycleStore.findByTeamId(issue.teamId));
   return (
     <>
-      <button
-        className={cn(POPOVER_ITEM_CLASS, !issue.cycleId && CURRENT)}
-        onClick={() => {
-          onUpdate({ cycleId: null });
-          onClose();
-        }}
-        type="button"
-      >
-        {t('properties.cycle.removeFromCycle')}
-      </button>
+      {issue.cycleId && (
+        <button
+          className={POPOVER_ITEM_CLASS}
+          onClick={() => {
+            onUpdate({ cycleId: null });
+            onClose();
+          }}
+          type="button"
+        >
+          {t('properties.cycle.removeFromCycle')}
+        </button>
+      )}
       {cycles.map(c => (
         <button
           className={cn(POPOVER_ITEM_CLASS, c.id === issue.cycleId && CURRENT)}
@@ -160,6 +164,7 @@ export function MenuDateField({
 
 export function DueDatePanel({ issue, onClose, onUpdate }: PanelProps) {
   const t = useTranslations();
+  const { formatDueDate } = useFormatters();
   return (
     <>
       {getDueDatePresets().map(preset => (
@@ -173,7 +178,9 @@ export function DueDatePanel({ issue, onClose, onUpdate }: PanelProps) {
           type="button"
         >
           <span className="flex-1 text-left">{t(PRESET_LABEL[preset.key])}</span>
-          <span className="font-mono text-xs text-muted-foreground">{preset.date}</span>
+          <span className="font-mono text-xs text-muted-foreground">
+            {formatDueDate(preset.date)}
+          </span>
         </button>
       ))}
       <MenuDateField

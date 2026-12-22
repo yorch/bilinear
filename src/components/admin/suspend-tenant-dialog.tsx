@@ -40,7 +40,12 @@ export function SuspendTenantDialog({
         <label className="mb-1 block text-xs text-muted-foreground" htmlFor={fieldId}>
           {t('admin.tenants.suspendReason')}
         </label>
-        <Input id={fieldId} onChange={e => setReason(e.target.value)} value={reason} />
+        <Input
+          id={fieldId}
+          maxLength={500}
+          onChange={e => setReason(e.target.value)}
+          value={reason}
+        />
       </div>
     </ConfirmDialog>
   );

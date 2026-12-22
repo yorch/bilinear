@@ -637,7 +637,10 @@ export const typeDefs = `
     createdAt: DateTime!
     updatedAt: DateTime!
     issues: [Issue!]!
+    """The project's teams the caller can see. hiddenTeamCount says how many more there are."""
     teams: [Team!]!
+    """How many private teams of the project the caller cannot see. Never which."""
+    hiddenTeamCount: Int!
     members: [User!]!
     milestones: [ProjectMilestone!]!
     updates: [ProjectUpdate!]!
@@ -900,6 +903,9 @@ export const typeDefs = `
     field: String!
     oldValue: String
     newValue: String
+    "For a stateId entry, the status's name; it may be archived since."
+    oldStateName: String
+    newStateName: String
     actor: User
     createdAt: DateTime!
   }
@@ -2592,6 +2598,8 @@ export const typeDefs = `
   # ---------------------------------------------------------------------------
 
   type SamlConfiguration {
+    "Whether a member signed in, or passed Test SSO, with exactly these settings in the last 30 days. Null when unknown."
+    connectionProven: Boolean
     createdAt: DateTime!
     emailAttribute: String!
     enabled: Boolean!
@@ -2616,6 +2624,13 @@ export const typeDefs = `
     jitProvisioning: Boolean
     nameAttribute: String
     ssoEnforced: Boolean
+    """
+    Required (true) to change the IdP URL, entity ID, certificate or email attribute
+    while SSO is enforced, unless the new settings have completed a sign-in: if they
+    are wrong, only owners can still get in. Refused otherwise with BAD_USER_INPUT and
+    extensions.reason "enforced_change_untested".
+    """
+    untestedConfirmed: Boolean
   }
 
   """

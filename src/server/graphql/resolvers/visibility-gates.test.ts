@@ -106,6 +106,18 @@ describe('issueActivities', () => {
     expect(rows).toHaveLength(1);
   });
 
+  it('names the statuses of an entry, archived ones too', async () => {
+    ctx.prisma.workflowState.findMany.mockImplementation(async ({ where }: { where: object }) =>
+      'archivedAt' in where ? [] : [{ archivedAt: new Date(), id: 'old', name: 'In Review' }],
+    );
+    const entry = { field: 'stateId', newValue: 'gone', oldValue: 'old' } as never;
+    const { newStateName, oldStateName } = issueActivityResolvers.IssueActivity;
+    expect(await oldStateName(entry, {}, ctx as never)).toBe('In Review');
+    expect(await newStateName(entry, {}, ctx as never)).toBeNull();
+    const title = { field: 'title', newValue: 'b', oldValue: 'old' } as never;
+    expect(await oldStateName(title, {}, ctx as never)).toBeNull();
+  });
+
   it('redacts the private team key from a team-move entry for a viewer outside that team', async () => {
     // Issue now lives in a public team; it LEFT private team SSX.
     ctx.prisma.issue.findUnique.mockResolvedValue(TEST_ISSUE);

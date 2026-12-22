@@ -44,3 +44,13 @@ describe('customViewUpdate sync action', () => {
     expect(call?.[1]).toBe('U');
   });
 });
+
+it('customView answers NOT_FOUND for an id that is not one, without asking the database', async () => {
+  const ctx = createMockContext();
+  const findById = vi.fn(async () => VIEW);
+  (ctx.services as unknown as Record<string, unknown>).customView = { findById };
+  await expect(
+    customViewResolvers.Query.customView({}, { id: 'undefined' }, ctx as never),
+  ).rejects.toMatchObject({ extensions: { code: 'NOT_FOUND' } });
+  expect(findById).not.toHaveBeenCalled();
+});

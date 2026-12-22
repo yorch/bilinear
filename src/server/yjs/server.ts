@@ -4,7 +4,8 @@
  * Handles per-document WebSocket rooms for real-time multi-cursor co-editing.
  * Authentication reuses the existing ws_ticket JWT (PATTERNS.md §18 + §51).
  * Persistence reads/writes Issue.descriptionState and Document.contentState
- * (Bytes) via Prisma, in the envelope described in `collab-state.ts`.
+ * (Bytes) via Prisma, in the envelope described in `collab-state.ts`, and the
+ * text itself to the HTML columns (see "Saving the text" below).
  *
  * Start with:  yarn yjs:server
  *
@@ -42,7 +43,16 @@ import { prisma } from '@/server/lib/prisma';
 import { getSyncVisibility } from '@/server/lib/sync-visibility';
 import { checkSessionValidity, getTeamRole, ssoRequiredFor } from '@/server/middleware/auth';
 import type { PrismaClient } from '../../generated/prisma';
-import { HtmlBaseline, hashHtml, packState, usableState } from './collab-state';
+import {
+  HtmlBaseline,
+  hashHtml,
+  isAheadOf,
+  packState,
+  unpackState,
+  usableState,
+} from './collab-state';
+import { renderHtml, withoutTrailingBlanks } from './render-html';
+import { saveCollabText } from './save-text';
 
 const log = childLogger({ module: 'yjs' });
 
@@ -360,7 +370,7 @@ const baselines = new WeakMap<object, HtmlBaseline>();
 // Only the editor can turn stored HTML into a Yjs document, so a room without a
 // state is filled by a client. One client at a time: two that both filled it
 // would write the text twice.
-type SeedTurn = { owner: Connection | null; waiting: Set<Connection> };
+type SeedTurn = { given?: boolean; owner: Connection | null; waiting: Set<Connection> };
 const seedTurns = new WeakMap<object, SeedTurn>();
 
 const isUnfilled = (document: Y.Doc) => document.getXmlFragment('default').length === 0;
@@ -402,12 +412,163 @@ async function giveSeedTurn(document: Y.Doc, documentName: string): Promise<void
   }
   // The text the room starts from is what was read here, not at load.
   baselines.set(document, new HtmlBaseline(hashHtml(html)));
+  turn.given = !!html;
   next.sendStateless(`${COLLAB_SEED_ANSWER}${html}`);
   if (!html) {
     // Nothing to write, so there is no turn to hold.
     turn.owner = null;
     await giveSeedTurn(document, documentName);
   }
+}
+
+// ─── Saving the text ────────────────────────────────────────────────────────
+// Everything but an open editor reads the HTML column. A client saves it when it
+// is done, which one that is closed, reloaded or crashed never gets to, so the
+// room does it as well: once nobody has typed for a while, and when it empties.
+// Not on every store: each save is a webhook, and may notify people.
+
+const TEXT_IDLE_MS = 5_000;
+const TEXT_MAX_WAIT_MS = 60_000;
+/** For the save of a client that has just left to arrive first. */
+const LAST_CLIENT_SAVE_MS = 1_000;
+
+interface RoomText {
+  /** Edits that may not be in the HTML yet. */
+  edit?: {
+    /** Who typed last. */
+    by: string | null;
+    dueAt: number;
+    orgId: string;
+    since: number;
+    store: () => void;
+    timer: ReturnType<typeof setTimeout>;
+  };
+  /** The document when the HTML last agreed with it; null before it was filled. */
+  saved: string | null;
+}
+const roomTexts = new WeakMap<object, RoomText>();
+
+function tryRenderHtml(document: Y.Doc, documentName: string): string | null {
+  try {
+    return renderHtml(document);
+  } catch (err) {
+    log.warn({ documentName, err }, 'Collaborative state cannot be turned into text');
+    return null;
+  }
+}
+
+function noteEdit(
+  document: onStoreDocumentPayload['document'],
+  documentName: string,
+  by: string | null,
+  orgId: string,
+): void {
+  const text = roomTexts.get(document);
+  if (!text) {
+    return;
+  }
+  const now = Date.now();
+  const since = text.edit?.since ?? now;
+  const dueAt = Math.min(now + TEXT_IDLE_MS, since + TEXT_MAX_WAIT_MS);
+  clearTimeout(text.edit?.timer);
+  // Through the store, for its access checks and its retries.
+  const store = () =>
+    server.hocuspocus.storeDocumentHooks(
+      document,
+      { document, documentName, instance: server.hocuspocus } as onStoreDocumentPayload,
+      true,
+    );
+  text.edit = { by, dueAt, orgId, since, store, timer: setTimeout(store, dueAt - now).unref() };
+}
+
+function dropEdit(document: object): void {
+  const text = roomTexts.get(document);
+  clearTimeout(text?.edit?.timer);
+  delete text?.edit;
+}
+
+async function storeState(
+  document: Y.Doc,
+  entity: { id: string; type: 'document' | 'issue' },
+  baseline: HtmlBaseline,
+): Promise<void> {
+  const where = { id: entity.id };
+  const state = packState(Y.encodeStateAsUpdate(document), baseline.settle(await readHtml(entity)));
+  if (entity.type === 'issue') {
+    await prisma.issue.update({ data: { descriptionState: state }, where });
+  } else {
+    await prisma.document.update({ data: { contentState: state }, where });
+  }
+}
+
+/** The document as HTML, if it was edited since that was last saved. */
+function unsavedHtml(document: Y.Doc, documentName: string): string | null {
+  const text = roomTexts.get(document);
+  if (!text?.edit || text.saved === null || isUnfilled(document)) {
+    return null;
+  }
+  const html = tryRenderHtml(document, documentName);
+  return html !== null && withoutTrailingBlanks(html) !== withoutTrailingBlanks(text.saved)
+    ? html
+    : null;
+}
+
+/** Whether the HTML column was written. */
+async function saveText(
+  document: onStoreDocumentPayload['document'],
+  documentName: string,
+  entity: { id: string; type: 'document' | 'issue' },
+  baseline: HtmlBaseline,
+): Promise<boolean> {
+  const text = roomTexts.get(document);
+  const { edit } = text ?? {};
+  const isEmptied = document.getConnectionsCount() === 0;
+  if (!(edit && text)) {
+    return false;
+  }
+  // A timer may fire a moment early.
+  if (!isEmptied && Date.now() < edit.dueAt - 10) {
+    return false;
+  }
+  if (isEmptied && unsavedHtml(document, documentName) !== null) {
+    await new Promise(resolve => setTimeout(resolve, LAST_CLIENT_SAVE_MS));
+  }
+  const html = unsavedHtml(document, documentName);
+  // Not cleared earlier: if anything here fails, the retry has to find it.
+  const done = () => {
+    if (text.edit === edit) {
+      dropEdit(document);
+    } else if (text.edit) {
+      text.edit.since = Date.now();
+    }
+  };
+  if (html === null) {
+    done();
+    return false;
+  }
+  const column = await readHtml(entity);
+  const isOwn = baseline.owns(column);
+  if (withoutTrailingBlanks(column) === withoutTrailingBlanks(html)) {
+    text.saved = html;
+    done();
+    return false;
+  }
+  // Text put into the column from elsewhere is not in the room. It is merged with
+  // what was typed here, and the state does not get to agree with the result, so
+  // that the next session starts from both.
+  const saved = await saveCollabText({
+    actorId: edit.by,
+    base: isOwn ? column : (text.saved ?? ''),
+    entity,
+    html,
+    orgId: edit.orgId,
+  });
+  if (saved) {
+    text.saved = html;
+    log.debug({ documentName }, 'Saved the text of a YJS document');
+  }
+  done();
+  return saved;
 }
 
 /** Short enough for a last attempt within the shutdown deadline in `index.ts`. */
@@ -475,12 +636,18 @@ export const server = new Server<HookContext>({
     }
   },
   // The last client leaving unloads a document that has no store pending, also
-  // one whose store just failed. Throwing keeps it; Hocuspocus logs only errors
-  // that carry a message.
-  async beforeUnloadDocument({ document }) {
+  // one whose store just failed or whose text is still to be saved. Throwing keeps
+  // it; Hocuspocus logs only errors that carry a message.
+  async beforeUnloadDocument({ document, documentName }) {
     if (unsaved.has(document)) {
       throw new Error();
     }
+    const edit = roomTexts.get(document)?.edit;
+    if (edit && unsavedHtml(document, documentName) !== null) {
+      edit.store();
+      throw new Error();
+    }
+    dropEdit(document);
   },
   // Debounce DB writes: flush at most once per 2s of inactivity, hard cap 20s.
   debounce: 2_000,
@@ -604,9 +771,19 @@ export const server = new Server<HookContext>({
   },
 
   // Record who wrote since the last successful store.
-  async onChange({ document, context }) {
+  async onChange({ document, documentName, context }) {
+    const { orgId, userId } = (context ?? {}) as Partial<HookContext>;
     noteWriter(document, context as Partial<HookContext> | undefined);
     baselines.get(document)?.noteContent(document);
+    const text = roomTexts.get(document);
+    const turn = seedTurns.get(document);
+    if (text?.saved === null && turn?.given && !isUnfilled(document)) {
+      // The stored text was put in. Whatever the editor changed about it, or a
+      // client had written meanwhile and saves itself, is no edit of this room.
+      text.saved = tryRenderHtml(document, documentName) ?? '';
+    } else if (orgId) {
+      noteEdit(document, documentName, userId ?? null, orgId);
+    }
   },
 
   async onDisconnect({ document, documentName, context, socketId }) {
@@ -665,6 +842,23 @@ export const server = new Server<HookContext>({
     const meta = document.getMap(COLLAB_META);
     if (!meta.has(COLLAB_LINEAGE)) {
       meta.set(COLLAB_LINEAGE, randomUUID());
+    }
+    const { orgId } = context as HookContext;
+    const isAhead =
+      !!update &&
+      !!stateBytes &&
+      unpackState(stateBytes).htmlHash === hashHtml(html) &&
+      isAheadOf(document, html);
+    const isWaiting = !update && !!html;
+    roomTexts.set(document, {
+      saved: isAhead
+        ? (html ?? '')
+        : isWaiting
+          ? null
+          : (tryRenderHtml(document, documentName) ?? ''),
+    });
+    if (isAhead) {
+      noteEdit(document, documentName, null, orgId);
     }
     if (update) {
       baseline.noteContent(document);
@@ -741,6 +935,7 @@ export const server = new Server<HookContext>({
       }
       if (blocked) {
         clearUnsaved(document);
+        dropEdit(document);
         return;
       }
 
@@ -748,23 +943,13 @@ export const server = new Server<HookContext>({
       // connection is bound to a single document room so the id alone is the
       // correct unique selector for Prisma's update (which requires @id/@unique).
       const baseline = baselines.get(document) ?? new HtmlBaseline(hashHtml(null));
-      const update = Y.encodeStateAsUpdate(document);
-      const where = { id: parsed.id };
-      if (parsed.type === 'issue') {
-        const row = await prisma.issue.findUnique({ select: { description: true }, where });
-        await prisma.issue.update({
-          data: { descriptionState: packState(update, baseline.settle(row?.description)) },
-          where,
-        });
-      } else {
-        const row = await prisma.document.findUnique({ select: { content: true }, where });
-        await prisma.document.update({
-          data: { contentState: packState(update, baseline.settle(row?.content)) },
-          where,
-        });
+      await storeState(document, parsed, baseline);
+      if (await saveText(document, documentName, parsed, baseline)) {
+        // The state names the HTML it agrees with, which is another one now.
+        await storeState(document, parsed, baseline);
       }
       clearUnsaved(document);
-      log.debug({ bytes: update.length, documentName }, 'Persisted YJS state to DB');
+      log.debug({ documentName }, 'Persisted YJS state to DB');
       // Forget writers covered by this store (unless they wrote again since).
       for (const [key, writer] of snapshot) {
         if (writers.get(key)?.seq === writer.seq) {
@@ -774,6 +959,7 @@ export const server = new Server<HookContext>({
     } catch (err) {
       if (isRowGone(err)) {
         clearUnsaved(document);
+        dropEdit(document);
         log.info({ documentName }, 'YJS store skipped: the row was deleted');
         return;
       }

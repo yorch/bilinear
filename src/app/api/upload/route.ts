@@ -6,6 +6,7 @@ import { pipeline } from 'node:stream/promises';
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { env } from '@/server/lib/env';
+import { sniffFileType } from '@/server/lib/file-signature';
 import { prisma } from '@/server/lib/prisma';
 import { readBodyCapped } from '@/server/lib/request-security';
 import { getUploadDir } from '@/server/lib/upload-dir';
@@ -172,9 +173,29 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'File must be an image' }, { status: 400 });
   }
 
+  // The name and the declared type are the client's word. A picture that isn't one
+  // would show as a broken image to everybody who sees it.
+  let storedExt = rawExt;
+  let mimeType = file.type || 'application/octet-stream';
+  if (rawExt !== 'svg') {
+    const actual = sniffFileType(new Uint8Array(await file.slice(0, 1024).arrayBuffer()));
+    if (!actual || (actual.ext === 'pdf') !== (rawExt === 'pdf')) {
+      return NextResponse.json(
+        {
+          code: 'CONTENT_MISMATCH',
+          error: `The content of this file is not ${rawExt === 'pdf' ? 'a PDF' : 'a PNG, JPEG, GIF or WebP image'}`,
+        },
+        { status: 400 },
+      );
+    }
+    // A JPEG named .png is served as what it is.
+    storedExt = actual.ext;
+    mimeType = actual.mimeType;
+  }
+
   const id = randomUUID();
   const prefix = isLogo ? LOGO_KEY_PREFIX : isAvatar ? AVATAR_KEY_PREFIX : '';
-  const key = `${prefix}${id}.${rawExt}`;
+  const key = `${prefix}${id}.${storedExt}`;
   const filePath = join(uploadDir, key);
 
   try {
@@ -214,7 +235,7 @@ export async function POST(req: NextRequest) {
   const record = await fileService.createFile(userId, {
     issueId: typeof issueId === 'string' ? issueId : undefined,
     key,
-    mimeType: file.type || 'application/octet-stream',
+    mimeType,
     name: file.name,
     projectId: typeof projectId === 'string' ? projectId : undefined,
     size: file.size,

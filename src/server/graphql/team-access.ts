@@ -84,6 +84,16 @@ export async function requireTeamReader(ctx: AuthedContext, teamId: string): Pro
 }
 
 /**
+ * Read gate for figures that aggregate every issue of a team. Not for its
+ * guests, who may only see their own issues.
+ */
+export async function requireTeamWideReader(ctx: AuthedContext, teamId: string): Promise<void> {
+  if (!(await isPublicTeamReader(ctx, teamId))) {
+    await requireTeamMemberNotGuest(ctx.prisma, teamId, ctx.userId, ctx.orgId);
+  }
+}
+
+/**
  * Read gate for an issue and its sections (comments, relations, activity, …).
  * The write gate is `requireIssueAccessNotGuestOrOwn`. Callers have checked that
  * the issue belongs to `ctx.orgId`.

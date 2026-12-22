@@ -51,7 +51,10 @@ function signIn(role: string) {
       { id: 'm1', role, userId: 'me' },
       { id: 'm2', role: 'member', userId: 'bo' },
     ] as never);
-    teamStore.upsertMany([{ id: 't1', key: 'ENG', name: 'Eng', private: false }] as never);
+    teamStore.upsertMany([
+      { createdAt: '1', id: 't1', key: 'ENG', name: 'Eng', private: false },
+      { createdAt: '2', id: 't2', key: 'OPS', name: 'Ops', private: false },
+    ] as never);
   });
 }
 
@@ -123,5 +126,30 @@ describe('MembersSection', () => {
       'organizationInviteCreate',
     );
     expect(screen.getByText('a@x.com')).toBeInTheDocument();
+  });
+
+  it('keeps the teams of a pending invitation that is sent again without picking any', async () => {
+    signIn('owner');
+    const pending = {
+      email: 'a@x.com',
+      expiresAt: '',
+      id: 'i1',
+      role: 'member',
+      teams: [{ id: 't2', name: 'Ops' }],
+    };
+    net.gqlQuery.mockImplementation(async (_q: string, vars: { email?: string }) =>
+      vars.email ? { invite: { ...pending, email: vars.email } } : [pending],
+    );
+    render(<MembersSection orgName="Acme" />);
+    await screen.findByText('a@x.com');
+    const input = screen.getByLabelText<HTMLInputElement>('settings.workspace.inviteMember');
+    fireEvent.change(input, { target: { value: 'A@x.com new@x.com' } });
+    fireEvent.submit(input.closest('form') as HTMLFormElement);
+    await waitFor(() => expect(input.value).toBe(''));
+    const sent = net.gqlQuery.mock.calls.map(call => call[1]).filter(vars => vars.email);
+    expect(sent).toEqual([
+      { email: 'A@x.com', role: 'member', teamIds: ['t2'] },
+      { email: 'new@x.com', role: 'member', teamIds: [] },
+    ]);
   });
 });

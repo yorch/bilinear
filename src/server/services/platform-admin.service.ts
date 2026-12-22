@@ -5,7 +5,12 @@ import {
   encodeCreatedAtCursor,
   InvalidCursorError,
 } from '../lib/created-at-cursor';
-import { DEFAULT_LIST_LIMIT, MAX_LIST_LIMIT } from '../lib/limits';
+import {
+  assertMaxLength,
+  DEFAULT_LIST_LIMIT,
+  MAX_LIST_LIMIT,
+  MAX_SUSPENSION_REASON_LENGTH,
+} from '../lib/limits';
 import { childLogger } from '../lib/logger';
 import { UUID_RE } from '../lib/uuid';
 
@@ -111,6 +116,13 @@ export class TenantNotFoundError extends Error {
   constructor() {
     super('Tenant not found');
     this.name = 'TenantNotFoundError';
+  }
+}
+
+export class SuspensionReasonTooLongError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'SuspensionReasonTooLongError';
   }
 }
 
@@ -248,7 +260,14 @@ export class PlatformAdminService {
     }
     const row = await this.prisma.organization.findUnique({
       include: {
-        _count: { select: { issues: true, members: true, projects: true, teams: true } },
+        _count: {
+          select: {
+            issues: true,
+            members: true,
+            projects: true,
+            teams: { where: { archivedAt: null } },
+          },
+        },
         members: {
           include: { user: { select: { displayName: true, email: true, id: true } } },
           where: { role: 'owner' },
@@ -272,6 +291,12 @@ export class PlatformAdminService {
   }
 
   async suspendTenant(id: string, reason: string | null): Promise<Organization> {
+    assertMaxLength(
+      reason,
+      MAX_SUSPENSION_REASON_LENGTH,
+      message => new SuspensionReasonTooLongError(message),
+      'The reason',
+    );
     await this.assertTenantExists(id);
     return this.prisma.organization.update({
       data: { suspendedAt: new Date(), suspendedReason: reason?.trim() || null },

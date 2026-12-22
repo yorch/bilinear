@@ -39,6 +39,7 @@ import { useTranslations } from '@/hooks/use-translations';
 import { gqlMutate, gqlQuery } from '@/lib/graphql';
 import { type OrganizationPlanLimits, PLAN_LIMIT_FIELDS } from '@/lib/plan-limits';
 import { toast } from '@/lib/toast';
+import { uploadErrorMessage } from '@/lib/upload-error';
 import { finalizeUrlKey, isReservedUrlKey, sanitizeUrlKeyInput } from '@/lib/url-key';
 import { cn, getErrorMessage, TOUCH_ROW, TOUCH_TARGET } from '@/lib/utils';
 import { useStore } from '@/providers/store-provider';
@@ -314,8 +315,8 @@ const WorkspaceSettingsPage = observer(function WorkspaceSettingsPage() {
       form.append('purpose', 'logo');
       const res = await fetch('/api/upload', { body: form, method: 'POST' });
       if (!res.ok) {
-        const err = (await res.json().catch(() => ({}))) as { error?: string };
-        throw new Error(err.error ?? t('settings.workspace.logoUploadError'));
+        const err = (await res.json().catch(() => ({}))) as { code?: string; error?: string };
+        throw new Error(uploadErrorMessage(t, err, t('settings.workspace.logoUploadError')));
       }
       const data = (await res.json()) as { url?: string };
       if (!data.url) {

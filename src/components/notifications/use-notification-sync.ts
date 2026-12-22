@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect } from 'react';
+import { useVisibilityRefresh } from '@/hooks/use-visibility-refresh';
 import { afterHydration } from '@/lib/after-hydration';
 import type { DBNotification } from '@/lib/db';
 import { gqlMutate } from '@/lib/graphql';
@@ -8,6 +9,7 @@ import { useStore } from '@/providers/store-provider';
 import type { LaneUnread, NotificationStore } from '@/stores/notification-store';
 import { classifyNotification } from './notification-priority';
 import { NOTIFICATIONS_PAGE_QUERY, NOTIFICATIONS_WITH_COUNT_QUERY } from './notification-queries';
+import { notificationEntityIds } from './notification-target';
 
 /**
  * Keeps `notificationStore` warm for the whole shell, so the Inbox unread
@@ -77,6 +79,20 @@ export function useNotificationSync(): void {
   const store = useStore();
   const { notificationStore } = store;
   const viewerId = store.userStore.currentUserId;
+
+  // A mention's text must go with the row it was written in. Dropped here too:
+  // the fetch only answers for the first page, and not for snoozed rows.
+  useVisibilityRefresh(
+    ({ notificationStore: inbox }) => inbox.all.flatMap(notificationEntityIds),
+    lost => {
+      notificationStore.dropMany(
+        notificationStore.all
+          .filter(n => notificationEntityIds(n).some(id => lost.has(id)))
+          .map(n => n.id),
+      );
+      void fetchNotifications(notificationStore);
+    },
+  );
 
   useEffect(() => {
     // The store counts per-lane unread locally between fetches, so it needs

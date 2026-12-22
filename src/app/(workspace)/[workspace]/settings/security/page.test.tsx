@@ -51,6 +51,9 @@ const button = (name: string) => screen.queryByRole('button', { name });
 
 describe('security settings', () => {
   beforeEach(() => {
+    // jsdom has neither.
+    HTMLDialogElement.prototype.showModal = vi.fn();
+    HTMLDialogElement.prototype.close = vi.fn();
     nav.search = '';
     storeHolder.current = new RootStore();
     gqlQuery.mockReset();
@@ -112,6 +115,36 @@ describe('security settings', () => {
       fireEvent.click(button('settings.security.saveConfiguration') as HTMLElement);
     });
     expect(screen.getByRole('alert')).toHaveTextContent(message);
+  });
+
+  it('asks before replacing enforced settings with untested ones, then saves them', async () => {
+    const stored = { ...CONFIG, connectionProven: true, ssoEnforced: true };
+    const saves: Array<{ untestedConfirmed?: boolean }> = [];
+    gqlQuery.mockImplementation(async (_q, v, field) => {
+      if (field !== 'samlConfigurationSave') {
+        return field === 'samlConfiguration' ? stored : [];
+      }
+      saves.push(v.input);
+      if (!v.input.untestedConfirmed) {
+        throw Object.assign(new Error('no'), {
+          extensions: { reason: 'enforced_change_untested' },
+        });
+      }
+      return { configuration: { ...stored, connectionProven: false }, success: true };
+    });
+    await renderAs('owner');
+    expect(screen.queryByText('settings.security.enforcedUnproven')).toBeNull();
+    await act(async () => {
+      fireEvent.click(button('settings.security.saveConfiguration') as HTMLElement);
+    });
+    expect(screen.getByText('settings.security.enforcedChangeConfirm')).toBeInTheDocument();
+    expect(saves.map(s => s.untestedConfirmed)).toEqual([false]);
+
+    await act(async () => {
+      fireEvent.click(screen.getByText('settings.security.enforcedChangeSave'));
+    });
+    expect(saves.map(s => s.untestedConfirmed)).toEqual([false, true]);
+    expect(screen.getByText('settings.security.enforcedUnproven')).toBeInTheDocument();
   });
 
   it('stops enforcing when SSO is switched off', async () => {

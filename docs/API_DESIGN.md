@@ -379,6 +379,8 @@ type IssueActivity {
   field: String!      # 'status', 'assignee', 'priority', 'labels', ...
   oldValue: String
   newValue: String
+  oldStateName: String   # workflow state names for a status change, archived states included
+  newStateName: String
   actor: User
   createdAt: DateTime!
 }
@@ -438,7 +440,8 @@ type Project {
   createdAt: DateTime!
   updatedAt: DateTime!
   issues: [Issue!]!
-  teams: [Team!]!
+  teams: [Team!]!              # those the viewer can see
+  hiddenTeamCount: Int!        # how many private teams the viewer cannot see
   members: [User!]!
   milestones: [ProjectMilestone!]!
   updates: [ProjectUpdate!]!

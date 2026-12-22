@@ -11,10 +11,19 @@ import { RowsSkeleton } from '@/components/ui/skeleton';
 import { useDocumentTitle } from '@/hooks/use-document-title';
 import { useRetryableFetch } from '@/hooks/use-retryable-fetch';
 import { useTranslations } from '@/hooks/use-translations';
-import { GqlError, gqlMutate, gqlQuery } from '@/lib/graphql';
+import {
+  CSV_FIELDS,
+  type CsvField,
+  type CsvMapping,
+  decodeCsv,
+  guessCsvMapping,
+  likelyStatusColumn,
+  unusedCsvColumns,
+} from '@/lib/csv-mapping';
+import { GqlError, gqlMutate, gqlQuery, isGqlErrorCode } from '@/lib/graphql';
 import { toast } from '@/lib/toast';
 import { getErrorMessage } from '@/lib/utils';
-import { canWriteToTeam } from '@/lib/viewer-team-roles';
+import { canWriteToTeam, isTeamRolePending } from '@/lib/viewer-team-roles';
 import { useStore } from '@/providers/store-provider';
 
 const PREVIEW_QUERY = `
@@ -39,20 +48,17 @@ const EXPORT_QUERY = `
   query OrganizationExport($teamId: ID) { organizationExport(teamId: $teamId) }
 `;
 
-// Mappable issue fields → label. `title` is required; the rest optional.
-const MAPPABLE_FIELDS = [
-  { key: 'title', labelKey: 'settings.import.fieldTitle', required: true },
-  { key: 'description', labelKey: 'settings.import.fieldDescription', required: false },
-  { key: 'priority', labelKey: 'settings.import.fieldPriority', required: false },
-  { key: 'assignee', labelKey: 'settings.import.fieldAssignee', required: false },
-  { key: 'state', labelKey: 'settings.import.fieldState', required: false },
-] as const;
+const FIELD_LABEL_KEYS: Record<CsvField, string> = {
+  assignee: 'settings.import.fieldAssignee',
+  description: 'settings.import.fieldDescription',
+  priority: 'settings.import.fieldPriority',
+  state: 'settings.import.fieldState',
+  title: 'settings.import.fieldTitle',
+};
 
-type FieldKey = (typeof MAPPABLE_FIELDS)[number]['key'];
-
-// English header names used for best-effort auto-mapping against CSV headers.
-// Not translated — this matches literal CSV column names, not display text.
-const MAPPABLE_FIELD_MATCH_LABELS: Record<FieldKey, string> = {
+// Headers of the downloadable template. Not translated: they are file content,
+// which `guessCsvMapping` recognises.
+const TEMPLATE_HEADERS: Record<CsvField, string> = {
   assignee: 'Assignee (email)',
   description: 'Description',
   priority: 'Priority',
@@ -95,6 +101,7 @@ const ImportSettingsPage = observer(function ImportSettingsPage() {
   const isAdmin = viewerRole === 'owner' || viewerRole === 'admin';
   // Importing takes team membership (not as a guest), for admins too.
   const teams = teamStore.all.filter(team => canWriteToTeam(team.id));
+  const teamsPending = teamStore.all.some(team => isTeamRolePending(team.id));
 
   const [csv, setCsv] = useState('');
   // Import has NO default team: silently filing a CSV into whichever team
@@ -106,7 +113,8 @@ const ImportSettingsPage = observer(function ImportSettingsPage() {
   const [headers, setHeaders] = useState<string[]>([]);
   const [rowCount, setRowCount] = useState(0);
   const [sampleRows, setSampleRows] = useState<string[][]>([]);
-  const [mapping, setMapping] = useState<Partial<Record<FieldKey, string>>>({});
+  const [mapping, setMapping] = useState<CsvMapping>({});
+  const [encodingGuessed, setEncodingGuessed] = useState(false);
   const [importing, setImporting] = useState(false);
   // The preview parses the whole CSV server-side; on a large file that is
   // long enough that a silent gap read as "the picker did nothing".
@@ -115,24 +123,8 @@ const ImportSettingsPage = observer(function ImportSettingsPage() {
 
   const activeTeamId = teamId;
 
-  // Best-effort auto-map by case-insensitive header name match.
-  function autoMap(hdrs: string[]) {
-    const next: Partial<Record<FieldKey, string>> = {};
-    for (const f of MAPPABLE_FIELDS) {
-      const hit = hdrs.find(
-        h =>
-          h.toLowerCase() === f.key ||
-          h.toLowerCase() === MAPPABLE_FIELD_MATCH_LABELS[f.key].toLowerCase(),
-      );
-      if (hit) {
-        next[f.key] = hit;
-      }
-    }
-    return next;
-  }
-
   function downloadTemplate() {
-    const header = MAPPABLE_FIELDS.map(f => MAPPABLE_FIELD_MATCH_LABELS[f.key]).join(',');
+    const header = CSV_FIELDS.map(f => TEMPLATE_HEADERS[f]).join(',');
     const blob = new Blob([`${header}\n`], { type: 'text/csv' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -178,7 +170,8 @@ const ImportSettingsPage = observer(function ImportSettingsPage() {
     clearFile();
     setResult(null);
     setFileName(file.name);
-    const text = await file.text();
+    const { guessed, text } = decodeCsv(await file.arrayBuffer());
+    setEncodingGuessed(guessed);
     await runPreview(text);
   }
 
@@ -206,7 +199,7 @@ const ImportSettingsPage = observer(function ImportSettingsPage() {
       setHeaders(data.headers);
       setRowCount(data.rowCount);
       setSampleRows(data.sampleRows);
-      setMapping(autoMap(data.headers));
+      setMapping(guessCsvMapping(data.headers));
     } catch (err) {
       toast.error(refusal(err, t('settings.import.couldNotParseCsv')));
     } finally {
@@ -269,6 +262,12 @@ const ImportSettingsPage = observer(function ImportSettingsPage() {
     }
   }
 
+  const statusColumn = likelyStatusColumn(headers, mapping);
+  const unusedColumns = unusedCsvColumns(headers, mapping);
+  // The file itself was refused (too many rows, say), so importing it would be too.
+  const refused = check.error && isGqlErrorCode(check.cause, 'BAD_USER_INPUT');
+  const willImport = rowCount - (check.loading ? 0 : (check.data?.missingTitle ?? 0));
+
   return (
     <div className="flex flex-1 flex-col overflow-y-auto">
       <PageHeader
@@ -276,7 +275,7 @@ const ImportSettingsPage = observer(function ImportSettingsPage() {
         title={t('settings.import.title')}
       />
       <div className="mx-auto w-full max-w-2xl space-y-8 px-4 py-6 md:p-8">
-        {viewerRole !== undefined && teams.length === 0 && (
+        {viewerRole !== undefined && !teamsPending && teams.length === 0 && (
           <p className="rounded-lg border border-border bg-card p-4 text-sm text-muted-foreground">
             {t('settings.import.needTeam')}
           </p>
@@ -349,26 +348,44 @@ const ImportSettingsPage = observer(function ImportSettingsPage() {
               <p className="text-xs text-muted-foreground">
                 {t('settings.import.rowsDetected', { count: rowCount })}
               </p>
+              {encodingGuessed && (
+                <p className="text-xs text-warning-subtle-foreground" role="status">
+                  {t('settings.import.notUtf8')}
+                </p>
+              )}
               <div className="space-y-2">
-                {MAPPABLE_FIELDS.map(f => (
-                  <div className="flex items-center justify-between gap-3" key={f.key}>
+                {CSV_FIELDS.map(field => (
+                  <div className="flex items-center justify-between gap-3" key={field}>
                     <span className="text-sm">
-                      {t(f.labelKey)}
-                      {f.required && <span className="text-danger"> *</span>}
+                      {t(FIELD_LABEL_KEYS[field])}
+                      {field === 'title' && <span className="text-danger"> *</span>}
                     </span>
                     <SimpleSelect
-                      ariaLabel={t(f.labelKey)}
+                      ariaLabel={t(FIELD_LABEL_KEYS[field])}
                       className="w-48 max-w-[55%]"
-                      onChange={value => setMapping(m => ({ ...m, [f.key]: value || undefined }))}
+                      onChange={value => setMapping(m => ({ ...m, [field]: value || undefined }))}
                       options={[
                         { label: t('settings.import.noneOption'), value: '' },
                         ...headers.map(h => ({ label: h, value: h })),
                       ]}
-                      value={mapping[f.key] ?? ''}
+                      value={mapping[field] ?? ''}
                     />
                   </div>
                 ))}
               </div>
+              {statusColumn && (
+                <p
+                  className="rounded-md bg-warning-subtle px-3 py-2 text-xs text-warning-subtle-foreground"
+                  role="status"
+                >
+                  {t('settings.import.likelyStatus', { column: statusColumn })}
+                </p>
+              )}
+              {unusedColumns.length > 0 && (
+                <p className="text-xs text-muted-foreground">
+                  {t('settings.import.columnsUnused', { columns: unusedColumns.join(', ') })}
+                </p>
+              )}
               <div>
                 <p className="mb-1 text-xs font-medium text-muted-foreground">
                   {t('settings.import.firstRows')}
@@ -424,14 +441,21 @@ const ImportSettingsPage = observer(function ImportSettingsPage() {
                   </ul>
                 )}
               <Button
-                disabled={importing || check.loading || !mapping.title || !activeTeamId}
+                disabled={
+                  importing ||
+                  check.loading ||
+                  refused ||
+                  willImport === 0 ||
+                  !mapping.title ||
+                  !activeTeamId
+                }
                 onClick={() => void runImport()}
                 size="sm"
                 type="button"
               >
                 {importing
                   ? t('settings.import.importingEllipsis')
-                  : t('settings.import.importCount', { count: rowCount })}
+                  : t('settings.import.importCount', { count: willImport })}
               </Button>
             </>
           )}

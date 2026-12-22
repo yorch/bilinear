@@ -58,6 +58,18 @@ function firstPairs(a: readonly string[], b: readonly string[]): Array<[number, 
 const same = (a: readonly string[], b: readonly string[]) =>
   a.length === b.length && a.every((block, i) => block === b[i]);
 
+/** Whether `next` is `old` with something typed into one place of it. */
+function extendsBlock(old: string, next: string): boolean {
+  if (next.length <= old.length) {
+    return false;
+  }
+  let head = 0;
+  while (head < old.length && old[head] === next[head]) {
+    head++;
+  }
+  return next.endsWith(old.slice(head));
+}
+
 /** Both sides changed this stretch: everything either of them added, once. */
 function union(
   base: ReadonlySet<string>,
@@ -67,7 +79,11 @@ function union(
 ): string[] {
   const inMine = new Set(mine);
   const inTheirs = new Set(theirs);
-  const isMineOnce = (b: string) => superseded.has(b) && !inMine.has(b);
+  // An earlier version of my block may be stored without my knowing. All that such
+  // a block says is in mine, so it is replaced even if it was not me who wrote it.
+  const isMineOnce = (b: string) =>
+    !inMine.has(b) &&
+    (superseded.has(b) || (!base.has(b) && mine.some(m => !base.has(m) && extendsBlock(b, m))));
   // A block one side left as it was in `base` and the other no longer has was
   // removed or rewritten by the other.
   const keptTheirs = theirs.filter(b => inMine.has(b) || isMineOnce(b) || !base.has(b));

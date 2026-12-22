@@ -127,11 +127,22 @@ describe('avatar upload round trip', () => {
     expect(svg.status).toBe(400);
     const wrongMime = await POST(uploadReq(new File([PNG], 'a.png', { type: 'text/html' })));
     expect(wrongMime.status).toBe(400);
+    const text = await POST(uploadReq(new File(['hello'], 'a.png', { type: 'image/png' })));
+    expect(text.status).toBe(400);
+    expect(await text.json()).toMatchObject({ code: 'CONTENT_MISMATCH' });
     const big = await POST(
       uploadReq(new File([new Uint8Array(2 * 1024 * 1024 + 1)], 'a.png', { type: 'image/png' })),
     );
     expect(big.status).toBe(413);
     expect(files).toHaveLength(0);
+  });
+
+  it('stores a picture as the type it really is', async () => {
+    const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0]);
+    const res = await POST(uploadReq(new File([jpeg], 'me.png', { type: 'image/png' })));
+    const { mimeType, url } = (await res.json()) as { mimeType: string; url: string };
+    expect(mimeType).toBe('image/jpeg');
+    expect((await get(url)).headers.get('content-type')).toBe('image/jpeg');
   });
 
   it('ignores issue/project ids on an avatar upload', async () => {

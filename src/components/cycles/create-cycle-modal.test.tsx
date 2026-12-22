@@ -49,6 +49,15 @@ describe('cycle range helpers', () => {
     expect(defaultCycleRange(1, new Date(2026, 0, 5), cycles).start).toBe('2026-01-12');
   });
 
+  it('starts today when today is free, up to the next cycle', () => {
+    const now = new Date(2026, 11, 22);
+    const next = {
+      endsAt: new Date(2027, 0, 11).toISOString(),
+      startsAt: new Date(2026, 11, 28).toISOString(),
+    };
+    expect(defaultCycleRange(2, now, [next])).toEqual({ end: '2026-12-27', start: '2026-12-22' });
+  });
+
   it('accepts a same-day range and rejects a reversed one', () => {
     expect(isValidCycleRange('2026-01-05', '2026-01-05')).toBe(true);
     expect(isValidCycleRange('2026-01-05', '2026-01-04')).toBe(false);

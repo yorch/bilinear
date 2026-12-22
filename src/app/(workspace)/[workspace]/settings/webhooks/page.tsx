@@ -18,9 +18,10 @@ import { PageHeader } from '@/components/ui/page-header';
 import { PageSkeleton, RowsSkeleton } from '@/components/ui/skeleton';
 import { useDocumentTitle } from '@/hooks/use-document-title';
 import { useFormatters } from '@/hooks/use-formatters';
+import { useRetryOnRoleChange } from '@/hooks/use-retry-on-role-change';
 import { useRetryableFetch } from '@/hooks/use-retryable-fetch';
 import { useTranslations } from '@/hooks/use-translations';
-import { gql, gqlMutate, gqlQuery, isPermissionError } from '@/lib/graphql';
+import { gql, gqlQuery, isPermissionError } from '@/lib/graphql';
 import { toast } from '@/lib/toast';
 import { cn, getErrorMessage, TOUCH_TARGET } from '@/lib/utils';
 import { deliveryErrorText, deliveryStatusLabel, deliveryTone } from '@/lib/webhook-delivery';
@@ -100,7 +101,7 @@ const WEBHOOK_UPDATE_MUTATION = `
 `;
 
 const WEBHOOK_REDELIVER_MUTATION = `
-  mutation WebhookRedeliver($id: ID!) { webhookRedeliver(id: $id) { success } }
+  mutation WebhookRedeliver($id: ID!) { webhookRedeliver(id: $id) { success delivery { id status } } }
 `;
 
 const WEBHOOK_TEST_MUTATION = `
@@ -217,8 +218,18 @@ function WebhookDeliveries({ webhookId }: { webhookId: string }) {
   async function redeliver(id: string) {
     setSendingId(id);
     try {
-      await gqlMutate(WEBHOOK_REDELIVER_MUTATION, { id });
-      await refetch();
+      const sent = await gqlQuery<{ delivery: { status: string } } | null>(
+        WEBHOOK_REDELIVER_MUTATION,
+        { id },
+        'webhookRedeliver',
+      );
+      // The server waits for the first attempt, so the outcome is known here.
+      if (sent?.delivery.status === 'success') {
+        toast.success(t('settings.webhooks.deliveries.redeliverSucceeded'));
+      } else {
+        toast.error(t('settings.webhooks.deliveries.redeliverFailed'));
+      }
+      await refetch({ silent: true });
     } catch (err) {
       toast.error(getErrorMessage(err, t('settings.webhooks.deliveries.redeliverError')));
     } finally {
@@ -281,7 +292,6 @@ function WebhookDeliveries({ webhookId }: { webhookId: string }) {
               </th>
               <th className="px-3 py-1.5">{t('settings.webhooks.deliveries.colError')}</th>
               <th className="px-3 py-1.5">{t('settings.webhooks.deliveries.colTime')}</th>
-              <th className="px-3 py-1.5" />
             </tr>
           </thead>
           <tbody className="divide-y divide-border">
@@ -297,16 +307,17 @@ function WebhookDeliveries({ webhookId }: { webhookId: string }) {
                 <td className="px-3 py-1.5 text-right font-mono tabular-nums text-muted-foreground">
                   {d.attempts}
                 </td>
-                <td className="w-full min-w-48 max-w-xs px-3 py-1.5">
+                <td className="w-full min-w-32 max-w-xs px-3 py-1.5">
                   <DeliveryError
                     text={deliveryErrorText(t, d)}
                     title={d.errorMessage ?? undefined}
                   />
                 </td>
-                <td className="min-w-36 whitespace-nowrap px-3 py-1.5 font-mono tabular-nums text-muted-foreground">
+                {/* The button shares this cell: a column of its own does not fit the page. */}
+                <td className="whitespace-nowrap px-3 py-1.5 font-mono tabular-nums text-muted-foreground">
                   {formatTime(d.createdAt)}
+                  <div className="-ml-2">{redeliverButton(d)}</div>
                 </td>
-                <td className="whitespace-nowrap px-3 py-1.5 text-right">{redeliverButton(d)}</td>
               </tr>
             ))}
           </tbody>
@@ -354,6 +365,7 @@ export default function WebhooksSettingsPage() {
     [],
     { availableEvents: [], webhooks: [] },
   );
+  useRetryOnRoleChange(cause, load);
 
   // A non-admin's FORBIDDEN is not a failure: this route is reachable from the
   // settings nav, so being turned away is an expected answer with nothing to

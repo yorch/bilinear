@@ -8,6 +8,7 @@ import {
   type PlatformAuditAction,
   PlatformUserNotFoundError,
   SelfTargetError,
+  SuspensionReasonTooLongError,
   TenantNotFoundError,
   TenantNotLockedError,
 } from '../../services/platform-admin.service';
@@ -26,6 +27,7 @@ function mapPlatformError(err: unknown): never {
   if (
     err instanceof LastPlatformAdminError ||
     err instanceof SelfTargetError ||
+    err instanceof SuspensionReasonTooLongError ||
     err instanceof ImpersonationTargetError ||
     err instanceof TenantNotLockedError ||
     err instanceof InvalidCursorError

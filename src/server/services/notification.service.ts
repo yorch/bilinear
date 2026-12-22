@@ -675,7 +675,7 @@ export class NotificationService {
    * person and document. The document travels as `data.documentId`.
    */
   async notifyDocumentMentions(params: {
-    actorId: string;
+    actorId: string | null;
     document: MentionDocument;
     mentionedUserIds: readonly string[];
     orgId: string;
@@ -1017,7 +1017,7 @@ export class NotificationService {
 
   private async sendDocumentMentionEmails(
     recipientIds: readonly string[],
-    actorId: string,
+    actorId: string | null,
     document: MentionDocument,
   ): Promise<void> {
     if (recipientIds.length === 0) {

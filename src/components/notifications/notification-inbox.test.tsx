@@ -289,6 +289,21 @@ describe('NotificationInbox rows', () => {
     fireEvent.keyDown(second as HTMLElement, { key: 'k' });
     expect(first).toHaveFocus();
   });
+
+  it('goes on from the row that was opened after coming back', () => {
+    seed(
+      [1, 2, 3].map(n => notification({ data: { documentId: doc(n) }, type: 'ISSUE_MENTIONED' })),
+    );
+    const { unmount } = render(<NotificationInbox />);
+    const opened = screen.getAllByRole('link')[1] as HTMLElement;
+    const next = screen.getAllByRole('link')[2]?.getAttribute('href');
+    opened.addEventListener('click', e => e.preventDefault());
+    fireEvent.click(opened);
+    unmount();
+    render(<NotificationInbox />);
+    fireEvent.keyDown(document.body, { key: 'j' });
+    expect(document.activeElement).toHaveAttribute('href', next);
+  });
 });
 
 describe('NotificationInbox snoozed tab', () => {

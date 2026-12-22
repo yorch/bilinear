@@ -18,7 +18,10 @@ const { enqueue, roles, storeHolder, gqlMutate } = vi.hoisted(() => ({
   storeHolder: {} as { current: RootStore },
 }));
 vi.mock('@/providers/store-provider', () => ({ useStore: () => storeHolder.current }));
-vi.mock('@/lib/viewer-team-roles', () => ({ canWriteToTeam: () => roles.canWrite }));
+vi.mock('@/lib/viewer-team-roles', () => ({
+  canWriteToTeam: () => roles.canWrite,
+  isTeamRolePending: () => false,
+}));
 vi.mock('@/lib/graphql', () => ({ gqlMutate }));
 vi.mock('@/lib/transaction-queue', () => ({
   TransactionQueue: class {

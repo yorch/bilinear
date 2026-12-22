@@ -44,6 +44,10 @@ describe('ActivityTimeline', () => {
   it.each([
     [entry('stateId', 's1', 's2'), 'Ann changed status from Todo to Done'],
     [entry('stateId', 'gone', 's2'), 'Ann changed status from (unavailable) to Done'],
+    [
+      { ...entry('stateId', 'archived', 's2'), oldStateName: 'In Review' },
+      'Ann changed status from In Review to Done',
+    ],
     [entry('assigneeId', null, 'u1'), 'Ann set assignee to Bob'],
     [entry('projectId', null, 'p1'), 'Ann set project to Apollo'],
     [entry('cycleId', null, 'c1'), 'Ann set cycle to Sprint 7'],

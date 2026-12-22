@@ -10,6 +10,7 @@ import { useRetryableFetch } from '@/hooks/use-retryable-fetch';
 import { useTranslations } from '@/hooks/use-translations';
 import { gqlMutate, gqlQuery } from '@/lib/graphql';
 import { toast } from '@/lib/toast';
+import { uploadErrorMessage } from '@/lib/upload-error';
 import { cn, getErrorMessage, TOUCH_TARGET } from '@/lib/utils';
 
 interface Attachment {
@@ -78,8 +79,11 @@ export function FileAttachments({ issueId, readOnly = false }: FileAttachmentsPr
         try {
           const res = await fetch('/api/upload', { body: form, method: 'POST' });
           if (!res.ok) {
-            const err = (await res.json().catch(() => null)) as { error?: string } | null;
-            toast.error(err?.error ?? t('issueDetail.attachments.uploadFailed'));
+            const err = (await res.json().catch(() => null)) as {
+              code?: string;
+              error?: string;
+            } | null;
+            toast.error(uploadErrorMessage(t, err, t('issueDetail.attachments.uploadFailed')));
             continue;
           }
           const uploaded = (await res.json()) as Attachment;

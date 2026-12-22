@@ -48,13 +48,15 @@ export default async function LoginPage({
   if (reason === 'used' && (await readSessionClaim())) {
     redirect(target);
   }
-  if (!reason) {
+  // A failed renewal comes back marked, and is not tried again: the page that
+  // asked for it would send a still signed-in visitor straight back here.
+  if (!reason && !renewal) {
     if (await readSessionClaim()) {
       redirect(target);
     }
     // The access token lapses daily, the session doesn't: renew it instead of
-    // asking them to sign in. A failed attempt comes back marked.
-    if (!renewal && (await hasRefreshCookie())) {
+    // asking them to sign in.
+    if (await hasRefreshCookie()) {
       redirect(sessionRenewalPath(target));
     }
   }

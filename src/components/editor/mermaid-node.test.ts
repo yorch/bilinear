@@ -4,7 +4,8 @@ import Document from '@tiptap/extension-document';
 import Text from '@tiptap/extension-text';
 import { DOMSerializer, DOMParser as PMDOMParser } from '@tiptap/pm/model';
 import { describe, expect, it } from 'vitest';
-import { MermaidNode, mermaidRenderSpec } from './mermaid-node';
+import { MermaidNode } from './mermaid-node';
+import { mermaidRenderSpec } from './mermaid-schema';
 
 describe('mermaid node serialisation', () => {
   it('render spec has no content hole (leaf nodes must not have one)', () => {
