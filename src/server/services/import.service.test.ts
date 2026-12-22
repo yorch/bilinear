@@ -3,6 +3,7 @@ import { createStubConfig } from '../../test/config-mock';
 import { TEST_ORG, TEST_TEAM, TEST_USER } from '../../test/fixtures';
 import { createMockPrisma, type MockPrismaClient } from '../../test/prisma-mock';
 import { ImportService, MAX_EXPORT_ROWS, MAX_IMPORT_ROWS, parseCsv } from './import.service';
+import { IssueValidationError } from './issue.service';
 
 describe('parseCsv', () => {
   it('parses headers and rows', () => {
@@ -87,7 +88,15 @@ describe('ImportService.importIssues', () => {
 
     expect(result.created).toBe(1);
     expect(result.skipped).toBe(1);
-    expect(result.errors[0]).toContain('Row 2');
+    expect(result.errors).toEqual(['Row 2: could not be imported']);
+  });
+
+  it("passes the issue service's own validation message through", async () => {
+    issueService.create.mockRejectedValueOnce(new IssueValidationError('title is too long'));
+    const result = await svc.importIssues(TEST_ORG.id, TEST_USER.id, TEST_TEAM.id, 'Title\nA', {
+      title: 'Title',
+    });
+    expect(result.errors).toEqual(['Row 2: title is too long']);
   });
 
   it('throws when the title column is missing', async () => {

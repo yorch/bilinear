@@ -149,6 +149,15 @@ export const triageResolvers = {
         // Write activity rows BEFORE the SyncAction so a partial failure
         // can't broadcast a state change with no audit trail.
         await recordTriageSideEffects(ctx, issue, updated);
+        if (updated.assigneeId && updated.assigneeId !== issue.assigneeId) {
+          const assigneeId = updated.assigneeId;
+          void ctx.services.notification
+            .autoSubscribe(assigneeId, issueId)
+            .catch(err => logger.error({ err }, 'Failed to auto-subscribe issue assignee'));
+          void ctx.services.notification
+            .createForIssueAssignment(ctx.orgId, issueId, assigneeId, ctx.userId)
+            .catch(err => logger.error({ err }, 'Failed to create issue assignment notification'));
+        }
         const sync = await ctx.services.sync.createSyncAction(
           ctx.orgId,
           'U',

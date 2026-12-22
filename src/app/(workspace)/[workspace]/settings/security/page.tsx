@@ -1,7 +1,8 @@
 'use client';
 
-import { Copy, ExternalLink } from 'lucide-react';
-import { useParams } from 'next/navigation';
+import { Copy, ExternalLink, Info } from 'lucide-react';
+import { observer } from 'mobx-react-lite';
+import { useParams, useSearchParams } from 'next/navigation';
 import { useRef, useState } from 'react';
 import { ConfirmDialog } from '@/components/shared/confirm-dialog';
 import { LoadError } from '@/components/shared/load-error';
@@ -14,10 +15,12 @@ import { RowsSkeleton } from '@/components/ui/skeleton';
 import { Textarea } from '@/components/ui/textarea';
 import { useDocumentTitle } from '@/hooks/use-document-title';
 import { useFormatters } from '@/hooks/use-formatters';
+import { useOrgRole } from '@/hooks/use-org-role';
 import { useOrigin } from '@/hooks/use-origin';
 import { useRetryableFetch } from '@/hooks/use-retryable-fetch';
 import { useTranslations } from '@/hooks/use-translations';
-import { gqlMutate, gqlQuery } from '@/lib/graphql';
+import { gqlMutate, gqlQuery, isGqlErrorCode } from '@/lib/graphql';
+import { parseSsoTestResult, ssoTestStartPath } from '@/lib/sso-login';
 import { toast } from '@/lib/toast';
 import { cn, TOUCH_TARGET } from '@/lib/utils';
 
@@ -146,7 +149,7 @@ const DEFAULT_FORM: FormState = {
 // Page
 // ---------------------------------------------------------------------------
 
-export default function SecuritySettingsPage() {
+const SecuritySettingsPage = observer(function SecuritySettingsPage() {
   const t = useTranslations();
   useDocumentTitle(t('settings.security.title'));
   const { formatDate } = useFormatters();
@@ -169,6 +172,12 @@ export default function SecuritySettingsPage() {
   const [scimCreating, setScimCreating] = useState(false);
   const [scimNewLabel, setScimNewLabel] = useState('');
   const [scimNewPlaintext, setScimNewPlaintext] = useState<string | null>(null);
+
+  // Whoever controls the identity provider can sign in as anyone here, so only
+  // an owner may change it. Read-only until the role is known.
+  const { role } = useOrgRole();
+  const canEditSaml = role === 'owner';
+  const ssoTestResult = parseSsoTestResult(useSearchParams().get('ssoTest'));
 
   const { workspace: orgKey } = useParams<{ workspace: string }>();
   const appUrl = useOrigin();
@@ -291,6 +300,8 @@ export default function SecuritySettingsPage() {
     const next: typeof errors = {};
     if (!form.idpSsoUrl.trim()) {
       next.idpSsoUrl = t('settings.security.idpSsoUrlRequired');
+    } else if (!isPlausibleIdpUrl(form.idpSsoUrl.trim())) {
+      next.idpSsoUrl = t('settings.security.idpSsoUrlInvalid');
     }
     if (!form.idpEntityId.trim()) {
       next.idpEntityId = t('settings.security.idpEntityIdRequired');
@@ -329,6 +340,16 @@ export default function SecuritySettingsPage() {
       setConfig(saved.configuration);
       setField('idpCert', '');
       toast.success(t('settings.security.samlConfigSaved'));
+      if (saved.configuration.enabled && saved.configuration.ssoEnforced) {
+        // Enforcement takes effect at once, and may have just ended this very
+        // session. Reloading then lands on sign-in with the explanation,
+        // rather than on a page where every request fails.
+        await gqlQuery(SAML_QUERY, {}, 'samlConfiguration').catch(err => {
+          if (isGqlErrorCode(err, 'UNAUTHENTICATED')) {
+            window.location.reload();
+          }
+        });
+      }
     } catch {
       toast.error(t('settings.security.samlConfigSaveError'));
     } finally {
@@ -362,6 +383,16 @@ export default function SecuritySettingsPage() {
         title={t('settings.security.title')}
       />
       <div className="mx-auto w-full max-w-2xl space-y-8 px-4 py-6 md:p-8">
+        {ssoTestResult && (
+          <Notice tone={ssoTestResult === 'member' ? 'success' : 'warning'}>
+            {t(
+              ssoTestResult === 'member'
+                ? 'settings.security.testSsoPassed'
+                : 'settings.security.testSsoStranger',
+            )}
+          </Notice>
+        )}
+
         {/* SCIM Provisioning Section */}
         <section className="space-y-6 rounded-lg border border-border bg-card p-4 md:p-6">
           <div>
@@ -545,166 +576,180 @@ export default function SecuritySettingsPage() {
                 </div>
               </div>
 
+              {role && !canEditSaml && <Notice>{t('settings.security.samlOwnerOnly')}</Notice>}
+
               {/* Configuration form */}
               <form className="space-y-4" noValidate onSubmit={handleSave}>
-                <div>
-                  <label className="mb-1 block text-sm font-medium" htmlFor="idpSsoUrl">
-                    {t('settings.security.idpSsoUrl')} <span className="text-danger">*</span>
-                  </label>
-                  <Input
-                    aria-describedby={errors.idpSsoUrl ? 'idpSsoUrl-error' : undefined}
-                    aria-invalid={errors.idpSsoUrl ? true : undefined}
-                    aria-required
-                    id="idpSsoUrl"
-                    onChange={e => setField('idpSsoUrl', e.target.value)}
-                    placeholder="https://your-idp.example.com/sso/saml"
-                    ref={ssoUrlRef}
-                    type="url"
-                    value={form.idpSsoUrl}
-                  />
-                  <FieldError id="idpSsoUrl-error" message={errors.idpSsoUrl} />
-                </div>
-
-                <div>
-                  <label className="mb-1 block text-sm font-medium" htmlFor="idpEntityId">
-                    {t('settings.security.idpEntityId')} <span className="text-danger">*</span>
-                  </label>
-                  <Input
-                    aria-describedby={errors.idpEntityId ? 'idpEntityId-error' : undefined}
-                    aria-invalid={errors.idpEntityId ? true : undefined}
-                    aria-required
-                    id="idpEntityId"
-                    onChange={e => setField('idpEntityId', e.target.value)}
-                    placeholder="https://your-idp.example.com/entity"
-                    ref={entityIdRef}
-                    value={form.idpEntityId}
-                  />
-                  <FieldError id="idpEntityId-error" message={errors.idpEntityId} />
-                </div>
-
-                <div>
-                  <label className="mb-1 block text-sm font-medium" htmlFor="idpCert">
-                    {t('settings.security.idpCertificate')}
-                    {config ? (
-                      ` — ${t('settings.security.leaveBlankToKeepExisting')}`
-                    ) : (
-                      <span className="text-danger"> *</span>
-                    )}
-                  </label>
-                  <Textarea
-                    aria-describedby={errors.idpCert ? 'idpCert-error' : undefined}
-                    aria-invalid={errors.idpCert ? true : undefined}
-                    aria-required={!config}
-                    className="font-mono"
-                    id="idpCert"
-                    onChange={e => setField('idpCert', e.target.value)}
-                    placeholder={'-----BEGIN CERTIFICATE-----\n...\n-----END CERTIFICATE-----'}
-                    ref={certRef}
-                    rows={4}
-                    value={form.idpCert}
-                  />
-                  <FieldError id="idpCert-error" message={errors.idpCert} />
-                </div>
-
-                <div>
-                  <label className="mb-1 block text-sm font-medium" htmlFor="idpMetadataUrl">
-                    {t('settings.security.idpMetadataUrlOptional')}
-                  </label>
-                  <Input
-                    id="idpMetadataUrl"
-                    onChange={e => setField('idpMetadataUrl', e.target.value)}
-                    placeholder="https://your-idp.example.com/metadata"
-                    type="url"
-                    value={form.idpMetadataUrl}
-                  />
-                </div>
-
-                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <fieldset className="m-0 min-w-0 space-y-4 border-0 p-0" disabled={!canEditSaml}>
                   <div>
-                    <label className="mb-1 block text-sm font-medium" htmlFor="emailAttribute">
-                      {t('settings.security.emailAttribute')}
+                    <label className="mb-1 block text-sm font-medium" htmlFor="idpSsoUrl">
+                      {t('settings.security.idpSsoUrl')} <span className="text-danger">*</span>
                     </label>
                     <Input
-                      id="emailAttribute"
-                      onChange={e => setField('emailAttribute', e.target.value)}
-                      value={form.emailAttribute}
+                      aria-describedby={errors.idpSsoUrl ? 'idpSsoUrl-error' : undefined}
+                      aria-invalid={errors.idpSsoUrl ? true : undefined}
+                      aria-required
+                      id="idpSsoUrl"
+                      onChange={e => setField('idpSsoUrl', e.target.value)}
+                      placeholder="https://your-idp.example.com/sso/saml"
+                      ref={ssoUrlRef}
+                      type="url"
+                      value={form.idpSsoUrl}
                     />
+                    <FieldError id="idpSsoUrl-error" message={errors.idpSsoUrl} />
                   </div>
+
                   <div>
-                    <label className="mb-1 block text-sm font-medium" htmlFor="nameAttribute">
-                      {t('settings.security.nameAttribute')}
+                    <label className="mb-1 block text-sm font-medium" htmlFor="idpEntityId">
+                      {t('settings.security.idpEntityId')} <span className="text-danger">*</span>
                     </label>
                     <Input
-                      id="nameAttribute"
-                      onChange={e => setField('nameAttribute', e.target.value)}
-                      value={form.nameAttribute}
+                      aria-describedby={errors.idpEntityId ? 'idpEntityId-error' : undefined}
+                      aria-invalid={errors.idpEntityId ? true : undefined}
+                      aria-required
+                      id="idpEntityId"
+                      onChange={e => setField('idpEntityId', e.target.value)}
+                      placeholder="https://your-idp.example.com/entity"
+                      ref={entityIdRef}
+                      value={form.idpEntityId}
+                    />
+                    <FieldError id="idpEntityId-error" message={errors.idpEntityId} />
+                  </div>
+
+                  {canEditSaml && (
+                    <div>
+                      <label className="mb-1 block text-sm font-medium" htmlFor="idpCert">
+                        {t('settings.security.idpCertificate')}
+                        {config ? (
+                          ` — ${t('settings.security.leaveBlankToKeepExisting')}`
+                        ) : (
+                          <span className="text-danger"> *</span>
+                        )}
+                      </label>
+                      <Textarea
+                        aria-describedby={errors.idpCert ? 'idpCert-error' : undefined}
+                        aria-invalid={errors.idpCert ? true : undefined}
+                        aria-required={!config}
+                        className="font-mono"
+                        id="idpCert"
+                        onChange={e => setField('idpCert', e.target.value)}
+                        placeholder={'-----BEGIN CERTIFICATE-----\n...\n-----END CERTIFICATE-----'}
+                        ref={certRef}
+                        rows={4}
+                        value={form.idpCert}
+                      />
+                      <FieldError id="idpCert-error" message={errors.idpCert} />
+                    </div>
+                  )}
+
+                  <div>
+                    <label className="mb-1 block text-sm font-medium" htmlFor="idpMetadataUrl">
+                      {t('settings.security.idpMetadataUrlOptional')}
+                    </label>
+                    <Input
+                      id="idpMetadataUrl"
+                      onChange={e => setField('idpMetadataUrl', e.target.value)}
+                      placeholder="https://your-idp.example.com/metadata"
+                      type="url"
+                      value={form.idpMetadataUrl}
                     />
                   </div>
-                </div>
 
-                {/* Toggles */}
-                <div className="space-y-3 pt-1">
-                  <SettingToggleRow
-                    checked={form.enabled}
-                    description={t('settings.security.enableSamlSsoDescription')}
-                    label={t('settings.security.enableSamlSso')}
-                    onCheckedChange={v => setField('enabled', v)}
-                  />
-                  <SettingToggleRow
-                    checked={form.jitProvisioning}
-                    description={t('settings.security.jitProvisioningDescription')}
-                    label={t('settings.security.jitProvisioning')}
-                    onCheckedChange={v => setField('jitProvisioning', v)}
-                  />
-                  <SettingToggleRow
-                    checked={form.ssoEnforced}
-                    description={t('settings.security.enforceSsoDescription')}
-                    label={t('settings.security.enforceSso')}
-                    onCheckedChange={v => {
-                      // Turning enforcement ON can lock every member out if the
-                      // IdP details are wrong, so it is the one toggle that asks
-                      // first. Turning it off is always safe.
-                      if (v) {
-                        setPendingAction({ type: 'enforceSso' });
-                      } else {
-                        setField('ssoEnforced', false);
-                      }
-                    }}
-                  />
-                </div>
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                    <div>
+                      <label className="mb-1 block text-sm font-medium" htmlFor="emailAttribute">
+                        {t('settings.security.emailAttribute')}
+                      </label>
+                      <Input
+                        id="emailAttribute"
+                        onChange={e => setField('emailAttribute', e.target.value)}
+                        value={form.emailAttribute}
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-sm font-medium" htmlFor="nameAttribute">
+                        {t('settings.security.nameAttribute')}
+                      </label>
+                      <Input
+                        id="nameAttribute"
+                        onChange={e => setField('nameAttribute', e.target.value)}
+                        value={form.nameAttribute}
+                      />
+                    </div>
+                  </div>
+
+                  {/* Toggles */}
+                  <div className="space-y-3 pt-1">
+                    <SettingToggleRow
+                      checked={form.enabled}
+                      description={t('settings.security.enableSamlSsoDescription')}
+                      disabled={!canEditSaml}
+                      label={t('settings.security.enableSamlSso')}
+                      onCheckedChange={v => setField('enabled', v)}
+                    />
+                    <SettingToggleRow
+                      checked={form.jitProvisioning}
+                      description={t('settings.security.jitProvisioningDescription')}
+                      disabled={!canEditSaml}
+                      label={t('settings.security.jitProvisioning')}
+                      onCheckedChange={v => setField('jitProvisioning', v)}
+                    />
+                    <SettingToggleRow
+                      checked={form.ssoEnforced}
+                      description={t('settings.security.enforceSsoDescription')}
+                      disabled={!canEditSaml}
+                      label={t('settings.security.enforceSso')}
+                      onCheckedChange={v => {
+                        // Turning enforcement ON can lock every member out if the
+                        // IdP details are wrong, so it is the one toggle that asks
+                        // first. Turning it off is always safe.
+                        if (v) {
+                          setPendingAction({ type: 'enforceSso' });
+                        } else {
+                          setField('ssoEnforced', false);
+                        }
+                      }}
+                    />
+                  </div>
+                </fieldset>
 
                 <div className="flex flex-wrap items-center gap-3 pt-2">
-                  <Button disabled={saving} type="submit">
-                    {saving ? t('common.saving') : t('settings.security.saveConfiguration')}
-                  </Button>
+                  {canEditSaml && (
+                    <Button disabled={saving} type="submit">
+                      {saving ? t('common.saving') : t('settings.security.saveConfiguration')}
+                    </Button>
+                  )}
 
                   {config && (
                     <>
                       <Button asChild variant="outline">
-                        <a
-                          href={`/api/auth/saml/initiate?org=${encodeURIComponent(orgKey)}&redirect=${encodeURIComponent(`/${orgKey}/settings/security`)}`}
-                          rel="noreferrer"
-                          target="_blank"
-                        >
+                        <a href={ssoTestStartPath(orgKey)} rel="noreferrer" target="_blank">
                           <ExternalLink className="h-3.5 w-3.5" />
                           {t('settings.security.testSso')}
                         </a>
                       </Button>
 
-                      <Button
-                        className="border-danger/40 text-danger-subtle-foreground"
-                        disabled={deleting}
-                        onClick={() => setPendingAction({ type: 'removeSaml' })}
-                        type="button"
-                        variant="outline"
-                      >
-                        {deleting
-                          ? t('settings.security.removingEllipsis')
-                          : t('settings.security.remove')}
-                      </Button>
+                      {canEditSaml && (
+                        <Button
+                          className="border-danger/40 text-danger-subtle-foreground"
+                          disabled={deleting}
+                          onClick={() => setPendingAction({ type: 'removeSaml' })}
+                          type="button"
+                          variant="outline"
+                        >
+                          {deleting
+                            ? t('settings.security.removingEllipsis')
+                            : t('settings.security.remove')}
+                        </Button>
+                      )}
                     </>
                   )}
                 </div>
+                {config && (
+                  <p className="text-xs text-muted-foreground">
+                    {t('settings.security.testSsoHint')}
+                  </p>
+                )}
               </form>
             </>
           )}
@@ -748,11 +793,53 @@ export default function SecuritySettingsPage() {
       </div>
     </div>
   );
-}
+});
+
+export default SecuritySettingsPage;
 
 // ---------------------------------------------------------------------------
 // Sub-components
 // ---------------------------------------------------------------------------
+
+/** Mirrors the server's rule; http is for a local test IdP and refused in production. */
+function isPlausibleIdpUrl(value: string): boolean {
+  try {
+    const url = new URL(value);
+    return (
+      url.protocol === 'https:' ||
+      (url.protocol === 'http:' && ['127.0.0.1', 'localhost'].includes(url.hostname))
+    );
+  } catch {
+    return false;
+  }
+}
+
+const NOTICE_TONES = {
+  info: 'bg-muted/50 text-muted-foreground',
+  success: 'border-success/40 bg-success-subtle text-success-subtle-foreground',
+  warning: 'border-warning/40 bg-warning-subtle text-warning-subtle-foreground',
+};
+
+function Notice({
+  children,
+  tone = 'info',
+}: {
+  children: React.ReactNode;
+  tone?: keyof typeof NOTICE_TONES;
+}) {
+  return (
+    <div
+      className={cn(
+        'flex items-start gap-2 rounded-md border border-border px-3 py-2 text-sm',
+        NOTICE_TONES[tone],
+      )}
+      role="status"
+    >
+      <Info aria-hidden className="mt-0.5 h-4 w-4 shrink-0" />
+      {children}
+    </div>
+  );
+}
 
 function FieldError({ id, message }: { id: string; message?: string }) {
   if (!message) {

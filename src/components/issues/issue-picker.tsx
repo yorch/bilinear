@@ -1,5 +1,6 @@
 'use client';
 
+import { computed } from 'mobx';
 import { observer } from 'mobx-react-lite';
 import { type ReactNode, useMemo } from 'react';
 import { SearchableSelectPopover } from '@/components/ui/searchable-select-popover';
@@ -24,6 +25,30 @@ interface IssuePickerProps {
   triggerTitle?: string;
 }
 
+const RECENT_COUNT = 5;
+
+function mostRecent(
+  issues: readonly DBIssue[],
+  excludeId: string | undefined,
+  excludeIds: ReadonlySet<string> | undefined,
+): DBIssue[] {
+  const top: DBIssue[] = [];
+  for (const issue of issues) {
+    const oldest = top[RECENT_COUNT - 1];
+    if (
+      issue.id === excludeId ||
+      excludeIds?.has(issue.id) ||
+      (oldest && issue.updatedAt <= oldest.updatedAt)
+    ) {
+      continue;
+    }
+    const at = top.findIndex(t => t.updatedAt < issue.updatedAt);
+    top.splice(at < 0 ? top.length : at, 0, issue);
+    top.length = Math.min(top.length, RECENT_COUNT);
+  }
+  return top;
+}
+
 /**
  * Searchable issue lookup, backed by issueStore.search's fuzzy identifier +
  * title ranking. Used wherever the app previously asked for an exact
@@ -45,18 +70,14 @@ export const IssuePicker = observer(function IssuePicker({
 }: IssuePickerProps) {
   const t = useTranslations();
   const { issueStore } = useStore();
-  const poolSize = issueStore.pool.size;
   // Before anything is typed, offer the most recently touched issues rather
-  // than a bare input.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: poolSize stands in for the observable pool
+  // than a bare input. A `computed`, not a memo on `pool.size`: an edit reorders
+  // the list without changing the size. One pass, no full sort: every mounted
+  // picker re-runs this on any issue change, over thousands of issues.
   const recent = useMemo(
-    () =>
-      Array.from(issueStore.pool.values())
-        .filter(i => !i.trashed && !i.archivedAt && i.id !== excludeId && !excludeIds?.has(i.id))
-        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
-        .slice(0, 5),
-    [issueStore, poolSize, excludeId, excludeIds],
-  );
+    () => computed(() => mostRecent(issueStore.all, excludeId, excludeIds)),
+    [excludeId, excludeIds, issueStore],
+  ).get();
 
   return (
     <SearchableSelectPopover<DBIssue>

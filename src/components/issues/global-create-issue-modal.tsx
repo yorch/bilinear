@@ -3,13 +3,16 @@
 import { Users } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
 import { useParams, usePathname } from 'next/navigation';
-import { useMemo, useState } from 'react';
+import { useState } from 'react';
 import { CreateIssueModal } from '@/components/issues/create-issue-modal';
 import { Button } from '@/components/ui/button';
 import { ModalDialog, ModalHeader } from '@/components/ui/modal-dialog';
 import { useIssueCreate } from '@/hooks/use-issue-create';
+import { useOrgRole } from '@/hooks/use-org-role';
 import { useTranslations } from '@/hooks/use-translations';
+import { defaultIssueStateId } from '@/lib/issue-default-state';
 import { toIssueLabels, toIssueUsers } from '@/lib/issue-mappers';
+import { canWriteToTeam } from '@/lib/viewer-team-roles';
 import { useStore } from '@/providers/store-provider';
 
 /**
@@ -34,51 +37,58 @@ export const GlobalCreateIssueModal = observer(function GlobalCreateIssueModal()
 const GlobalCreateIssueModalInner = observer(function GlobalCreateIssueModalInner() {
   const { uiStore, teamStore, workflowStateStore, userStore, labelStore } = useStore();
   const t = useTranslations();
+  // `teamCreate` is owner/admin-only.
+  const { canManageOrg } = useOrgRole();
   const params = useParams<{ workspace?: string; key?: string }>();
   const pathname = usePathname();
 
-  const routeTeam = params.key ? teamStore.findByKey(params.key) : null;
+  // Only teams the server accepts a new issue in: the viewer can also see public
+  // teams they are not on, and teams they are a guest of.
   // Deterministic fallback off team routes: alphabetical, not pool order.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: keyed on pool.size per convention (see AGENTS.md), not the array identity
-  const sortedTeams = useMemo(
-    () => [...teamStore.all].sort((a, b) => a.name.localeCompare(b.name)),
-    [teamStore.pool.size],
-  );
+  const sortedTeams = teamStore.all
+    .filter(team => canWriteToTeam(team.id))
+    .sort((a, b) => a.name.localeCompare(b.name));
+  const routeTeam = sortedTeams.find(team => team.key === params.key) ?? null;
   const defaultTeam = routeTeam ?? sortedTeams[0] ?? null;
+  const hasTeams = teamStore.all.length > 0;
 
   // Mirrors GlobalCreateIssueModal's remount-per-open gating (§above), so a
   // plain useState initializer is enough — no reset effect needed between opens.
   const [selectedTeamId, setSelectedTeamId] = useState(defaultTeam?.id);
-  const team = (selectedTeamId ? teamStore.findById(selectedTeamId) : null) ?? defaultTeam;
+  const team = sortedTeams.find(option => option.id === selectedTeamId) ?? defaultTeam;
 
   const states = team ? workflowStateStore.findByTeamId(team.id) : [];
   // When the modal is opened from the triage page, default the new issue to
   // the triage state so it surfaces in the queue the user is looking at.
-  // Otherwise default to the backlog state (the historical behaviour).
+  // Otherwise default to the team's own default status, never triage: that
+  // queue is for work arriving from outside the team.
   // The triage default is snapshotted at open and only applies while the
   // selected team is still the route team — switching teams in the modal
-  // falls back to backlog so we don't create a triage issue for the wrong team.
+  // falls back to that team's default so we don't create a triage issue for the wrong team.
   const routeTeamId = routeTeam?.id;
   const onTriagePage = useState(() => pathname?.includes(`/team/${params.key}/triage`) ?? false)[0];
   const useTriageDefault = onTriagePage && team?.id === routeTeamId;
   const defaultStateId = useTriageDefault
     ? (states.find(s => s.type === 'triage')?.id ?? states[0]?.id)
-    : (states.find(s => s.type === 'backlog')?.id ?? states[0]?.id);
+    : defaultIssueStateId(team, states);
 
   const handleCreate = useIssueCreate(team, states);
 
   if (!team) {
+    const title = hasTeams
+      ? t('issueDetail.createModal.noWritableTeamsTitle')
+      : t('issueDetail.createModal.noTeamsTitle');
     return (
-      <ModalDialog
-        aria-label={t('issueDetail.createModal.noTeamsTitle')}
-        onClose={() => uiStore.closeCreateIssueModal()}
-        open
-      >
-        <ModalHeader title={t('issueDetail.createModal.noTeamsTitle')} />
+      <ModalDialog aria-label={title} onClose={() => uiStore.closeCreateIssueModal()} open>
+        <ModalHeader title={title} />
         <div className="flex items-start gap-3 px-5 py-4">
           <Users className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
           <p className="text-sm text-muted-foreground">
-            {t('issueDetail.createModal.noTeamsDescription')}
+            {hasTeams
+              ? t('issueDetail.createModal.noWritableTeamsDescription')
+              : canManageOrg
+                ? t('issueDetail.createModal.noTeamsDescription')
+                : t('layout.workspacePage.askAdmin')}
           </p>
         </div>
         <div className="flex items-center justify-end gap-2 border-t border-border px-5 py-3">
@@ -90,16 +100,18 @@ const GlobalCreateIssueModalInner = observer(function GlobalCreateIssueModalInne
           >
             {t('common.cancel')}
           </Button>
-          <Button
-            onClick={() => {
-              uiStore.closeCreateIssueModal();
-              uiStore.openCreateTeamModal();
-            }}
-            size="sm"
-            type="button"
-          >
-            {t('teams.newTeam')}
-          </Button>
+          {canManageOrg && (
+            <Button
+              onClick={() => {
+                uiStore.closeCreateIssueModal();
+                uiStore.openCreateTeamModal();
+              }}
+              size="sm"
+              type="button"
+            >
+              {t('teams.newTeam')}
+            </Button>
+          )}
         </div>
       </ModalDialog>
     );
@@ -108,7 +120,7 @@ const GlobalCreateIssueModalInner = observer(function GlobalCreateIssueModalInne
   return (
     <CreateIssueModal
       defaultStateId={defaultStateId}
-      labels={toIssueLabels(labelStore.all)}
+      labels={toIssueLabels(labelStore.all.filter(l => !l.teamId || l.teamId === team.id))}
       onClose={() => uiStore.closeCreateIssueModal()}
       onSubmit={handleCreate}
       onTeamChange={setSelectedTeamId}

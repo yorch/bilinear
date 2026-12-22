@@ -154,6 +154,8 @@ export const IssueTemplatesSection = observer(({ teamId }: { teamId: string }) =
       }
       issueTemplateStore.applySyncAction('D', id, null);
       toast.success(t('issueDetail.templates.deleted'));
+    } catch (err) {
+      toast.error(getErrorMessage(err, t('issueDetail.templates.failedToDelete')));
     } finally {
       setDeletingId(null);
     }

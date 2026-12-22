@@ -8,6 +8,7 @@ import {
   CommentService,
   CommentValidationError,
   extractMentionedUserIds,
+  mentionedUserIds,
 } from './comment.service';
 
 const TEST_COMMENT = {
@@ -189,7 +190,7 @@ describe('CommentService', () => {
 
       const result = await service.update(TEST_COMMENT.id, TEST_USER.id, { body: 'Edited' });
 
-      expect(result.body).toBe('Edited');
+      expect(result.comment.body).toBe('Edited');
       expect(prisma.comment.update).toHaveBeenCalledWith(
         expect.objectContaining({
           data: expect.objectContaining({ body: 'Edited', editedAt: expect.any(Date) }),
@@ -340,6 +341,33 @@ describe('CommentService', () => {
       );
       expect(prisma.commentReaction.delete).not.toHaveBeenCalled();
     });
+  });
+});
+
+describe('mentionedUserIds', () => {
+  const ALICE = '00000000-0000-4000-8000-0000000000aa';
+  const BOB = '00000000-0000-4000-8000-0000000000bb';
+  const mention = (id: string, type = 'mention') =>
+    `<span class="mention" data-type="${type}" data-id="${id}" data-label="A &gt; B">@A</span>`;
+
+  it('reads user mentions from the body HTML and merges those in bodyData', () => {
+    expect(
+      mentionedUserIds({
+        body: `<p>Hi ${mention(ALICE)} and ${mention(ALICE)}, see ${mention(BOB, 'issueMention')}</p>`,
+        bodyData: { content: [{ attrs: { id: BOB }, type: 'mention' }], type: 'doc' },
+      }),
+    ).toEqual([ALICE, BOB]);
+  });
+
+  it('ignores ids that are not UUIDs and markup inside text or attributes', () => {
+    expect(
+      mentionedUserIds({
+        body:
+          `${mention('nope')}&lt;span data-type="mention" data-id="${ALICE}"&gt;` +
+          `<span title='<span data-type="mention" data-id="${ALICE}">'>x</span>`,
+        bodyData: { attrs: { id: 'also-nope' }, type: 'mention' },
+      }),
+    ).toEqual([]);
   });
 });
 

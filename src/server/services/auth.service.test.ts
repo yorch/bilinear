@@ -5,7 +5,9 @@ import {
   signGithubOAuthState,
   signOAuthState,
   signRefreshToken,
+  verifyAccessToken,
   verifyOAuthState,
+  verifyRefreshToken,
 } from '../lib/jwt';
 import {
   AuthService,
@@ -157,6 +159,73 @@ describe('AuthService.refreshTokens — family + reuse detection', () => {
 
     expect(prisma.authToken.findFirst).not.toHaveBeenCalled();
     expect(prisma.authToken.updateMany).not.toHaveBeenCalled();
+  });
+});
+
+describe('AuthService — SSO sessions', () => {
+  let prisma: MockPrismaClient;
+  let service: AuthService;
+  const SSO_ORG = TEST_ORG.id;
+
+  beforeEach(() => {
+    prisma = createMockPrisma();
+    service = new AuthService(prisma as never, new UserService(prisma as never));
+    prisma.authToken.create.mockResolvedValue({});
+    prisma.authToken.update.mockResolvedValue({});
+  });
+
+  it('keeps the marker, and the org, across a refresh', async () => {
+    const first = await service.issueSsoSession(TEST_USER.id, SSO_ORG);
+    expect(await verifyAccessToken(first.accessToken)).toMatchObject({
+      orgId: SSO_ORG,
+      ssoOrgId: SSO_ORG,
+    });
+
+    prisma.authToken.findFirst.mockResolvedValue(makeTokenRow({ organizationId: SSO_ORG }));
+    prisma.organizationMember.findFirst.mockResolvedValue({ organization: TEST_ORG });
+    const second = await service.refreshTokens(first.refreshToken);
+
+    expect(await verifyAccessToken(second.accessToken)).toMatchObject({
+      orgId: SSO_ORG,
+      ssoOrgId: SSO_ORG,
+    });
+    expect((await verifyRefreshToken(second.refreshToken)).ssoOrgId).toBe(SSO_ORG);
+  });
+
+  it('refuses the refresh, rather than falling back to another org, once membership is gone', async () => {
+    const { refreshToken } = await service.issueSsoSession(TEST_USER.id, SSO_ORG);
+    prisma.authToken.create.mockClear();
+    prisma.authToken.findFirst.mockResolvedValue(makeTokenRow({ organizationId: SSO_ORG }));
+    prisma.organizationMember.findFirst.mockResolvedValue(null);
+
+    await expect(service.refreshTokens(refreshToken)).rejects.toBeInstanceOf(InvalidTokenError);
+    expect(prisma.authToken.create).not.toHaveBeenCalled();
+  });
+
+  it('refuses to refresh a non-SSO session whose org has since enforced SSO', async () => {
+    const { refreshToken } = await service.reissueTokens(TEST_USER.id, SSO_ORG, null);
+    prisma.authToken.create.mockClear();
+    prisma.authToken.findFirst.mockResolvedValue(makeTokenRow({ organizationId: SSO_ORG }));
+    prisma.organizationMember.findFirst
+      .mockResolvedValueOnce(null) // not enterable
+      .mockResolvedValueOnce({ organization: { id: SSO_ORG, urlKey: 'acme' } }); // the gate
+
+    await expect(service.refreshTokens(refreshToken)).rejects.toMatchObject({
+      name: 'SsoRequiredError',
+      urlKey: 'acme',
+    });
+    // Refused before being spent, so nothing was rotated either.
+    expect(prisma.authToken.update).not.toHaveBeenCalled();
+    expect(prisma.authToken.create).not.toHaveBeenCalled();
+  });
+
+  it('signs out only sessions inside the vouching org', async () => {
+    prisma.authToken.updateMany.mockResolvedValue({ count: 1 });
+    await service.logout(TEST_USER.id, undefined, SSO_ORG);
+    expect(prisma.authToken.updateMany.mock.calls[0]?.[0]?.where).toMatchObject({
+      organizationId: SSO_ORG,
+      userId: TEST_USER.id,
+    });
   });
 });
 

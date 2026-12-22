@@ -1,3 +1,5 @@
+import type { Table } from 'dexie';
+import { type ClientSession, fetchWithSession } from '@/lib/client-session';
 import { COMMIT_WATERMARK_LAG_MS, DELTA_PAGE_SIZE, MAX_PLAUSIBLE_XACT_ID } from '@/lib/sync-config';
 import { normalizeIssueRow } from '@/stores/issue-store';
 import type { RootStore } from '@/stores/root-store';
@@ -6,6 +8,7 @@ import { db } from './db';
 import {
   CACHED_COLLECTIONS,
   COLLECTIONS_STAMP_KEY,
+  clearCachedData,
   stampCoversRequiredCollections,
 } from './db-collections';
 import { createClientLogger } from './logger';
@@ -78,6 +81,38 @@ function actionCursor(action: SerializedSyncAction): string {
 // response (always returning hasMore=true) from spinning forever.
 const MAX_DELTA_PAGES = 1_000_000 / DELTA_PAGE_SIZE;
 
+const RETRY_DELAY_MIN_MS = 5_000;
+const RETRY_DELAY_MAX_MS = 60_000;
+
+/**
+ * Live actions remembered before a delta is run just to confirm them. Bounds
+ * both the bookkeeping and how far behind the persisted cursor can fall on a
+ * tab whose connection never drops.
+ */
+const MAX_UNCONFIRMED_LIVE_ACTIONS = 500;
+
+/** Dexie tables whose rows live and die with a team (all index `teamId`). */
+const TEAM_SCOPED_TABLES = [
+  'customFieldDefinitions',
+  'customViews',
+  'cycles',
+  'documents',
+  'issueLabels',
+  'issues',
+  'issueTemplates',
+  'workflowStates',
+] as const;
+
+/**
+ * What an action overwrites. A custom-field-value payload rides the `Issue`
+ * stream without touching the issue row, so the two never supersede each other.
+ */
+function entityKey(action: SerializedSyncAction): string {
+  const key = `${action.modelName}:${action.modelId}`;
+  const fields = action.data && action.modelName === 'Issue' ? Object.keys(action.data) : [];
+  return fields.length === 1 && fields[0] === 'customFieldValues' ? `${key}:values` : key;
+}
+
 /**
  * SyncManager orchestrates the full sync lifecycle:
  *
@@ -85,7 +120,8 @@ const MAX_DELTA_PAGES = 1_000_000 / DELTA_PAGE_SIZE;
  * 2. If no cache → Full Bootstrap → store in IndexedDB + MobX
  * 3. If cache exists → load into MobX → Delta sync from lastSyncId
  * 4. Open WebSocket → subscribe to org channel
- * 5. On WebSocket message → apply SyncActions to MobX + IndexedDB
+ * 5. On WebSocket message → apply SyncActions to MobX + IndexedDB; only delta
+ *    and bootstrap move `lastSyncId`, so a missed message is always re-fetched
  * 6. On disconnect → reconnect → Delta sync to catch up
  */
 /**
@@ -111,6 +147,9 @@ type DexieCacheTable =
   | 'teams'
   | 'users'
   | 'workflowStates';
+
+/** Every table an incremental batch can write a row to. */
+type DexieTable = DexieCacheTable | 'issues' | 'notifications' | 'organizations';
 
 /**
  * Models the server emits that this client deliberately does not cache. Those
@@ -257,6 +296,27 @@ export class SyncManager {
   // rapid succession (e.g. a hydrate replay batch) collapse to one
   // delta-sync after the last one settles.
   private drainedRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  /** A delta was asked for while one was running, and may have missed its reason. */
+  private deltaRequested = false;
+  /** The cache cannot be caught up incrementally: the next sync must reload it. */
+  private bootstrapOwed = false;
+  private retryTimer: ReturnType<typeof setTimeout> | null = null;
+  private retryDelay = RETRY_DELAY_MIN_MS;
+  /** Whose rows this manager may write to the IndexedDB the tabs share. */
+  private owner: ClientSession | null = null;
+
+  /**
+   * Actions applied from the WebSocket that no delta has covered yet. The delta
+   * cursor deliberately ignores live actions (one arriving says nothing about
+   * the ones before it), so the next delta re-delivers these; `ids` is how it
+   * knows to skip them, and `latest` how it knows that an action it did find
+   * missing is older than what the entity already shows. Both hold cursors.
+   */
+  private unconfirmed = { ids: new Map<string, string>(), latest: new Map<string, string>() };
+
+  /** Live actions applied since a delta last started. */
+  private liveSinceDelta = 0;
+
   // Follow-up delta scheduled ~800ms after every successful (re)connect and
   // after fullBootstrap — catches actions that land in the gap between the
   // server's commit-order fence (a row is delta-visible only once its
@@ -273,16 +333,14 @@ export class SyncManager {
     this.wsClient = wsClient;
   }
 
-  async start(orgId: string) {
+  async start(session: ClientSession) {
     const { syncStore } = this.stores;
     syncStore.setStatus('bootstrapping');
 
-    // If the cache was last populated for a different org (token refresh
-    // hit a new orgId, or the user signed into a different account on the
-    // same browser) wipe IndexedDB before loading. Without this, the prior
-    // org's rows hydrate into MobX for the duration of the deltaSync round-
-    // trip — visible flicker plus a real cross-org leak window.
-    await this.invalidateCacheIfOrgChanged(orgId);
+    this.owner = session;
+    // Wipe a cache left by anyone else before loading it, or their rows are on
+    // screen until the first sync corrects them.
+    await this.claimCache(session);
 
     // Load cached data from IndexedDB into MobX stores
     const hasCachedData = await this.loadFromIndexedDB();
@@ -337,6 +395,10 @@ export class SyncManager {
       clearTimeout(this.resyncJitterTimer);
       this.resyncJitterTimer = null;
     }
+    if (this.retryTimer) {
+      clearTimeout(this.retryTimer);
+      this.retryTimer = null;
+    }
     window.removeEventListener('bilinear:transaction-drained', this.handleTransactionDrained);
     for (const unsub of this.wsUnsubscribers) {
       unsub();
@@ -349,29 +411,69 @@ export class SyncManager {
 
   // ─── Private methods ────────────────────────────────────────────────────────
 
-  private async invalidateCacheIfOrgChanged(activeOrgId: string): Promise<void> {
-    if (!activeOrgId) {
+  /**
+   * Make the IndexedDB cache this session's, wiping it if it belonged to anyone
+   * else. Both halves of the identity matter: two members of one workspace see
+   * different private teams and different inboxes. An unstamped cache has no
+   * known owner and is wiped too.
+   */
+  private async claimCache({ orgId, userId }: ClientSession): Promise<void> {
+    await db.transaction('rw', db.tables, async () => {
+      const cached = await this.cacheOwner();
+      if (cached.orgId === orgId && cached.userId === userId) {
+        return;
+      }
+      await clearCachedData(db);
+      await db.syncMetadata.put({ key: 'activeOrgId', value: orgId });
+      await db.syncMetadata.put({ key: 'activeUserId', value: userId });
+    });
+  }
+
+  private async cacheOwner(): Promise<{ orgId?: unknown; userId?: unknown }> {
+    const [org, user] = await Promise.all([
+      db.syncMetadata.get('activeOrgId'),
+      db.syncMetadata.get('activeUserId'),
+    ]);
+    return { orgId: org?.value, userId: user?.value };
+  }
+
+  /**
+   * Call inside the write transaction. False once another tab has claimed the
+   * cache for a different session; this tab is about to be told and reload, and
+   * must not mix its rows into the new owner's meanwhile.
+   */
+  private async mayWriteCache(): Promise<boolean> {
+    const { orgId, userId } = await this.cacheOwner();
+    return (
+      !this.owner ||
+      ((orgId === undefined || orgId === this.owner.orgId) &&
+        (userId === undefined || userId === this.owner.userId))
+    );
+  }
+
+  /**
+   * Bootstrap or delta failed. Whatever is already on screen stays there; the
+   * full-page error is only for having nothing to show.
+   */
+  private syncFailed(): void {
+    if (this.stopped) {
       return;
     }
-    const cached = await db.syncMetadata.get('activeOrgId');
-    const cachedOrgId = typeof cached?.value === 'string' ? cached.value : null;
-
-    if (cachedOrgId && cachedOrgId !== activeOrgId) {
-      // Cross-org cache — wipe every table. Bootstrap will refill from
-      // the server using the new orgId.
-      await db.transaction('rw', db.tables, async () => {
-        for (const table of db.tables) {
-          await table.clear();
-        }
-      });
+    const { syncStore, teamStore } = this.stores;
+    if (this.bootstrapOwed && teamStore.pool.size === 0) {
+      syncStore.setStatus('error');
+      syncStore.setError('Bootstrap failed');
+    } else {
+      syncStore.setStatus(navigator.onLine === false ? 'offline' : 'connected');
     }
-
-    // Write the new orgId outside the wipe transaction on purpose. The
-    // wipe table list includes syncMetadata; folding the put into the same
-    // txn would race the clear() and lose the value.
-    if (cachedOrgId !== activeOrgId) {
-      await db.syncMetadata.put({ key: 'activeOrgId', value: activeOrgId });
+    if (this.retryTimer) {
+      return;
     }
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = null;
+      void this.deltaSync();
+    }, this.retryDelay);
+    this.retryDelay = Math.min(this.retryDelay * 2, RETRY_DELAY_MAX_MS);
   }
 
   private async loadFromIndexedDB(): Promise<boolean> {
@@ -506,6 +608,9 @@ export class SyncManager {
       return;
     }
     this.isBootstrapping = true;
+    // Cleared at the start: a reason that arises while this snapshot is loading
+    // may not be reflected in it.
+    this.bootstrapOwed = false;
 
     const {
       syncStore,
@@ -528,14 +633,11 @@ export class SyncManager {
     } = this.stores;
 
     try {
-      const res = await fetch('/api/sync/bootstrap', {
-        credentials: 'include',
-      });
+      const res = await fetchWithSession('/api/sync/bootstrap');
 
       if (!res.ok) {
-        syncStore.setStatus('error');
-        syncStore.setError('Bootstrap failed');
-        this.isBootstrapping = false;
+        this.bootstrapOwed = true;
+        this.syncFailed();
         return;
       }
 
@@ -591,8 +693,11 @@ export class SyncManager {
       // Clear and write in a single Dexie transaction to prevent data loss if
       // a write fails — and on the apply chain, so a live WS action cannot
       // interleave with (or be erased by) this authoritative load.
-      await this.runExclusive(async () => {
-        await db.transaction(
+      const loaded = await this.runExclusive(async () => {
+        if (this.stopped) {
+          return false;
+        }
+        const written = await db.transaction(
           'rw',
           [
             db.organizations,
@@ -619,6 +724,9 @@ export class SyncManager {
             db.syncMetadata,
           ],
           async () => {
+            if (!(await this.mayWriteCache())) {
+              return false;
+            }
             await Promise.all([
               db.organizations.clear(),
               db.organizationMembers.clear(),
@@ -706,8 +814,12 @@ export class SyncManager {
                 value: [...CACHED_COLLECTIONS],
               }),
             ]);
+            return true;
           },
         );
+        if (!written) {
+          return false;
+        }
 
         // Replace, don't merge. IndexedDB was just wiped and refilled above; the
         // MobX pools have to be too, or an entity deleted while this client was
@@ -780,34 +892,72 @@ export class SyncManager {
           batches.initiativeProjects as Parameters<typeof initiativeStore.upsertProjectLinks>[0],
         );
         syncStore.setLastSyncId(lastSyncId);
+        // Live actions applied while the snapshot was loading were just
+        // overwritten by it, so the next delta has to apply them again.
+        this.unconfirmed.ids.clear();
+        this.unconfirmed.latest.clear();
+        return true;
       });
-      syncStore.setStatus('connected');
+      if (loaded) {
+        this.retryDelay = RETRY_DELAY_MIN_MS;
+        syncStore.setStatus('connected');
+      }
     } catch (err) {
       log.error('Bootstrap error', err);
-      syncStore.setStatus('error');
-      syncStore.setError('Bootstrap failed');
+      this.bootstrapOwed = true;
+      this.syncFailed();
     } finally {
       this.isBootstrapping = false;
     }
   }
 
+  /**
+   * Catch up from the confirmed cursor. A call made while one is running makes
+   * it run again: the caller's reason (a reconnect, a drained write, a server
+   * hint) may postdate the pages already read.
+   */
   private async deltaSync() {
-    if (this.isDeltaSyncing || this.stopped) {
+    if (this.stopped) {
+      return;
+    }
+    if (this.isDeltaSyncing) {
+      this.deltaRequested = true;
       return;
     }
     this.isDeltaSyncing = true;
+    try {
+      do {
+        this.deltaRequested = false;
+        this.liveSinceDelta = 0;
+        await this.runDelta();
+      } while (this.deltaRequested && !this.stopped);
+    } finally {
+      this.isDeltaSyncing = false;
+    }
+  }
+
+  /** Reload the snapshot, then catch up on what committed while it loaded. */
+  private async rebootstrap() {
+    this.bootstrapOwed = false;
+    await this.fullBootstrap();
+    // Needed even with the WebSocket live: an action that applied while the
+    // snapshot was in flight is erased by the authoritative write, and
+    // `fullBootstrap` moves the cursor back to the snapshot's, so the follow-up
+    // re-delivers it.
+    this.scheduleFollowUpDelta();
+  }
+
+  private async runDelta() {
+    if (this.bootstrapOwed) {
+      await this.rebootstrap();
+      return;
+    }
 
     const { syncStore } = this.stores;
 
-    // Local pagination cursor, captured once and advanced only from each
-    // page's OWN actions — never re-read from `syncStore.lastSyncId` inside
-    // the loop. `applyActions()` is also invoked directly by live WS
-    // messages (`setupWebSocket`'s onMessage handler) and mutates that same
-    // shared cursor; a live action arriving mid-backlog could otherwise jump
-    // the shared value to ~now, making the next page request
-    // `?lastSyncId=<now>` and silently skip the remaining backlog. Paging
-    // strictly off a local variable makes concurrent WS applies invisible to
-    // (and unable to corrupt) this loop.
+    // Local pagination cursor, captured once and advanced only from each page's
+    // own contents, so nothing applied concurrently can move what is requested
+    // next.
     let cursor = syncStore.lastSyncId;
 
     try {
@@ -817,20 +967,21 @@ export class SyncManager {
         if (this.stopped) {
           return;
         }
-        const res = await fetch(`/api/sync/delta?lastSyncId=${encodeURIComponent(cursor)}`, {
-          credentials: 'include',
-        });
+        const res = await fetchWithSession(
+          `/api/sync/delta?lastSyncId=${encodeURIComponent(cursor)}`,
+        );
 
+        if (res.status === 401 || res.status === 429 || res.status >= 500) {
+          // The server is struggling, not disagreeing with us. The cache is as
+          // good as it was, and a full bootstrap is the last thing to ask for.
+          // A 401 that gets this far means renewal was unreachable: a session
+          // that is over has already stopped this manager.
+          this.syncFailed();
+          return;
+        }
         if (!res.ok) {
-          // Delta failed — fall back to full bootstrap
-          this.isDeltaSyncing = false;
-          await this.fullBootstrap();
-          // Same catch-up the cold-start bootstrap schedules, and needed more
-          // here: this path runs with the WebSocket already live, so an action
-          // that applied while the snapshot was in flight is erased by the
-          // authoritative write. `fullBootstrap` regresses `lastSyncId` to the
-          // snapshot's cursor, so the follow-up re-delivers it.
-          this.scheduleFollowUpDelta();
+          // The server will not page from this cursor; start over.
+          await this.rebootstrap();
           return;
         }
 
@@ -846,12 +997,7 @@ export class SyncManager {
         // missing whatever was deleted — discard it and re-bootstrap instead.
         if (body.staleCursor) {
           log.warn('Delta cursor older than server retention window — re-bootstrapping');
-          this.isDeltaSyncing = false;
-          await this.fullBootstrap();
-          // Same reasoning as the `!res.ok` path above: the WebSocket is
-          // live during this bootstrap, so anything applied while the
-          // snapshot was in flight was overwritten and must be re-delivered.
-          this.scheduleFollowUpDelta();
+          await this.rebootstrap();
           return;
         }
         // Advance the LOCAL cursor from this page's own actions before
@@ -874,7 +1020,12 @@ export class SyncManager {
           cursor = body.nextCursor;
         }
         if (body.actions.length > 0) {
-          await this.applyActions(body.actions);
+          await this.applyActions(body.actions, cursor);
+          if (this.bootstrapOwed) {
+            // `scheduleRebootstrap` takes it from here. Later pages would persist
+            // a cursor past the action that asked for the reload.
+            return;
+          }
         } else if (!body.nextCursor) {
           break;
         }
@@ -882,35 +1033,24 @@ export class SyncManager {
           break;
         }
       }
-      // Commit the shared cursor to the max of (its current value, which a
-      // concurrent WS apply may have already advanced further, and what
-      // this delta paged through) — never regress it, and never let a
-      // partial/early-exit path above leave it behind what we actually
-      // fetched.
+      // A page that filtered down to nothing moved the cursor without an apply.
       if (compareCursor(cursor, syncStore.lastSyncId) > 0) {
         syncStore.setLastSyncId(cursor);
       }
+      this.retryDelay = RETRY_DELAY_MIN_MS;
       syncStore.setStatus('connected');
     } catch (err) {
       log.error('Delta sync error', err);
-      // Non-fatal — we'll catch up via WebSocket
-      syncStore.setStatus('connected');
-    } finally {
-      this.isDeltaSyncing = false;
+      this.syncFailed();
     }
   }
 
   /**
    * Serialize every apply — delta pages AND live WS messages — through a
    * single-slot promise chain. `applyActions` is invoked from both `deltaSync`
-   * (line ~604) and the WS `onMessage` handler; without a lock a WS message
-   * arriving while a delta is mid-`await` interleaves its MobX/Dexie writes and
-   * its `lastSyncId` advance with the delta's. Both calls read the same stale
-   * `syncStore.lastSyncId`, then race the shared Dexie transaction — the slower
-   * one can persist a LOWER `lastSyncId` (forcing the next delta to re-request
-   * already-applied actions) and, with overlapping action sets, overwrite a
-   * newer row with an older snapshot. Writes are idempotent so this was benign
-   * at small scale; the lock makes it correct at any delta-page size / WS rate.
+   * and the WS `onMessage` handler; without a lock a WS message arriving while a
+   * delta is mid-`await` interleaves its MobX/Dexie writes with the delta's and
+   * can leave the two disagreeing about which row is newer.
    */
   private applyLock: Promise<void> = Promise.resolve();
 
@@ -934,14 +1074,101 @@ export class SyncManager {
     return run;
   }
 
-  private applyActions(actions: SerializedSyncAction[]): Promise<void> {
+  /**
+   * Apply one delta page. `confirmed` is the cursor the page reaches, which is
+   * past its last action when the server filtered some out.
+   */
+  private applyActions(actions: SerializedSyncAction[], confirmed?: string): Promise<void> {
     if (actions.length === 0) {
       return Promise.resolve();
     }
-    return this.runExclusive(() => this.doApplyActions(actions));
+    return this.runExclusive(async () => {
+      const { syncStore } = this.stores;
+      let cursor = syncStore.lastSyncId;
+      for (const candidate of [...actions.map(actionCursor), confirmed ?? cursor]) {
+        if (compareCursor(candidate, cursor) > 0) {
+          cursor = candidate;
+        }
+      }
+      if (
+        !(await this.doApplyActions(
+          actions.filter(a => !this.isSuperseded(a)),
+          cursor,
+        ))
+      ) {
+        return;
+      }
+      syncStore.setLastSyncId(cursor);
+      for (const seen of [this.unconfirmed.ids, this.unconfirmed.latest]) {
+        for (const [key, at] of seen) {
+          if (compareCursor(at, cursor) <= 0) {
+            seen.delete(key);
+          }
+        }
+      }
+    });
   }
 
-  private async doApplyActions(actions: SerializedSyncAction[]) {
+  /**
+   * Apply a batch pushed over the WebSocket. Leaves the delta cursor alone:
+   * pub/sub does not replay, so receiving an action does not mean the earlier
+   * ones arrived. Advancing past them would lose them for good.
+   */
+  private applyLive(received: SerializedSyncAction[]): Promise<void> {
+    return this.runExclusive(async () => {
+      // A push can trail the delta that already covered it, and must not put an
+      // older row back.
+      const covered = this.stores.syncStore.lastSyncId;
+      const actions = received.filter(
+        a => compareCursor(actionCursor(a), covered) > 0 && !this.isSuperseded(a),
+      );
+      if (actions.length === 0 || !(await this.doApplyActions(actions))) {
+        return;
+      }
+      // Recorded only now: a batch whose cache write failed must come again.
+      for (const action of actions) {
+        const at = actionCursor(action);
+        this.unconfirmed.ids.set(action.id, at);
+        const keys = [entityKey(action)];
+        if (action.modelName === 'Issue' && action.action === 'D') {
+          keys.push(`${keys[0]}:values`);
+        }
+        for (const key of keys) {
+          const latest = this.unconfirmed.latest.get(key);
+          if (!latest || compareCursor(at, latest) > 0) {
+            this.unconfirmed.latest.set(key, at);
+          }
+        }
+      }
+      this.liveSinceDelta += actions.length;
+      // Counted since the last attempt, and left to the backoff while one is
+      // failing: otherwise every push would start a delta that confirms nothing.
+      if (this.liveSinceDelta >= MAX_UNCONFIRMED_LIVE_ACTIONS && !this.retryTimer) {
+        void this.deltaSync();
+      }
+    });
+  }
+
+  private isSuperseded(action: SerializedSyncAction): boolean {
+    const latest = this.unconfirmed.latest.get(entityKey(action));
+    // Deleting a team or an issue takes other rows along. An older action for one
+    // of those may only arrive with the delta, so the cascade has to run again.
+    const cascades =
+      action.action === 'D' && (action.modelName === 'Team' || action.modelName === 'Issue');
+    return (
+      (!cascades && this.unconfirmed.ids.has(action.id)) ||
+      (latest !== undefined && compareCursor(latest, actionCursor(action)) > 0)
+    );
+  }
+
+  /**
+   * Write a batch to the stores and to Dexie, persisting `cursor` with it when
+   * given. False when this manager may no longer write.
+   */
+  private async doApplyActions(actions: SerializedSyncAction[], cursor?: string): Promise<boolean> {
+    if (this.stopped) {
+      return false;
+    }
     // Only the stores the bespoke `case` arms below reach for directly; the
     // uniform models resolve theirs through CACHED_MODELS.
     const {
@@ -949,94 +1176,42 @@ export class SyncManager {
       issueRelationStore,
       customFieldStore,
       notificationStore,
+      teamStore,
       userStore,
-      syncStore,
     } = this.stores;
 
-    let maxId = syncStore.lastSyncId;
-
-    // Collect Dexie writes so we can flush them in one transaction at the end
-    const dexieUpserts: {
-      teams: object[];
-      users: object[];
-      workflowStates: object[];
-      issueLabels: object[];
-      issues: object[];
-      cycles: object[];
-      documents: object[];
-      initiatives: object[];
-      initiativeProjects: object[];
-      organizations: object[];
-      projects: object[];
-      projectMilestones: object[];
-      projectUpdates: object[];
-      customViews: object[];
-      notifications: object[];
-      issueRelations: object[];
-      issueTemplates: object[];
-      customFieldDefinitions: object[];
-      customFieldValues: object[];
-      favorites: object[];
-      issueReminders: object[];
-      organizationMembers: object[];
-    } = {
-      customFieldDefinitions: [],
-      customFieldValues: [],
-      customViews: [],
-      cycles: [],
-      documents: [],
-      favorites: [],
-      initiativeProjects: [],
-      initiatives: [],
-      issueLabels: [],
-      issueRelations: [],
-      issueReminders: [],
-      issues: [],
-      issueTemplates: [],
-      notifications: [],
-      organizationMembers: [],
-      organizations: [],
-      projectMilestones: [],
-      projects: [],
-      projectUpdates: [],
-      teams: [],
-      users: [],
-      workflowStates: [],
+    // Final state per row (`null` = deleted), flushed in one transaction at the
+    // end. Keyed so that only a row's last action in the batch reaches the
+    // cache: a delete followed by a re-insert must leave the row there.
+    const staged = new Map<DexieTable, Map<string, object | null>>();
+    const stage = (table: DexieTable, id: string, row: object | null) => {
+      let rows = staged.get(table);
+      if (!rows) {
+        rows = new Map();
+        staged.set(table, rows);
+      }
+      rows.set(id, row);
     };
-    const dexieDeletes: {
-      table:
-        | 'organizations'
-        | 'teams'
-        | 'users'
-        | 'workflowStates'
-        | 'issueLabels'
-        | 'issues'
-        | 'cycles'
-        | 'documents'
-        | 'initiatives'
-        | 'initiativeProjects'
-        | 'projects'
-        | 'projectMilestones'
-        | 'projectUpdates'
-        | 'customViews'
-        | 'notifications'
-        | 'issueRelations'
-        | 'issueTemplates'
-        | 'customFieldDefinitions'
-        | 'favorites'
-        | 'issueReminders'
-        | 'organizationMembers';
-      id: string;
-    }[] = [];
     /**
      * Issue-scoped value replacements: key is the issueId, value is the list
      * of new rows. We defer Dexie writes so we can delete stale rows and
      * insert fresh ones atomically in the closing transaction.
      */
     const customFieldValueReplaces = new Map<string, object[]>();
-    /** Issues hard-deleted in this batch; their dependent rows are dropped too. */
-    const deletedIssueIds: string[] = [];
-    let ownMembershipChanged = false;
+    /** Hard-deleted (or no longer visible) in this batch; dependents go too. */
+    const deletedIssueIds = new Set<string>();
+    const deletedTeamIds = new Set<string>();
+    const dropIssueDependents = (issueId: string) => {
+      deletedIssueIds.add(issueId);
+      customFieldValueReplaces.delete(issueId);
+      for (const [id, row] of staged.get('issueRelations') ?? []) {
+        const edge = row as { issueId?: string; relatedIssueId?: string } | null;
+        if (edge?.issueId === issueId || edge?.relatedIssueId === issueId) {
+          stage('issueRelations', id, null);
+        }
+      }
+    };
+    let visibilityChanged = false;
 
     for (const action of actions) {
       const { action: act, modelName, modelId, data } = action;
@@ -1047,10 +1222,8 @@ export class SyncManager {
         // settings change survives to the next load; without this case the
         // action was emitted by the server and silently dropped here.
         case 'Organization':
-          if (act === 'D') {
-            dexieDeletes.push({ id: modelId, table: 'organizations' });
-          } else if (data) {
-            dexieUpserts.organizations.push(data as Record<string, unknown>);
+          if (act === 'D' || data) {
+            stage('organizations', modelId, act === 'D' ? null : (data as object));
           }
           break;
         case 'Issue': {
@@ -1084,20 +1257,20 @@ export class SyncManager {
                 : normalizeIssueRow(data as IssueSyncRow, issueStore.pool.get(modelId)?.labelIds);
             issueStore.applySyncAction(act, modelId, normalized);
             if (act === 'D') {
-              dexieDeletes.push({ id: modelId, table: 'issues' });
+              stage('issues', modelId, null);
               // Postgres cascades the issue's values and relations; the
               // server emits nothing for those rows, so mirror the cascade
               // here or they linger in both MobX and Dexie until the next
               // bootstrap — a dangling relation edge points at an issue that
               // no longer exists.
-              deletedIssueIds.push(modelId);
+              dropIssueDependents(modelId);
               customFieldStore.removeValuesForIssue(modelId);
               issueRelationStore.removeForIssue(modelId);
             } else if (normalized?.id) {
               // `db.issues` has an inbound `id` keyPath, and a put with no `id`
               // throws inside the shared transaction, rolling back every other
               // entity in the batch.
-              dexieUpserts.issues.push(normalized);
+              stage('issues', modelId, normalized);
             }
           }
           if (payload !== null && 'customFieldValues' in payload) {
@@ -1127,10 +1300,8 @@ export class SyncManager {
             modelId,
             data as Parameters<typeof notificationStore.applySyncAction>[2],
           );
-          if (act === 'D') {
-            dexieDeletes.push({ id: modelId, table: 'notifications' });
-          } else if (data) {
-            dexieUpserts.notifications.push(data);
+          if (act === 'D' || data) {
+            stage('notifications', modelId, act === 'D' ? null : (data as object));
           }
           break;
         }
@@ -1140,7 +1311,7 @@ export class SyncManager {
         case 'TeamMembership': {
           const memberId = (data as { userId?: string } | null)?.userId;
           if (memberId && memberId === userStore.currentUserId) {
-            ownMembershipChanged = true;
+            visibilityChanged = true;
           }
           break;
         }
@@ -1170,28 +1341,39 @@ export class SyncManager {
               break;
             }
           }
+          if (modelName === 'Team') {
+            if (act === 'D') {
+              // The server sends nothing for the rows inside the team. Applied
+              // here, in stream order, so an issue moved out earlier in the
+              // batch survives.
+              deletedTeamIds.add(modelId);
+              for (const table of TEAM_SCOPED_TABLES) {
+                for (const [id, row] of staged.get(table) ?? []) {
+                  if ((row as { teamId?: string } | null)?.teamId === modelId) {
+                    stage(table, id, null);
+                  }
+                }
+              }
+              for (const issueId of this.stores.removeTeamData(modelId)) {
+                dropIssueDependents(issueId);
+              }
+            } else if (act !== 'I' && data && !teamStore.pool.has(modelId)) {
+              // A team this client was not shown before (it was private, or in
+              // the trash). Its contents predate the cursor.
+              visibilityChanged = true;
+            }
+          }
           cached.apply(this.stores, act, modelId, data);
-          if (act === 'D') {
-            dexieDeletes.push({ id: modelId, table: cached.table });
-          } else if (data) {
-            dexieUpserts[cached.table].push(data);
+          if (act === 'D' || data) {
+            stage(cached.table, modelId, act === 'D' ? null : (data as object));
           }
           break;
         }
       }
-
-      // Update max sync cursor — `(xactId, id)` tuple comparison.
-      // Using id alone would skip an earlier-id-later-committed row.
-      const incoming = actionCursor(action);
-      if (compareCursor(incoming, maxId) > 0) {
-        maxId = incoming;
-      }
     }
 
-    syncStore.setLastSyncId(maxId);
-
     // Persist to IndexedDB so real-time updates survive a page refresh
-    await db.transaction(
+    const written = await db.transaction(
       'rw',
       [
         db.teams,
@@ -1219,92 +1401,25 @@ export class SyncManager {
         db.syncMetadata,
       ],
       async () => {
-        await Promise.all([
-          dexieUpserts.teams.length > 0 &&
-            db.teams.bulkPut(dexieUpserts.teams as Parameters<typeof db.teams.bulkPut>[0]),
-          dexieUpserts.organizations.length > 0 &&
-            db.organizations.bulkPut(
-              dexieUpserts.organizations as Parameters<typeof db.organizations.bulkPut>[0],
-            ),
-          dexieUpserts.organizationMembers.length > 0 &&
-            db.organizationMembers.bulkPut(
-              dexieUpserts.organizationMembers as Parameters<
-                typeof db.organizationMembers.bulkPut
-              >[0],
-            ),
-          dexieUpserts.users.length > 0 &&
-            db.users.bulkPut(dexieUpserts.users as Parameters<typeof db.users.bulkPut>[0]),
-          dexieUpserts.workflowStates.length > 0 &&
-            db.workflowStates.bulkPut(
-              dexieUpserts.workflowStates as Parameters<typeof db.workflowStates.bulkPut>[0],
-            ),
-          dexieUpserts.issueLabels.length > 0 &&
-            db.issueLabels.bulkPut(
-              dexieUpserts.issueLabels as Parameters<typeof db.issueLabels.bulkPut>[0],
-            ),
-          dexieUpserts.issues.length > 0 &&
-            db.issues.bulkPut(dexieUpserts.issues as Parameters<typeof db.issues.bulkPut>[0]),
-          dexieUpserts.cycles.length > 0 &&
-            db.cycles.bulkPut(dexieUpserts.cycles as Parameters<typeof db.cycles.bulkPut>[0]),
-          dexieUpserts.documents.length > 0 &&
-            db.documents.bulkPut(
-              dexieUpserts.documents as Parameters<typeof db.documents.bulkPut>[0],
-            ),
-          dexieUpserts.projects.length > 0 &&
-            db.projects.bulkPut(dexieUpserts.projects as Parameters<typeof db.projects.bulkPut>[0]),
-          dexieUpserts.projectMilestones.length > 0 &&
-            db.projectMilestones.bulkPut(
-              dexieUpserts.projectMilestones as Parameters<typeof db.projectMilestones.bulkPut>[0],
-            ),
-          dexieUpserts.projectUpdates.length > 0 &&
-            db.projectUpdates.bulkPut(
-              dexieUpserts.projectUpdates as Parameters<typeof db.projectUpdates.bulkPut>[0],
-            ),
-          dexieUpserts.customViews.length > 0 &&
-            db.customViews.bulkPut(
-              dexieUpserts.customViews as Parameters<typeof db.customViews.bulkPut>[0],
-            ),
-          dexieUpserts.notifications.length > 0 &&
-            db.notifications.bulkPut(
-              dexieUpserts.notifications as Parameters<typeof db.notifications.bulkPut>[0],
-            ),
-          dexieUpserts.issueRelations.length > 0 &&
-            db.issueRelations.bulkPut(
-              dexieUpserts.issueRelations as Parameters<typeof db.issueRelations.bulkPut>[0],
-            ),
-          dexieUpserts.issueTemplates.length > 0 &&
-            db.issueTemplates.bulkPut(
-              dexieUpserts.issueTemplates as Parameters<typeof db.issueTemplates.bulkPut>[0],
-            ),
-          dexieUpserts.customFieldDefinitions.length > 0 &&
-            db.customFieldDefinitions.bulkPut(
-              dexieUpserts.customFieldDefinitions as Parameters<
-                typeof db.customFieldDefinitions.bulkPut
-              >[0],
-            ),
-          dexieUpserts.initiatives.length > 0 &&
-            db.initiatives.bulkPut(
-              dexieUpserts.initiatives as Parameters<typeof db.initiatives.bulkPut>[0],
-            ),
-          dexieUpserts.initiativeProjects.length > 0 &&
-            db.initiativeProjects.bulkPut(
-              dexieUpserts.initiativeProjects as Parameters<
-                typeof db.initiativeProjects.bulkPut
-              >[0],
-            ),
-          dexieUpserts.issueReminders.length > 0 &&
-            db.issueReminders.bulkPut(
-              dexieUpserts.issueReminders as Parameters<typeof db.issueReminders.bulkPut>[0],
-            ),
-          dexieUpserts.favorites.length > 0 &&
-            db.favorites.bulkPut(
-              dexieUpserts.favorites as Parameters<typeof db.favorites.bulkPut>[0],
-            ),
-          db.syncMetadata.put({ key: 'lastSyncId', value: maxId }),
-        ]);
-        await Promise.all(dexieDeletes.map(({ table, id }) => db[table].delete(id)));
-        // Replace each affected issue's value rows atomically: delete the
-        // stale set by issueId index, then bulkPut the fresh list.
+        if (!(await this.mayWriteCache())) {
+          return false;
+        }
+        // Mirror the cascades Postgres performs without telling anyone. First,
+        // so that whatever the batch staged afterwards for the same rows wins.
+        for (const teamId of deletedTeamIds) {
+          for (const table of TEAM_SCOPED_TABLES) {
+            await db[table].where('teamId').equals(teamId).delete();
+          }
+        }
+        if (deletedIssueIds.size > 0) {
+          const ids = [...deletedIssueIds];
+          await db.customFieldValues.where('issueId').anyOf(ids).delete();
+          await db.issueRelations.where('issueId').anyOf(ids).delete();
+          await db.issueRelations.where('relatedIssueId').anyOf(ids).delete();
+          await db.issueReminders.where('issueId').anyOf(ids).delete();
+        }
+        // Replace each affected issue's value rows: delete the stale set by
+        // issueId index, then bulkPut the fresh list.
         for (const [issueId, values] of customFieldValueReplaces) {
           await db.customFieldValues.where('issueId').equals(issueId).delete();
           if (values.length > 0) {
@@ -1313,29 +1428,42 @@ export class SyncManager {
             );
           }
         }
-        // When a definition is deleted, Postgres cascade-deletes its values;
-        // mirror that on the client so stale rows don't linger.
-        for (const del of dexieDeletes) {
-          if (del.table === 'customFieldDefinitions') {
-            await db.customFieldValues.where('definitionId').equals(del.id).delete();
+        for (const [table, rows] of staged) {
+          const puts: object[] = [];
+          for (const [id, row] of rows) {
+            if (row) {
+              puts.push(row);
+              continue;
+            }
+            await db[table].delete(id);
+            if (table === 'customFieldDefinitions') {
+              await db.customFieldValues.where('definitionId').equals(id).delete();
+            }
+          }
+          if (puts.length > 0) {
+            // The model name chose both the table and the row's shape; nothing
+            // relates the two at the type level.
+            await (db[table] as unknown as Table<object, string>).bulkPut(puts);
           }
         }
-        // Same for a hard-deleted issue's values and relation edges.
-        for (const issueId of deletedIssueIds) {
-          await db.customFieldValues.where('issueId').equals(issueId).delete();
-          await db.issueRelations.where('issueId').equals(issueId).delete();
-          await db.issueRelations.where('relatedIssueId').equals(issueId).delete();
+        // Not past an action that calls for a reload: if the tab closes before
+        // the reload succeeds, the next one has to be told again.
+        if (cursor && !visibilityChanged) {
+          await db.syncMetadata.put({ key: 'lastSyncId', value: cursor });
         }
+        return true;
       },
     );
 
-    if (ownMembershipChanged) {
+    if (written && visibilityChanged) {
       this.scheduleRebootstrap();
     }
+    return written;
   }
 
   /**
-   * Re-fetch the whole snapshot after this user's own team membership changed.
+   * Re-fetch the whole snapshot after what this user may see changed: their own
+   * team membership, or a hidden team becoming visible.
    *
    * The server narrows bootstrap, delta and the live stream to what the
    * caller may see (private teams, guest scope). Joining a private team makes
@@ -1348,15 +1476,9 @@ export class SyncManager {
     if (this.stopped) {
       return;
     }
+    this.bootstrapOwed = true;
     setTimeout(() => {
-      if (this.stopped) {
-        return;
-      }
-      this.fullBootstrap()
-        .then(() => this.scheduleFollowUpDelta())
-        .catch((err: unknown) => {
-          log.error('Re-bootstrap after membership change failed', err);
-        });
+      void this.deltaSync();
     }, 0);
   }
 
@@ -1364,12 +1486,11 @@ export class SyncManager {
     const unsub1 = this.wsClient.onMessage(async msg => {
       if (msg.cmd === 'sync') {
         try {
-          await this.applyActions(msg.sync);
+          await this.applyLive(msg.sync);
         } catch (err) {
           // A failed Dexie flush here used to surface as an unhandled
-          // rejection with no context. The in-memory apply already happened,
-          // and the cursor on disk stays behind the one in memory, so the
-          // batch is simply re-delivered by the next delta — log and move on.
+          // rejection with no context. The delta cursor has not moved past the
+          // batch, so the next delta re-delivers it — log and move on.
           log.error('Failed to apply live sync batch', err);
         }
       } else if (msg.cmd === 'resync') {
@@ -1394,13 +1515,14 @@ export class SyncManager {
     const unsub2 = this.wsClient.onStatusChange(connected => {
       const { syncStore } = this.stores;
       syncStore.setWsConnected(connected);
+      // With nothing loaded yet the error state stands until a sync clears it.
+      if (!this.bootstrapOwed) {
+        syncStore.setStatus(connected ? 'connected' : 'offline');
+      }
       if (connected) {
-        syncStore.setStatus('connected');
         // Catch up on any missed actions
         this.deltaSync();
         this.scheduleFollowUpDelta();
-      } else {
-        syncStore.setStatus('offline');
       }
     });
 

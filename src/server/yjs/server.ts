@@ -3,7 +3,8 @@
  *
  * Handles per-document WebSocket rooms for real-time multi-cursor co-editing.
  * Authentication reuses the existing ws_ticket JWT (PATTERNS.md §18 + §51).
- * Persistence reads/writes Issue.descriptionState (Bytes) via Prisma.
+ * Persistence reads/writes Issue.descriptionState and Document.contentState
+ * (Bytes) via Prisma, in the envelope described in `collab-state.ts`.
  *
  * Start with:  yarn yjs:server
  *
@@ -23,13 +24,14 @@
  *      `revalidateAccess` in a per-connection loop.
  */
 
-import { type Connection, Server } from '@hocuspocus/server';
+import { type Connection, type onStoreDocumentPayload, Server } from '@hocuspocus/server';
 import * as Y from 'yjs';
-import { verifyWsTicket } from '@/server/lib/jwt';
+import { verifyWsTicket, type WsTicketPayload } from '@/server/lib/jwt';
 import { childLogger } from '@/server/lib/logger';
 import { prisma } from '@/server/lib/prisma';
-import { checkSessionValidity, getTeamRole } from '@/server/middleware/auth';
+import { checkSessionValidity, getTeamRole, ssoRequiredFor } from '@/server/middleware/auth';
 import type { PrismaClient } from '../../generated/prisma';
+import { HtmlBaseline, hashHtml, packState, usableState } from './collab-state';
 
 const log = childLogger({ module: 'yjs' });
 
@@ -39,7 +41,7 @@ const log = childLogger({ module: 'yjs' });
 const REAUTH_SWEEP_INTERVAL_MS = 60_000;
 
 // Context stamped by onAuthenticate and forwarded to subsequent hooks.
-type HookContext = { orgId: string; userId: string };
+type HookContext = { orgId: string; ssoExempt: boolean; userId: string };
 
 // Document naming: "issue:<uuid>" or "document:<uuid>" (document type reserved
 // for when Document.contentState is added in a follow-up migration).
@@ -66,6 +68,8 @@ export interface RevalidateResult {
   readOnly?: boolean;
   /** Present only when `valid` is `false` — for logging, not user-facing. */
   reason?: string;
+  /** The org demands SSO of this user. Set by the room check only. */
+  ssoRequired?: boolean;
   valid: boolean;
 }
 
@@ -243,7 +247,11 @@ export async function revalidateRoomAccess(
       where: { id: { in: distinctIds } },
     }),
     prismaClient.organization.findUnique({
-      select: { archivedAt: true, suspendedAt: true },
+      select: {
+        archivedAt: true,
+        samlConfiguration: { select: { enabled: true, ssoEnforced: true } },
+        suspendedAt: true,
+      },
       where: { id: orgId },
     }),
     parsed.type === 'issue'
@@ -266,19 +274,15 @@ export async function revalidateRoomAccess(
   const membershipByUserId = new Map(memberships.map(m => [m.userId, m]));
 
   for (const userId of distinctIds) {
-    const sessionValidity = checkSessionValidity(
-      userById.get(userId),
-      org,
-      membershipByUserId.get(userId),
-    );
+    const membership = membershipByUserId.get(userId);
+    const sessionValidity = checkSessionValidity(userById.get(userId), org, membership);
     if (!sessionValidity.valid) {
       results.set(userId, sessionValidity);
       continue;
     }
-    results.set(
-      userId,
-      await checkEntityAccessForUser(prismaClient, parsed, entity, orgId, userId),
-    );
+    const access = await checkEntityAccessForUser(prismaClient, parsed, entity, orgId, userId);
+    const ssoRequired = !!membership && ssoRequiredFor(membership.role, org?.samlConfiguration);
+    results.set(userId, ssoRequired ? { ...access, ssoRequired } : access);
   }
 
   return results;
@@ -313,6 +317,35 @@ function noteWriter(document: object, ctx: Partial<HookContext> | undefined): vo
   });
 }
 
+const baselines = new WeakMap<object, HtmlBaseline>();
+
+/** Short enough for a last attempt within the shutdown deadline in `index.ts`. */
+const STORE_RETRY_MS = 5_000;
+/** Documents whose last store failed. They must not be unloaded. */
+const unsaved = new WeakMap<object, ReturnType<typeof setTimeout>>();
+
+/**
+ * Hocuspocus only stores again on the next edit, which never comes once
+ * everyone has left.
+ */
+function scheduleStoreRetry(payload: onStoreDocumentPayload<HookContext>): void {
+  const { document } = payload;
+  clearTimeout(unsaved.get(document));
+  const retry = () => server.hocuspocus.storeDocumentHooks(document, payload, true);
+  unsaved.set(document, setTimeout(retry, STORE_RETRY_MS).unref());
+}
+
+/** The document is stored, or never can be: it may be unloaded. */
+function clearUnsaved(document: object): void {
+  clearTimeout(unsaved.get(document));
+  unsaved.delete(document);
+}
+
+/** Prisma's "record to update not found": the issue or document was deleted. */
+function isRowGone(err: unknown): boolean {
+  return (err as { code?: string } | null)?.code === 'P2025';
+}
+
 export const server = new Server<HookContext>({
   // Gate every incoming message BEFORE it is applied/broadcast. The check is
   // cached per connection for MESSAGE_REVALIDATE_TTL_MS so typing does not cost
@@ -344,6 +377,14 @@ export const server = new Server<HookContext>({
       connection.readOnly = true;
     }
   },
+  // The last client leaving unloads a document that has no store pending, also
+  // one whose store just failed. Throwing keeps it; Hocuspocus logs only errors
+  // that carry a message.
+  async beforeUnloadDocument({ document }) {
+    if (unsaved.has(document)) {
+      throw new Error();
+    }
+  },
   // Debounce DB writes: flush at most once per 2s of inactivity, hard cap 20s.
   debounce: 2_000,
   maxDebounce: 20_000,
@@ -358,7 +399,7 @@ export const server = new Server<HookContext>({
       throw new Error('Missing authentication token');
     }
 
-    let claims: { orgId: string; userId: string };
+    let claims: WsTicketPayload;
     try {
       claims = await verifyWsTicket(token);
     } catch {
@@ -450,6 +491,7 @@ export const server = new Server<HookContext>({
     // Stamp context so downstream hooks can read orgId/userId without
     // re-verifying the token.
     context.orgId = claims.orgId;
+    context.ssoExempt = claims.ssoExempt;
     context.userId = claims.userId;
 
     log.info({ documentName, userId: claims.userId }, 'YJS client authenticated');
@@ -458,6 +500,7 @@ export const server = new Server<HookContext>({
   // Record who wrote since the last successful store.
   async onChange({ document, context }) {
     noteWriter(document, context as Partial<HookContext> | undefined);
+    baselines.get(document)?.noteContent(document);
   },
 
   async onDisconnect({ documentName, context }) {
@@ -473,25 +516,37 @@ export const server = new Server<HookContext>({
       return;
     }
 
-    let stateBytes: Buffer | null | undefined;
+    let stateBytes: Uint8Array | null | undefined;
+    let html: string | null | undefined;
 
     if (parsed.type === 'issue') {
       const issue = await prisma.issue.findFirst({
-        select: { descriptionState: true },
+        select: { description: true, descriptionState: true },
         where: { archivedAt: null, id: parsed.id, organizationId: (context as HookContext).orgId },
       });
-      stateBytes = issue?.descriptionState as Buffer | null | undefined;
+      stateBytes = issue?.descriptionState;
+      html = issue?.description;
     } else {
       const doc = await prisma.document.findFirst({
-        select: { contentState: true },
+        select: { content: true, contentState: true },
         where: { archivedAt: null, id: parsed.id, organizationId: (context as HookContext).orgId },
       });
-      stateBytes = doc?.contentState as Buffer | null | undefined;
+      stateBytes = doc?.contentState;
+      html = doc?.content;
     }
 
-    if (stateBytes && stateBytes.length > 0) {
-      Y.applyUpdate(document, stateBytes);
-      log.debug({ bytes: stateBytes.length, documentName }, 'Loaded YJS state from DB');
+    // An empty room is seeded from the HTML by the first client, and a used
+    // state agrees with it, so the current HTML is this room's starting point.
+    const baseline = new HtmlBaseline(hashHtml(html));
+    baselines.set(document, baseline);
+
+    const update = usableState(stateBytes, html);
+    if (update) {
+      Y.applyUpdate(document, update);
+      baseline.noteContent(document);
+      log.debug({ bytes: update.length, documentName }, 'Loaded YJS state from DB');
+    } else if (stateBytes?.length) {
+      log.info({ documentName }, 'Text was replaced outside the editor, starting from it');
     } else {
       log.debug(
         { documentName, userId: context.userId },
@@ -503,7 +558,8 @@ export const server = new Server<HookContext>({
   // ─── Store ────────────────────────────────────────────────────────────────
   // Persist the YJS document state to the DB. Debounced by the config above
   // so we don't hammer Postgres on every keystroke.
-  async onStoreDocument({ document, documentName, lastContext }) {
+  async onStoreDocument(payload) {
+    const { document, documentName, lastContext } = payload;
     const parsed = parseDocName(documentName);
     if (!parsed) {
       return;
@@ -524,46 +580,54 @@ export const server = new Server<HookContext>({
       noteWriter(document, last);
     }
     const snapshot = [...writers.entries()];
-    let blocked = false;
-    for (const [, writer] of snapshot) {
-      const { orgId, userId } = writer;
-      const result = await revalidateAccess(prisma, parsed, orgId, userId);
-      if (result.valid && !result.readOnly) {
-        continue;
-      }
-      blocked = true;
-      log.warn(
-        { documentName, orgId, reason: result.reason ?? 'read-only (guest)', userId },
-        'YJS store skipped: writer access revoked since connect — closing their connection',
-      );
-      for (const connection of document.getConnections()) {
-        const ctx = connection.context as Partial<HookContext> | undefined;
-        if (ctx?.orgId === orgId && ctx?.userId === userId) {
-          connection.close();
+    // The access checks are inside too: they read the database, so an outage
+    // fails there first, and that is no reason to lose the edits.
+    try {
+      let blocked = false;
+      for (const [, writer] of snapshot) {
+        const { orgId, userId } = writer;
+        const result = await revalidateAccess(prisma, parsed, orgId, userId);
+        if (result.valid && !result.readOnly) {
+          continue;
+        }
+        blocked = true;
+        log.warn(
+          { documentName, orgId, reason: result.reason ?? 'read-only (guest)', userId },
+          'YJS store skipped: writer access revoked since connect — closing their connection',
+        );
+        for (const connection of document.getConnections()) {
+          const ctx = connection.context as Partial<HookContext> | undefined;
+          if (ctx?.orgId === orgId && ctx?.userId === userId) {
+            connection.close();
+          }
         }
       }
-    }
-    if (blocked) {
-      return;
-    }
+      if (blocked) {
+        clearUnsaved(document);
+        return;
+      }
 
-    // Tenant isolation is enforced at connection time in onAuthenticate. The
-    // connection is bound to a single document room so the id alone is the
-    // correct unique selector for Prisma's update (which requires @id/@unique).
-    const state = Buffer.from(Y.encodeStateAsUpdate(document));
-    try {
+      // Tenant isolation is enforced at connection time in onAuthenticate. The
+      // connection is bound to a single document room so the id alone is the
+      // correct unique selector for Prisma's update (which requires @id/@unique).
+      const baseline = baselines.get(document) ?? new HtmlBaseline(hashHtml(null));
+      const update = Y.encodeStateAsUpdate(document);
+      const where = { id: parsed.id };
       if (parsed.type === 'issue') {
+        const row = await prisma.issue.findUnique({ select: { description: true }, where });
         await prisma.issue.update({
-          data: { descriptionState: state },
-          where: { id: parsed.id },
+          data: { descriptionState: packState(update, baseline.settle(row?.description)) },
+          where,
         });
       } else {
+        const row = await prisma.document.findUnique({ select: { content: true }, where });
         await prisma.document.update({
-          data: { contentState: state },
-          where: { id: parsed.id },
+          data: { contentState: packState(update, baseline.settle(row?.content)) },
+          where,
         });
       }
-      log.debug({ bytes: state.length, documentName }, 'Persisted YJS state to DB');
+      clearUnsaved(document);
+      log.debug({ bytes: update.length, documentName }, 'Persisted YJS state to DB');
       // Forget writers covered by this store (unless they wrote again since).
       for (const [key, writer] of snapshot) {
         if (writers.get(key)?.seq === writer.seq) {
@@ -571,11 +635,19 @@ export const server = new Server<HookContext>({
         }
       }
     } catch (err) {
+      if (isRowGone(err)) {
+        clearUnsaved(document);
+        log.info({ documentName }, 'YJS store skipped: the row was deleted');
+        return;
+      }
       log.error({ documentName, err }, 'Failed to persist YJS state');
+      scheduleStoreRetry(payload);
     }
   },
   // Keep quiet=true; structured pino logs below surface what matters.
   quiet: true,
+  // `index.ts` owns shutdown; Hocuspocus's own handlers would race it.
+  stopOnSignals: false,
 });
 
 // ─── Periodic re-auth sweep ─────────────────────────────────────────────────
@@ -641,8 +713,21 @@ async function runYjsSweep(): Promise<void> {
     for (const [orgId, byUser] of byOrg) {
       try {
         const results = await revalidateRoomAccess(prisma, parsed, orgId, [...byUser.keys()]);
-        for (const [userId, connections] of byUser) {
+        for (const [userId, all] of byUser) {
           const result = results.get(userId);
+          // Per connection: one user can hold an SSO session and an ordinary
+          // one in different browsers.
+          const refused = result?.ssoRequired
+            ? all.filter(c => !(c.context as Partial<HookContext>).ssoExempt)
+            : [];
+          for (const connection of refused) {
+            log.info(
+              { documentName, orgId, userId },
+              'YJS re-auth sweep: closing connection without SSO',
+            );
+            connection.close();
+          }
+          const connections = all.filter(c => !refused.includes(c));
           if (result?.valid && result.readOnly) {
             // Demoted to guest: close any still-writable socket so the
             // reconnect (onAuthenticate) comes back read-only.

@@ -1,9 +1,10 @@
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
+import { config } from '@/server/config';
 import { childLogger } from '@/server/lib/logger';
 import { prisma } from '@/server/lib/prisma';
 import { bindRequestContext, withRequestContext } from '@/server/lib/request-context';
-import { IssueService } from '@/server/services/issue.service';
+import { createIssueUpdateDeps } from '@/server/services/issue-update-deps';
 import { SlackService } from '@/server/services/slack.service';
 
 const log = childLogger({ module: 'slack-commands' });
@@ -36,13 +37,17 @@ async function handlePost(req: NextRequest) {
   bindRequestContext({ slackTeamId: teamId });
 
   try {
-    const service = new SlackService(prisma, new IssueService(prisma));
-    const result = await service.handleSlashCommand({
-      command: params.get('command') ?? '/bilinear',
-      team_id: teamId,
-      text: params.get('text') ?? '',
-      user_name: params.get('user_name') ?? 'someone',
-    });
+    const deps = createIssueUpdateDeps(prisma, config);
+    const service = new SlackService(prisma, deps.issue);
+    const result = await service.handleSlashCommand(
+      {
+        command: params.get('command') ?? '/bilinear',
+        team_id: teamId,
+        text: params.get('text') ?? '',
+        user_name: params.get('user_name') ?? 'someone',
+      },
+      deps,
+    );
     return NextResponse.json(result);
   } catch (err) {
     log.error({ err }, 'Slack slash command failed');

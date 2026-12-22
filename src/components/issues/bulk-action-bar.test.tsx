@@ -133,6 +133,20 @@ describe('BulkActionBar', () => {
     ).toBe(false);
   });
 
+  it('adds the picked label instead of replacing the labels each issue has', () => {
+    const onUpdate = vi.fn();
+    render(
+      <BulkActionBar
+        {...base}
+        labels={[{ color: 'c', id: 'bug', name: 'Bug' }]}
+        onUpdate={onUpdate}
+      />,
+    );
+    fireEvent.click(screen.getAllByRole('button', { name: 'issues.label' })[0] as HTMLElement);
+    fireEvent.click(screen.getAllByText('Bug')[0] as HTMLElement);
+    expect(onUpdate).toHaveBeenCalledWith({ addLabelIds: ['bug'] });
+  });
+
   it('asks for confirmation before deleting', () => {
     const onDelete = vi.fn();
     render(<BulkActionBar {...base} onDelete={onDelete} />);

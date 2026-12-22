@@ -25,7 +25,7 @@ import { TEST_USER } from '../../../test/fixtures';
 // hoisted above the imports, and `src/server/config/index.ts` imports the
 // redis singleton eagerly, so a plain const would still be uninitialised when
 // the factory first runs.
-const { multi } = vi.hoisted(() => {
+const { multi, runPipeline } = vi.hoisted(() => {
   const runPipeline = vi.fn().mockResolvedValue([
     [null, 1],
     [null, 1],
@@ -36,7 +36,7 @@ const { multi } = vi.hoisted(() => {
     incr: vi.fn().mockReturnThis(),
     incrby: vi.fn().mockReturnThis(),
   };
-  return { multi: vi.fn(() => chain) };
+  return { multi: vi.fn(() => chain), runPipeline };
 });
 
 vi.mock('../../lib/redis', () => ({
@@ -120,6 +120,51 @@ describe('authResolvers', () => {
         expect(e).toBeInstanceOf(GraphQLError);
         expect((e as GraphQLError).extensions?.code).toBe('INVALID_CODE');
       }
+    });
+  });
+
+  describe('rate limiting', () => {
+    // Over every cap (login 5 and 20, verify 10 and 50).
+    const overCap = [
+      [null, 51],
+      [null, 1],
+    ];
+
+    it('refuses emailLogin over the cap without sending a code', async () => {
+      runPipeline.mockResolvedValueOnce(overCap);
+      const send = vi.spyOn(ctx.services.auth, 'sendMagicLink');
+      await expect(
+        authResolvers.Mutation.emailLogin(
+          null,
+          { input: { email: TEST_USER.email } },
+          ctx as never,
+        ),
+      ).rejects.toMatchObject({ extensions: { code: 'RATELIMITED' } });
+      expect(send).not.toHaveBeenCalled();
+    });
+
+    it('refuses emailVerify over the cap without checking the code', async () => {
+      runPipeline.mockResolvedValueOnce(overCap);
+      const verify = vi.spyOn(ctx.services.auth, 'verifyMagicLink');
+      await expect(
+        authResolvers.Mutation.emailVerify(
+          null,
+          { input: { code: '123456', email: TEST_USER.email } },
+          ctx as never,
+        ),
+      ).rejects.toMatchObject({ extensions: { code: 'RATELIMITED' } });
+      expect(verify).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('Mutation.logout', () => {
+    it.each([
+      ['an impersonated session', { impersonatorId: 'admin-1' }],
+      ['an API key', { apiKeyScopes: ['read', 'write'] }],
+    ])('does not end the user’s own sessions from %s', async (_label, overrides) => {
+      const logout = vi.spyOn(ctx.services.auth, 'logout');
+      await authResolvers.Mutation.logout(null, {}, { ...ctx, ...overrides } as never);
+      expect(logout).not.toHaveBeenCalled();
     });
   });
 

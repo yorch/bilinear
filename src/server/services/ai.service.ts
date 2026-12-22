@@ -2,9 +2,14 @@ import type { Issue, PrismaClient } from '../../generated/prisma';
 import { type ConfigReader, DEFAULTS_ONLY_CONFIG } from '../config/reader';
 import { type AiProvider, resolveAiProvider } from '../lib/ai-provider';
 import { childLogger } from '../lib/logger';
+import { checkFixedWindow } from '../middleware/rate-limit';
 import type { SearchService } from './search.service';
 
 const log = childLogger({ module: 'ai' });
+
+/** Give up on a stalled provider: the caller is holding a request open for it. */
+const AI_REQUEST_TIMEOUT_MS = 30_000;
+const AI_LIMIT_WINDOW_SECONDS = 60 * 60;
 
 /** Thrown when AI is not configured/enabled — resolver maps to FORBIDDEN. */
 export class AiDisabledError extends Error {
@@ -19,6 +24,14 @@ export class AiRequestError extends Error {
   constructor(message: string) {
     super(message);
     this.name = 'AiRequestError';
+  }
+}
+
+/** Thrown when the caller or their workspace used up the hourly allowance — RATELIMITED. */
+export class AiRateLimitedError extends Error {
+  constructor() {
+    super('AI request limit reached — try again later');
+    this.name = 'AiRateLimitedError';
   }
 }
 
@@ -84,6 +97,27 @@ export class AiService {
   }
 
   /**
+   * Count one request against the caller's and the workspace's hourly
+   * allowance. The per-user window comes first, so someone already over theirs
+   * cannot keep draining what the rest of the workspace shares.
+   */
+  async consumeAllowance(orgId: string, userId: string): Promise<void> {
+    const [perUser, perOrg] = await Promise.all([
+      this.config.getInt('ai.maxRequestsPerUserPerHour', { orgId }),
+      this.config.getInt('ai.maxRequestsPerOrgPerHour', { orgId }),
+    ]);
+    const windows = [
+      { key: `rl:ai:org:${orgId}:user:${userId}`, limit: perUser },
+      { key: `rl:ai:org:${orgId}`, limit: perOrg },
+    ];
+    for (const { key, limit } of windows) {
+      if ((await checkFixedWindow(key, limit, AI_LIMIT_WINDOW_SECONDS)).exceeded) {
+        throw new AiRateLimitedError();
+      }
+    }
+  }
+
+  /**
    * Single-turn completion against the Messages API. Kept private so callers
    * go through the task-specific helpers below, which own their prompts.
    */
@@ -92,7 +126,8 @@ export class AiService {
     const { url, init } = provider.buildRequest(system, user, maxTokens);
     let res: Response;
     try {
-      res = await fetch(url, init);
+      // The signal covers reading the body as well as the headers.
+      res = await fetch(url, { ...init, signal: AbortSignal.timeout(AI_REQUEST_TIMEOUT_MS) });
     } catch (err) {
       log.error({ err, provider: provider.name }, 'AI provider request failed');
       throw new AiRequestError('Failed to reach the AI provider');
@@ -102,7 +137,13 @@ export class AiService {
       log.error({ detail, provider: provider.name, status: res.status }, 'AI provider error');
       throw new AiRequestError(`AI provider returned ${res.status}`);
     }
-    const data = await res.json().catch(() => null);
+    let data: unknown;
+    try {
+      data = await res.json();
+    } catch (err) {
+      log.error({ err, provider: provider.name }, 'AI provider response unreadable');
+      throw new AiRequestError('The AI provider did not return a usable response');
+    }
     return provider.parseResponse(data).trim();
   }
 

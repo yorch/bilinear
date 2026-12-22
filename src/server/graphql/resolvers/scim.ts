@@ -1,19 +1,11 @@
 import { GraphQLError } from 'graphql';
-import { requireAuth, requireOrgRole } from '../../middleware/auth';
+import { refuseImpersonation, requireOrgAdmin, requireSessionAuth } from '../../middleware/auth';
 import type { GraphQLContext } from '../context';
 import { mapServiceError } from '../types/errors';
 
 const SCIM_ERROR_MAP = {
   NOT_FOUND: ['ScimTokenNotFoundError'],
 } as const;
-
-async function requireOrgAdmin(
-  ctx: GraphQLContext,
-): Promise<GraphQLContext & { orgId: string; userId: string }> {
-  requireAuth(ctx);
-  requireOrgRole(ctx, ['owner', 'admin']);
-  return ctx as GraphQLContext & { orgId: string; userId: string };
-}
 
 export const scimResolvers = {
   Mutation: {
@@ -22,12 +14,14 @@ export const scimResolvers = {
       { label }: { label: string },
       ctx: GraphQLContext,
     ) => {
-      const auth = await requireOrgAdmin(ctx);
+      requireOrgAdmin(ctx);
+      refuseImpersonation(ctx);
+      requireSessionAuth(ctx);
       if (!label.trim()) {
         throw new GraphQLError('Label is required', { extensions: { code: 'BAD_USER_INPUT' } });
       }
       try {
-        const result = await ctx.services.scim.createToken(auth.orgId, auth.userId, label.trim());
+        const result = await ctx.services.scim.createToken(ctx.orgId, ctx.userId, label.trim());
         const token = await ctx.prisma.scimToken.findUnique({
           select: { createdAt: true, id: true, label: true, lastUsedAt: true },
           where: { id: result.id },
@@ -35,8 +29,8 @@ export const scimResolvers = {
         void ctx.services.auditLog.log({
           action: 'scim.token_created',
           metadata: { label: label.trim(), tokenId: result.id },
-          orgId: auth.orgId,
-          userId: auth.userId,
+          orgId: ctx.orgId,
+          userId: ctx.userId,
         });
         return { plaintext: result.plaintext, success: true, token };
       } catch (err) {
@@ -45,14 +39,15 @@ export const scimResolvers = {
     },
 
     scimTokenRevoke: async (_parent: unknown, { id }: { id: string }, ctx: GraphQLContext) => {
-      const auth = await requireOrgAdmin(ctx);
+      requireOrgAdmin(ctx);
+      requireSessionAuth(ctx);
       try {
-        await ctx.services.scim.revokeToken(id, auth.orgId);
+        await ctx.services.scim.revokeToken(id, ctx.orgId);
         void ctx.services.auditLog.log({
           action: 'scim.token_revoked',
           metadata: { tokenId: id },
-          orgId: auth.orgId,
-          userId: auth.userId,
+          orgId: ctx.orgId,
+          userId: ctx.userId,
         });
         return { success: true };
       } catch (err) {
@@ -63,8 +58,8 @@ export const scimResolvers = {
 
   Query: {
     scimTokens: async (_parent: unknown, _args: unknown, ctx: GraphQLContext) => {
-      const auth = await requireOrgAdmin(ctx);
-      return ctx.services.scim.listTokens(auth.orgId);
+      requireOrgAdmin(ctx);
+      return ctx.services.scim.listTokens(ctx.orgId);
     },
   },
 };

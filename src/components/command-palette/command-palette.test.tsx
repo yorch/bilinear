@@ -16,13 +16,14 @@ const stores = {
     search: (q: string) => (q ? issues.filter(i => i.title.toLowerCase().includes(q)) : []),
   },
   labelStore: { all: [] },
+  organizationMemberStore: { rolesByUserId: { me: 'member' } as Record<string, string> },
   projectStore: { all: [] },
   teamStore: { all: [], findById: () => ({ key: 'ENG' }) },
   uiStore: {
     closeCommandPalette: vi.fn(),
     commandPaletteOpen: true,
   },
-  userStore: { all: [] },
+  userStore: { all: [], currentUser: { id: 'me' } },
   workflowStateStore: { findById: () => ({ color: 'c' }), findByTeamId: () => [] },
 };
 
@@ -56,6 +57,20 @@ function input() {
 }
 
 describe('CommandPalette', () => {
+  it('offers "New project" to members but not to org guests', () => {
+    const { unmount } = render(<CommandPalette />);
+    expect(screen.getByText('commandPalette.actions.createProject')).toBeTruthy();
+    unmount();
+    stores.organizationMemberStore.rolesByUserId.me = 'guest';
+    try {
+      render(<CommandPalette />);
+      expect(screen.getByText('commandPalette.actions.createIssue')).toBeTruthy();
+      expect(screen.queryByText('commandPalette.actions.createProject')).toBeNull();
+    } finally {
+      stores.organizationMemberStore.rolesByUserId.me = 'member';
+    }
+  });
+
   it('aria-activedescendant follows the rendered options, not the previous render', () => {
     render(<CommandPalette />);
     fireEvent.change(input(), { target: { value: 'login' } });
@@ -101,5 +116,19 @@ describe('CommandPalette', () => {
     fireEvent.change(input(), { target: { value: 'login' } });
     const group = screen.getAllByRole('group')[0];
     expect(group.getAttribute('aria-labelledby')).toBeTruthy();
+  });
+
+  it('hands focus back to the opener on close', () => {
+    const opener = document.createElement('button');
+    document.body.appendChild(opener);
+    opener.focus();
+    vi.useFakeTimers();
+    const { unmount } = render(<CommandPalette />);
+    act(() => vi.runAllTimers());
+    vi.useRealTimers();
+    expect(input()).toHaveFocus();
+    unmount();
+    expect(opener).toHaveFocus();
+    opener.remove();
   });
 });

@@ -2,7 +2,7 @@ import { GraphQLError } from 'graphql';
 import { isValidEmail } from '../../lib/email-address';
 import { childLogger } from '../../lib/logger';
 import { checkAuthMutationLimit } from '../../middleware/rate-limit';
-import { OAuthError } from '../../services/auth.service';
+import { OAuthError, SsoRequiredError } from '../../services/auth.service';
 import type { GraphQLContext } from '../context';
 
 const log = childLogger({ module: 'resolver/auth' });
@@ -135,8 +135,10 @@ export const authResolvers = {
     },
 
     logout: async (_parent: unknown, _args: unknown, ctx: GraphQLContext) => {
-      if (ctx.userId) {
-        await ctx.services.auth.logout(ctx.userId);
+      // An impersonating admin or an API key ending every session of the target
+      // is not a sign-out; clearing the cookie is all it needs.
+      if (ctx.userId && !ctx.impersonatorId && ctx.apiKeyScopes == null) {
+        await ctx.services.auth.logout(ctx.userId, undefined, ctx.ssoOrgId);
         if (ctx.orgId) {
           ctx.services.auditLog
             .log({
@@ -160,6 +162,11 @@ export const authResolvers = {
         return await ctx.services.auth.refreshTokens(refreshToken);
       } catch (err) {
         const error = err as Error;
+        if (err instanceof SsoRequiredError) {
+          throw new GraphQLError(err.message, {
+            extensions: { code: 'FORBIDDEN', reason: 'SSO_REQUIRED', urlKey: err.urlKey },
+          });
+        }
         if (error.name === 'InvalidTokenError') {
           throw new GraphQLError('Invalid or expired refresh token', {
             extensions: { code: 'INVALID_TOKEN' },

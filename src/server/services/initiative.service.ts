@@ -11,6 +11,7 @@ import {
   applyStatusTransitionTimestamps,
   type StatusTimestampTransition,
 } from '../lib/status-timestamps';
+import { UUID_RE } from '../lib/uuid';
 import { ProjectService } from './project.service';
 
 export interface InitiativeCreateInput {
@@ -59,8 +60,6 @@ export interface InitiativeUpdateInput {
  */
 const MAX_INITIATIVE_DEPTH_KEY = 'limits.maxInitiativeDepth';
 const MAX_INITIATIVE_DEPTH = numericSettingDefault(MAX_INITIATIVE_DEPTH_KEY);
-
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** `initiatives.name` / `icon` are VarChar(255); an over-long value is a client error, not a 500. */
 const MAX_INITIATIVE_NAME_LENGTH = 255;
@@ -137,13 +136,21 @@ export class InitiativeService {
       await this.assertOwnerInOrg(orgId, input.ownerId);
     }
 
+    // Both run on their own pool connection, so they are resolved before the
+    // transaction opens: borrowing a second connection while holding one is how
+    // concurrent creates exhaust the pool and deadlock.
+    const maxDepth = input.parentId ? await this.resolveMaxDepth(orgId) : 0;
+    // `Project.progress` is a dead column — nothing writes it — so the real
+    // values are fetched live, batched over every linked project id.
+    const progressByProject = await this.project.getProgressBatch(input.projectIds ?? []);
+
     return this.prisma.$transaction(async tx => {
       // Verify parent exists in this org (and is live) and that the resulting
       // depth is within the cap, under the org-wide parent-write lock so a
       // concurrent re-parent cannot slip a cycle past the check.
       if (input.parentId) {
         await this.lockParentWrites(tx, orgId);
-        await this.assertParentAcceptsChild(orgId, input.parentId, null, tx);
+        await this.assertParentAcceptsChild(orgId, input.parentId, null, maxDepth, tx);
       }
       const initiative = await tx.initiative.create({
         data: {
@@ -187,12 +194,7 @@ export class InitiativeService {
         // Compute the initial rollup inline so the returned initiative
         // doesn't carry progress=0 even when every linked project is at
         // 100% (and the create-time SyncAction would broadcast that wrong
-        // value). `Project.progress` is a dead column — nothing writes
-        // it — so the real value is fetched live, batched over every
-        // linked project id in one pair of queries (see
-        // `ProjectService.getProgressBatch`) instead of one
-        // `ProjectService.getProgress()` round-trip per project.
-        const progressByProject = await this.project.getProgressBatch(eligible.map(p => p.id));
+        // value).
         const progresses = eligible.map(
           p => progressByProject.get(p.id) ?? { progress: 0, scope: 0 },
         );
@@ -321,9 +323,10 @@ export class InitiativeService {
     // initiative itself or one of its descendants (cycle), and keep the depth
     // within the cap. Check-then-write, so it runs under the org-wide lock.
     const parentId = input.parentId;
+    const maxDepth = await this.resolveMaxDepth(orgId);
     return this.prisma.$transaction(async tx => {
       await this.lockParentWrites(tx, orgId);
-      await this.assertParentAcceptsChild(orgId, parentId, id, tx);
+      await this.assertParentAcceptsChild(orgId, parentId, id, maxDepth, tx);
       return write(tx);
     });
   }
@@ -359,12 +362,29 @@ export class InitiativeService {
     return updated;
   }
 
-  async delete(orgId: string, id: string): Promise<Initiative> {
-    const existing = await this.findById(orgId, id);
-    if (!existing) {
-      throw new InitiativeNotFoundError();
-    }
-    return this.prisma.initiative.delete({ where: { id } });
+  /**
+   * Hard delete. The FK sets the children's `parentId` to null, so they are
+   * returned as `orphans` in their new state for the caller to broadcast.
+   */
+  async delete(orgId: string, id: string): Promise<{ deleted: Initiative; orphans: Initiative[] }> {
+    return this.prisma.$transaction(async tx => {
+      // A concurrent re-parent under this row would otherwise miss `orphans`.
+      await this.lockParentWrites(tx, orgId);
+      const existing = await tx.initiative.findFirst({ where: { id, organizationId: orgId } });
+      if (!existing) {
+        throw new InitiativeNotFoundError();
+      }
+      const children = await tx.initiative.findMany({
+        select: { id: true },
+        where: { parentId: id },
+      });
+      await tx.initiative.delete({ where: { id } });
+      const orphans =
+        children.length > 0
+          ? await tx.initiative.findMany({ where: { id: { in: children.map(c => c.id) } } })
+          : [];
+      return { deleted: existing, orphans };
+    });
   }
 
   async findById(orgId: string, id: string): Promise<Initiative | null> {
@@ -622,12 +642,6 @@ export class InitiativeService {
   }
 
   /**
-   * Guard for re-parenting / parenting on create. Checks: parent exists in
-   * the org, isn't the initiative itself, isn't a descendant (cycle), and
-   * the resulting depth doesn't exceed MAX_INITIATIVE_DEPTH. `childId`
-   * may be null on create.
-   */
-  /**
    * Serialise parent-link writes for one org. `assertParentAcceptsChild` is
    * check-then-write; without this two concurrent opposite re-parents both
    * pass the cycle check and form a loop. Released at commit/rollback.
@@ -654,10 +668,44 @@ export class InitiativeService {
     }
   }
 
+  /** The workspace's nesting cap. Reads config, so call it outside a transaction. */
+  private resolveMaxDepth(orgId: string): Promise<number> {
+    return this.config.getInt(MAX_INITIATIVE_DEPTH_KEY, { orgId });
+  }
+
+  /** Levels below `id` (0 for a leaf), counted no further than `limit`. */
+  private async subtreeHeight(
+    id: string,
+    limit: number,
+    db: Pick<PrismaClient, 'initiative'>,
+  ): Promise<number> {
+    let height = 0;
+    let level = [id];
+    while (height < limit) {
+      const children = await db.initiative.findMany({
+        select: { id: true },
+        where: { parentId: { in: level } },
+      });
+      if (children.length === 0) {
+        break;
+      }
+      height += 1;
+      level = children.map(c => c.id);
+    }
+    return height;
+  }
+
+  /**
+   * Guard for re-parenting / parenting on create. Checks: parent exists in
+   * the org, isn't the initiative itself, isn't a descendant (cycle), and
+   * the resulting depth — including whatever already hangs below the child —
+   * doesn't exceed `maxDepth`. `childId` is null on create.
+   */
   private async assertParentAcceptsChild(
     orgId: string,
     parentId: string,
     childId: string | null,
+    maxDepth: number,
     db: Pick<PrismaClient, 'initiative'> = this.prisma,
   ): Promise<void> {
     if (!UUID_RE.test(parentId)) {
@@ -666,11 +714,6 @@ export class InitiativeService {
     if (childId && parentId === childId) {
       throw new InitiativeInvalidParentError();
     }
-    // Resolved once per call (not per recursion level below) — the org's
-    // plan-tier depth cap doesn't change mid-walk, so there's no reason to
-    // re-read it on every ancestor hop.
-    const maxDepth = await this.config.getInt(MAX_INITIATIVE_DEPTH_KEY, { orgId });
-
     const parent = await db.initiative.findFirst({
       select: { archivedAt: true, id: true, parentId: true },
       where: { id: parentId, organizationId: orgId },
@@ -714,6 +757,9 @@ export class InitiativeService {
         where: { id: cursor.parentId },
       });
       cursor = next;
+    }
+    if (childId && depth + (await this.subtreeHeight(childId, maxDepth, db)) >= maxDepth) {
+      throw new InitiativeMaxDepthError(maxDepth);
     }
   }
 

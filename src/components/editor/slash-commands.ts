@@ -1,228 +1,145 @@
 import { Extension } from '@tiptap/core';
 import type { Editor } from '@tiptap/react';
-import { ReactRenderer } from '@tiptap/react';
 import Suggestion from '@tiptap/suggestion';
-import type { SlashCommandListHandle } from './slash-command-list';
+import { SlashCommandList } from './slash-command-list';
+import { createSuggestionRender } from './suggestion-popup';
+
+export type Translate = (key: string) => string;
 
 export interface SlashCommandItem {
-  command: (editor: Editor) => void;
-  description: string;
+  command: (editor: Editor, t: Translate) => void;
   icon: string;
   id: string;
-  title: string;
+  /** Segment under `editor.slashMenu` holding the item's `title` and `description`. */
+  labelKey: string;
 }
 
-// Pre-load to avoid async race when the user types and immediately presses a key.
-const slashCommandListModule = import('./slash-command-list');
+export function slashItemTitle(item: SlashCommandItem, t: Translate): string {
+  return t(`editor.slashMenu.${item.labelKey}.title`);
+}
+
+export function slashItemDescription(item: SlashCommandItem, t: Translate): string {
+  return t(`editor.slashMenu.${item.labelKey}.description`);
+}
 
 const SLASH_COMMANDS: SlashCommandItem[] = [
   {
     command: editor => editor.chain().focus().toggleHeading({ level: 1 }).run(),
-    description: 'Large section heading',
     icon: 'H1',
     id: 'heading1',
-    title: 'Heading 1',
+    labelKey: 'heading1',
   },
   {
     command: editor => editor.chain().focus().toggleHeading({ level: 2 }).run(),
-    description: 'Medium section heading',
     icon: 'H2',
     id: 'heading2',
-    title: 'Heading 2',
+    labelKey: 'heading2',
   },
   {
     command: editor => editor.chain().focus().toggleHeading({ level: 3 }).run(),
-    description: 'Small section heading',
     icon: 'H3',
     id: 'heading3',
-    title: 'Heading 3',
+    labelKey: 'heading3',
   },
   {
     command: editor => editor.chain().focus().toggleBulletList().run(),
-    description: 'Unordered list',
     icon: '•',
     id: 'bullet-list',
-    title: 'Bullet List',
+    labelKey: 'bulletList',
   },
   {
     command: editor => editor.chain().focus().toggleOrderedList().run(),
-    description: 'Ordered list',
     icon: '1.',
     id: 'numbered-list',
-    title: 'Numbered List',
+    labelKey: 'numberedList',
   },
   {
     command: editor => editor.chain().focus().toggleTaskList().run(),
-    description: 'Todo list with checkboxes',
     icon: '☐',
     id: 'task-list',
-    title: 'Task List',
+    labelKey: 'taskList',
   },
   {
     command: editor => editor.chain().focus().toggleCodeBlock().run(),
-    description: 'Code block with syntax highlighting',
     icon: '</>',
     id: 'code-block',
-    title: 'Code Block',
+    labelKey: 'codeBlock',
   },
   {
     command: editor => editor.chain().focus().toggleBlockquote().run(),
-    description: 'Highlight a quote',
     icon: '❝',
     id: 'blockquote',
-    title: 'Blockquote',
+    labelKey: 'blockquote',
   },
   {
     command: editor =>
       editor.chain().focus().insertTable({ cols: 3, rows: 3, withHeaderRow: true }).run(),
-    description: 'Insert a table',
     icon: '⊞',
     id: 'table',
-    title: 'Table',
+    labelKey: 'table',
   },
   {
     command: editor => editor.chain().focus().setHorizontalRule().run(),
-    description: 'Horizontal divider line',
     icon: '—',
     id: 'divider',
-    title: 'Divider',
+    labelKey: 'divider',
   },
   {
-    command: editor => editor.chain().focus().setDetails().run(),
-    description: 'Collapsible section',
+    command: (editor, t) => editor.chain().focus().setDetails(t('editor.detailsSummary')).run(),
     icon: '▶',
     id: 'toggle',
-    title: 'Toggle',
+    labelKey: 'toggle',
   },
   {
     command: editor => editor.chain().focus().insertEmbed({ url: '' }).run(),
-    description: 'Embed a YouTube or Loom video',
     icon: '▷',
     id: 'embed',
-    title: 'Embed',
+    labelKey: 'embed',
   },
   {
     command: editor => editor.chain().focus().setMermaid().run(),
-    description: 'Mermaid diagram block',
     icon: '⬡',
     id: 'diagram',
-    title: 'Diagram',
+    labelKey: 'diagram',
   },
 ];
 
-// Popup dimensions match SlashCommandList CSS (w-64 / max-h-72)
-const POPUP_W = 256;
-const POPUP_H = 288;
-const POPUP_GAP = 4;
-
-function positionPopup(
-  popup: HTMLDivElement,
-  clientRect: (() => DOMRect | null) | null | undefined,
-) {
-  const rect = clientRect?.();
-  if (!rect) {
-    return;
-  }
-  const vw = window.innerWidth;
-  const vh = window.innerHeight;
-
-  let top = rect.bottom + POPUP_GAP;
-  if (top + POPUP_H > vh) {
-    top = rect.top - POPUP_H - POPUP_GAP;
-  }
-  const left = Math.min(rect.left, vw - POPUP_W - POPUP_GAP);
-
-  popup.style.top = `${Math.max(0, top)}px`;
-  popup.style.left = `${Math.max(0, left)}px`;
+/**
+ * Items whose title or description contains `query`, in the language the menu
+ * shows them in.
+ */
+export function filterSlashCommands(query: string, t: Translate): SlashCommandItem[] {
+  const q = query.toLowerCase();
+  return SLASH_COMMANDS.filter(
+    item =>
+      slashItemTitle(item, t).toLowerCase().includes(q) ||
+      slashItemDescription(item, t).toLowerCase().includes(q),
+  );
 }
 
-export const SlashCommands = Extension.create({
+interface SlashCommandsOptions {
+  /** Read at call time: extensions outlive a language switch. */
+  translate: Translate;
+}
+
+export const SlashCommands = Extension.create<SlashCommandsOptions>({
   addOptions() {
-    return {
-      suggestion: {
-        char: '/',
-        command: ({
-          editor,
-          range,
-          props,
-        }: {
-          editor: Editor;
-          range: { from: number; to: number };
-          props: SlashCommandItem;
-        }) => {
-          editor.chain().focus().deleteRange(range).run();
-          props.command(editor);
-        },
-        items: ({ query }: { query: string }) => {
-          const q = query.toLowerCase();
-          return SLASH_COMMANDS.filter(
-            item =>
-              item.title.toLowerCase().includes(q) || item.description.toLowerCase().includes(q),
-          );
-        },
-        render: () => {
-          let component: ReactRenderer<SlashCommandListHandle> | null = null;
-          let popup: HTMLDivElement | null = null;
-
-          return {
-            onExit() {
-              component?.destroy();
-              popup?.remove();
-              popup = null;
-              component = null;
-            },
-            onKeyDown({ event }: { event: KeyboardEvent }) {
-              if (event.key === 'Escape') {
-                popup?.remove();
-                popup = null;
-                component?.destroy();
-                component = null;
-                return true;
-              }
-              return component?.ref?.onKeyDown(event) ?? false;
-            },
-            async onStart(props: {
-              editor: unknown;
-              items: SlashCommandItem[];
-              command: (item: SlashCommandItem) => void;
-              clientRect?: (() => DOMRect | null) | null;
-            }) {
-              const { SlashCommandList } = await slashCommandListModule;
-              popup = document.createElement('div');
-              popup.style.cssText = 'position:fixed;z-index:9999;pointer-events:auto;';
-              document.body.appendChild(popup);
-
-              component = new ReactRenderer(SlashCommandList, {
-                editor: props.editor as never,
-                props: { command: props.command, items: props.items },
-              });
-              popup.appendChild(component.element);
-              positionPopup(popup, props.clientRect);
-            },
-            onUpdate(props: {
-              items: SlashCommandItem[];
-              command: (item: SlashCommandItem) => void;
-              clientRect?: (() => DOMRect | null) | null;
-            }) {
-              component?.updateProps({
-                command: props.command,
-                items: props.items,
-              });
-              if (popup) {
-                positionPopup(popup, props.clientRect);
-              }
-            },
-          };
-        },
-      },
-    };
+    return { translate: key => key };
   },
 
   addProseMirrorPlugins() {
+    const { translate } = this.options;
     return [
-      Suggestion({
+      Suggestion<SlashCommandItem>({
+        char: '/',
+        command: ({ editor, range, props }) => {
+          editor.chain().focus().deleteRange(range).run();
+          props.command(editor as Editor, translate);
+        },
         editor: this.editor,
-        ...this.options.suggestion,
+        items: ({ query }) => filterSlashCommands(query, translate),
+        // Sizes match SlashCommandList's CSS (w-64 / max-h-72).
+        render: createSuggestionRender(SlashCommandList, { height: 288, width: 256 }),
       }),
     ];
   },

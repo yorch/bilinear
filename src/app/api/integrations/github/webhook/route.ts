@@ -7,6 +7,7 @@ import { prisma } from '@/server/lib/prisma';
 import { bindRequestContext, withRequestContext } from '@/server/lib/request-context';
 import { readBodyCapped } from '@/server/lib/request-security';
 import { GitHubService } from '@/server/services/github.service';
+import { ORG_USABLE_WHERE } from '@/server/services/user.service';
 
 const log = childLogger({ module: 'github-webhook' });
 
@@ -41,12 +42,15 @@ async function handlePost(req: NextRequest) {
   }
   const signatureHeader = req.headers.get('x-hub-signature-256');
 
-  // Missing ?org=, unknown org, no integration and a bad signature are all the
+  // Missing ?org=, unknown, suspended or archived org, no integration and a bad signature are all the
   // same 401 and do the same HMAC work, so response status/body/timing do not
   // reveal which workspaces exist.
   const orgKey = req.nextUrl.searchParams.get('org');
   const org = orgKey
-    ? await prisma.organization.findUnique({ select: { id: true }, where: { urlKey: orgKey } })
+    ? await prisma.organization.findUnique({
+        select: { id: true },
+        where: { ...ORG_USABLE_WHERE, urlKey: orgKey },
+      })
     : null;
   if (!org) {
     createHmac('sha256', DECOY_SECRET).update(rawBody).digest();

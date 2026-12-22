@@ -195,6 +195,40 @@ describe('workflowStateResolvers', () => {
     });
   });
 
+  it.each([
+    ["the team's default state", { defaultIssueStateId: DEFAULT_WORKFLOW_STATES[0].id }, 'backlog'],
+    ['the triage state while triage is on', { triageEnabled: true }, 'triage'],
+  ])('refuses to archive %s', async (_label, team, type) => {
+    ctx.prisma.workflowState.findUnique.mockResolvedValue({ ...DEFAULT_WORKFLOW_STATES[0], type });
+    ctx.prisma.team.findUnique.mockResolvedValue({ ...TEST_TEAM, ...team });
+
+    await expect(
+      workflowStateResolvers.Mutation.workflowStateArchive(
+        null,
+        { id: DEFAULT_WORKFLOW_STATES[0].id },
+        ctx as never,
+      ),
+    ).rejects.toMatchObject({ extensions: { code: 'BAD_USER_INPUT' } });
+    expect(ctx.prisma.workflowState.update).not.toHaveBeenCalled();
+  });
+
+  it('refuses every write to a team guest', async () => {
+    ctx.prisma.teamMemberRole.findUnique.mockResolvedValue({ role: 'guest' });
+    ctx.prisma.workflowState.findUnique.mockResolvedValue(DEFAULT_WORKFLOW_STATES[0]);
+    const { workflowStateArchive, workflowStateCreate, workflowStateUpdate } =
+      workflowStateResolvers.Mutation;
+    const id = DEFAULT_WORKFLOW_STATES[0].id;
+    const input = { color: '#000', name: 'X', teamId: TEST_TEAM.id, type: 'backlog' as const };
+
+    for (const call of [
+      () => workflowStateArchive(null, { id }, ctx as never),
+      () => workflowStateCreate(null, { input }, ctx as never),
+      () => workflowStateUpdate(null, { id, input: { name: 'X' } }, ctx as never),
+    ]) {
+      await expect(call()).rejects.toMatchObject({ extensions: { code: 'FORBIDDEN' } });
+    }
+  });
+
   describe('WorkflowState field resolvers', () => {
     it('resolves team for a workflow state', async () => {
       ctx.prisma.team.findUnique.mockResolvedValue(TEST_TEAM);

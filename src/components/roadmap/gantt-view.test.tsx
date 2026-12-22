@@ -7,7 +7,7 @@ vi.mock('@/hooks/use-translations', () => ({
     params?.name ? `${key}:${params.name}` : key,
 }));
 vi.mock('@/hooks/use-formatters', () => ({
-  useFormatters: () => ({ dateFnsLocale: undefined }),
+  useFormatters: () => ({ dateFnsLocale: undefined, intlLocale: 'en-US' }),
 }));
 
 const d = (iso: string) => {
@@ -78,9 +78,9 @@ describe('GanttView keyboard nudge', () => {
   });
 
   it('exposes the name and dates as a tooltip and never forces white ink', () => {
-    render(<GanttView items={[item]} />);
+    render(<GanttView items={[item]} onChange={vi.fn()} />);
     const bar = screen.getByRole('button', { name: 'roadmap.gantt.dragBar:Alpha' });
-    expect(bar).toHaveAttribute('title', 'Alpha (2026-03-02 – 2026-03-10)');
+    expect(bar).toHaveAttribute('title', 'Alpha (Mar 2, 2026 – Mar 10, 2026)');
     expect(bar.className).not.toContain('text-white');
   });
 
@@ -138,11 +138,33 @@ describe('GanttView dates', () => {
         onChange={onChange}
       />,
     );
-    const bar = screen.getByRole('button', { name: 'roadmap.gantt.dragBar:None' });
+    const bar = screen.getByRole('button', { name: 'None' });
     fireEvent.keyDown(bar, { key: 'ArrowRight' });
     fireEvent.pointerDown(bar, { clientX: 10 });
     fireEvent.pointerMove(window, { clientX: 400 });
     fireEvent.pointerUp(window);
     expect(onChange).not.toHaveBeenCalled();
+  });
+});
+
+describe('GanttView drag', () => {
+  const item = { endDate: '2026-03-10', id: 'p1', name: 'Alpha', startDate: '2026-03-02' };
+
+  it('abandons the drag on pointercancel instead of saving it', () => {
+    const onChange = vi.fn();
+    render(<GanttView items={[item]} onChange={onChange} />);
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'roadmap.gantt.dragBar:Alpha' }), {
+      clientX: 0,
+    });
+    fireEvent(window, new MouseEvent('pointermove', { clientX: 140 }));
+    fireEvent(window, new MouseEvent('pointercancel'));
+    fireEvent(window, new MouseEvent('pointerup'));
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it('offers no drag affordance when read-only', () => {
+    render(<GanttView items={[item]} />);
+    expect(screen.queryByRole('button', { name: 'roadmap.gantt.resizeStart' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Alpha' }).className).not.toContain('cursor-grab');
   });
 });

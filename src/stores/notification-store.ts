@@ -68,6 +68,7 @@ export class NotificationStore {
       pool: observable,
       reconcile: action,
       refreshClock: action,
+      reset: action,
       serverLaneUnread: observable,
       serverUnread: observable,
       setLaneClassifier: action,
@@ -102,6 +103,17 @@ export class NotificationStore {
       clearTimeout(this.wakeTimer);
       this.wakeTimer = null;
     }
+  }
+
+  /** Empty the inbox, counts included, for the end of a session. */
+  reset() {
+    this.pool.clear();
+    this.loadState = 'idle';
+    this.hasMore = false;
+    this.serverUnread = null;
+    this.baselineUnread = 0;
+    this.serverLaneUnread = null;
+    this.baselineLaneUnread = new Map();
   }
 
   setLaneClassifier(fn: (n: DBNotification) => InboxLane) {

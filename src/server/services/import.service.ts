@@ -16,6 +16,34 @@ const MAX_EXPORT_ROWS_KEY = 'limits.maxExportRows';
 export const MAX_IMPORT_ROWS = numericSettingDefault(MAX_IMPORT_ROWS_KEY);
 export const MAX_EXPORT_ROWS = numericSettingDefault(MAX_EXPORT_ROWS_KEY);
 
+/** The file or its column mapping can't be imported as given; the message is for the caller. */
+export class ImportInputError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ImportInputError';
+  }
+}
+
+/** `issueService.create` refusals whose message is written for the caller. */
+const REPORTABLE_ROW_ERRORS = new Set([
+  'IssueInvalidReferenceError',
+  'IssueInvalidStateError',
+  'IssueStateRequiredError',
+  'IssueValidationError',
+  'LabelNotFoundError',
+]);
+
+/**
+ * What to tell the importer about one failed row. Anything we did not write
+ * ourselves (a Prisma error names tables and columns) is only logged: row
+ * errors travel in `data`, where GraphQL's error masking never sees them.
+ */
+export function importRowErrorMessage(err: unknown): string {
+  return err instanceof Error && REPORTABLE_ROW_ERRORS.has(err.name)
+    ? err.message
+    : 'could not be imported';
+}
+
 /**
  * Parse CSV text into headers + rows. Handles quoted fields, escaped quotes
  * (""), and commas/newlines inside quotes. Intentionally dependency-free.
@@ -142,12 +170,12 @@ export class ImportService {
     const { headers, rows } = parseCsv(csv);
     const maxImportRows = await this.config.getInt(MAX_IMPORT_ROWS_KEY, { orgId });
     if (rows.length > maxImportRows) {
-      throw new Error(`Too many rows: ${rows.length}. Maximum is ${maxImportRows}.`);
+      throw new ImportInputError(`Too many rows: ${rows.length}. Maximum is ${maxImportRows}.`);
     }
     const col = (name: string | undefined): number => (name ? headers.indexOf(name) : -1);
     const titleIdx = col(mapping.title);
     if (titleIdx === -1) {
-      throw new Error(`Title column "${mapping.title}" not found in CSV headers`);
+      throw new ImportInputError(`Title column "${mapping.title}" not found in CSV headers`);
     }
     const descIdx = col(mapping.description);
     const prioIdx = col(mapping.priority);
@@ -200,7 +228,7 @@ export class ImportService {
       } catch (err) {
         log.warn({ err, row: r + 2 }, 'import row failed');
         // +2: 1 for the header row, 1 for 1-based line numbers.
-        result.errors.push(`Row ${r + 2}: ${(err as Error).message}`);
+        result.errors.push(`Row ${r + 2}: ${importRowErrorMessage(err)}`);
         result.skipped++;
       }
     }

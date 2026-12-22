@@ -3,7 +3,7 @@ import type { Webhook } from '../../../generated/prisma';
 import { DEFAULT_LIST_LIMIT, MAX_LIST_LIMIT } from '../../lib/limits';
 import { childLogger } from '../../lib/logger';
 import { clampLimit } from '../../lib/pagination';
-import { isOrgAdmin, requireAuth, requireOrgRole } from '../../middleware/auth';
+import { isOrgAdmin, refuseImpersonation, requireOrgAdmin } from '../../middleware/auth';
 import { checkFixedWindow } from '../../middleware/rate-limit';
 import type { AuditAction } from '../../services/audit-log.service';
 import {
@@ -32,6 +32,7 @@ const WEBHOOK_ERROR_MAP = {
     'WebhookInvalidEventError',
     'WebhookNoEventsError',
     'WebhookInvalidNameError',
+    'WebhookInvalidTeamError',
     'WebhookTestUnavailableError',
   ],
   NOT_FOUND: ['WebhookNotFoundError'],
@@ -57,23 +58,6 @@ function mapWebhookError(err: unknown): never {
     });
   }
   return mapServiceError(err, WEBHOOK_ERROR_MAP);
-}
-
-/**
- * Webhook management is restricted to org owners and admins. The signing
- * secret is sensitive and the URL is fetched by the server, so we don't
- * want regular members to manage subscriptions.
- *
- * Calls requireAuth internally so callers can't accidentally skip it.
- * Returns the narrowed context so the rest of the resolver can use
- * non-null `orgId`/`userId` without type assertions.
- */
-async function requireOrgAdmin(
-  ctx: GraphQLContext,
-): Promise<GraphQLContext & { orgId: string; userId: string }> {
-  requireAuth(ctx);
-  requireOrgRole(ctx, ['owner', 'admin']);
-  return ctx as GraphQLContext & { orgId: string; userId: string };
 }
 
 /**
@@ -103,10 +87,10 @@ function auditWebhook(
 export const webhookResolvers = {
   Mutation: {
     webhookArchive: async (_parent: unknown, { id }: { id: string }, ctx: GraphQLContext) => {
-      const auth = await requireOrgAdmin(ctx);
+      requireOrgAdmin(ctx);
       try {
-        const webhook = await ctx.services.webhook.archive(auth.orgId, id);
-        auditWebhook(auth, 'webhook.archived', webhook);
+        const webhook = await ctx.services.webhook.archive(ctx.orgId, id);
+        auditWebhook(ctx, 'webhook.archived', webhook);
         return { success: true, webhook };
       } catch (err) {
         mapWebhookError(err);
@@ -118,10 +102,11 @@ export const webhookResolvers = {
       { input }: { input: WebhookCreateInput },
       ctx: GraphQLContext,
     ) => {
-      const auth = await requireOrgAdmin(ctx);
+      requireOrgAdmin(ctx);
+      refuseImpersonation(ctx);
       try {
-        const webhook = await ctx.services.webhook.create(auth.orgId, auth.userId, input);
-        auditWebhook(auth, 'webhook.created', webhook, { events: webhook.events });
+        const webhook = await ctx.services.webhook.create(ctx.orgId, ctx.userId, input);
+        auditWebhook(ctx, 'webhook.created', webhook, { events: webhook.events });
         return { success: true, webhook };
       } catch (err) {
         mapWebhookError(err);
@@ -129,10 +114,10 @@ export const webhookResolvers = {
     },
 
     webhookDelete: async (_parent: unknown, { id }: { id: string }, ctx: GraphQLContext) => {
-      const auth = await requireOrgAdmin(ctx);
+      requireOrgAdmin(ctx);
       try {
-        const deleted = await ctx.services.webhook.delete(auth.orgId, id);
-        auditWebhook(auth, 'webhook.deleted', deleted);
+        const deleted = await ctx.services.webhook.delete(ctx.orgId, id);
+        auditWebhook(ctx, 'webhook.deleted', deleted);
         return { success: true };
       } catch (err) {
         mapWebhookError(err);
@@ -140,10 +125,10 @@ export const webhookResolvers = {
     },
 
     webhookRotateSecret: async (_parent: unknown, { id }: { id: string }, ctx: GraphQLContext) => {
-      const auth = await requireOrgAdmin(ctx);
+      requireOrgAdmin(ctx);
       try {
-        const webhook = await ctx.services.webhook.rotateSecret(auth.orgId, id);
-        auditWebhook(auth, 'webhook.secret_rotated', webhook);
+        const webhook = await ctx.services.webhook.rotateSecret(ctx.orgId, id);
+        auditWebhook(ctx, 'webhook.secret_rotated', webhook);
         return { success: true, webhook };
       } catch (err) {
         mapWebhookError(err);
@@ -151,7 +136,7 @@ export const webhookResolvers = {
     },
 
     webhookTest: async (_parent: unknown, { id }: { id: string }, ctx: GraphQLContext) => {
-      const auth = await requireOrgAdmin(ctx);
+      requireOrgAdmin(ctx);
       const [byHook, byUser] = await Promise.all([
         checkFixedWindow(
           `rl:webhook-test:hook:${id}`,
@@ -159,7 +144,7 @@ export const webhookResolvers = {
           WEBHOOK_TEST_WINDOW_SECONDS,
         ),
         checkFixedWindow(
-          `rl:webhook-test:user:${auth.userId}`,
+          `rl:webhook-test:user:${ctx.userId}`,
           WEBHOOK_TEST_LIMIT_PER_USER,
           WEBHOOK_TEST_WINDOW_SECONDS,
         ),
@@ -170,11 +155,11 @@ export const webhookResolvers = {
         });
       }
       try {
-        const delivery = await ctx.services.webhook.sendTest(auth.orgId, id);
+        const delivery = await ctx.services.webhook.sendTest(ctx.orgId, id);
         auditWebhook(
-          auth,
+          ctx,
           'webhook.tested',
-          { id, name: (await ctx.services.webhook.findById(auth.orgId, id))?.name ?? '' },
+          { id, name: (await ctx.services.webhook.findById(ctx.orgId, id))?.name ?? '' },
           { status: delivery.status },
         );
         return { delivery, success: delivery.status === 'success' };
@@ -188,10 +173,10 @@ export const webhookResolvers = {
       { id, input }: { id: string; input: WebhookUpdateInput },
       ctx: GraphQLContext,
     ) => {
-      const auth = await requireOrgAdmin(ctx);
+      requireOrgAdmin(ctx);
       try {
-        const webhook = await ctx.services.webhook.update(auth.orgId, id, input);
-        auditWebhook(auth, 'webhook.updated', webhook, {
+        const webhook = await ctx.services.webhook.update(ctx.orgId, id, input);
+        auditWebhook(ctx, 'webhook.updated', webhook, {
           changed: Object.keys(input).filter(
             k => (input as Record<string, unknown>)[k] !== undefined,
           ),
@@ -205,8 +190,8 @@ export const webhookResolvers = {
 
   Query: {
     webhook: async (_parent: unknown, { id }: { id: string }, ctx: GraphQLContext) => {
-      const auth = await requireOrgAdmin(ctx);
-      const webhook = await ctx.services.webhook.findById(auth.orgId, id);
+      requireOrgAdmin(ctx);
+      const webhook = await ctx.services.webhook.findById(ctx.orgId, id);
       if (!webhook) {
         throw new GraphQLError('Webhook not found', {
           extensions: { code: 'NOT_FOUND' },
@@ -220,15 +205,15 @@ export const webhookResolvers = {
       { webhookId, limit }: { webhookId: string; limit?: number },
       ctx: GraphQLContext,
     ) => {
-      const auth = await requireOrgAdmin(ctx);
-      const webhook = await ctx.services.webhook.findById(auth.orgId, webhookId);
+      requireOrgAdmin(ctx);
+      const webhook = await ctx.services.webhook.findById(ctx.orgId, webhookId);
       if (!webhook) {
         throw new GraphQLError('Webhook not found', {
           extensions: { code: 'NOT_FOUND' },
         });
       }
       return ctx.services.webhook.listDeliveries(
-        auth.orgId,
+        ctx.orgId,
         webhookId,
         clampLimit(limit, MAX_LIST_LIMIT, DEFAULT_LIST_LIMIT),
       );
@@ -246,8 +231,8 @@ export const webhookResolvers = {
       { includeArchived }: { includeArchived?: boolean },
       ctx: GraphQLContext,
     ) => {
-      const auth = await requireOrgAdmin(ctx);
-      return ctx.services.webhook.findByOrgId(auth.orgId, includeArchived ?? false);
+      requireOrgAdmin(ctx);
+      return ctx.services.webhook.findByOrgId(ctx.orgId, includeArchived ?? false);
     },
   },
   // Defense in depth: even though every webhook entry-point requires admin,

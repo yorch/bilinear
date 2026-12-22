@@ -1,4 +1,5 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
+import { observable, runInAction } from 'mobx';
 import { describe, expect, it, vi } from 'vitest';
 import { SubIssueList } from './sub-issue-list';
 
@@ -31,6 +32,7 @@ vi.mock('@/components/issues/issue-picker', () => ({
   ),
 }));
 
+vi.mock('next/navigation', () => ({ useParams: () => ({ workspace: 'demo' }) }));
 vi.mock('@/hooks/use-issue-create', () => ({ useIssueCreate: () => async () => undefined }));
 
 const baseIssue = {
@@ -114,11 +116,13 @@ const states: Record<string, { color: string; id: string; name: string; type: st
   's-weird': { color: 'var(--info)', id: 's-weird', name: 'Weird', type: 'somethingnew' },
 };
 
+const pool = observable.map(issues.map(i => [i.id, i]));
+
 vi.mock('@/providers/store-provider', () => ({
   useStore: () => ({
     issueStore: {
-      findById: (id: string) => issues.find(i => i.id === id) ?? null,
-      pool: new Map(issues.map(i => [i.id, i])),
+      findById: (id: string) => pool.get(id) ?? null,
+      pool,
     },
     teamStore: { findById: () => null },
     workflowStateStore: {
@@ -172,5 +176,35 @@ describe('SubIssueList "Add existing" candidates', () => {
     render(<SubIssueList parentIssueId="p" />);
     fireEvent.click(screen.getByText('offer:gc'));
     expect(updateIssueSpy).toHaveBeenCalledWith('gc', { parentId: 'p' });
+  });
+});
+
+describe('SubIssueList follows changes that leave the pool size alone', () => {
+  it('shows an issue as soon as it is re-parented, linked to its page', () => {
+    render(<SubIssueList parentIssueId="p" />);
+    expect(screen.queryByText('Unrelated')).toBeNull();
+    act(() =>
+      runInAction(() => pool.set('x', { ...pool.get('x'), id: 'x', parentId: 'p' } as never)),
+    );
+    expect(screen.getByRole('link', { name: 'ENG-13Unrelated' })).toHaveAttribute(
+      'href',
+      '/demo/issue/x',
+    );
+  });
+
+  it('replaces the optimistic row when the server row takes its place', () => {
+    const temp = { ...issues[5], id: 'temp-1', identifier: 'ENG-…', title: 'New child' };
+    pool.set('temp-1', temp);
+    render(<SubIssueList parentIssueId="p" />);
+    // Nothing to open until the server knows the issue.
+    expect(screen.getByText('ENG-…').closest('a')).toBeNull();
+    act(() =>
+      runInAction(() => {
+        pool.delete('temp-1');
+        pool.set('n1', { ...temp, id: 'n1', identifier: 'ENG-14' });
+      }),
+    );
+    expect(screen.queryByText('ENG-…')).toBeNull();
+    expect(screen.getByText('ENG-14')).toBeInTheDocument();
   });
 });

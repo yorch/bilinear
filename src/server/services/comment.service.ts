@@ -1,5 +1,7 @@
 import type { Comment, CommentReaction, Prisma, PrismaClient } from '../../generated/prisma';
 import { assertMaxLength, MAX_RICH_TEXT_LENGTH } from '../lib/limits';
+import { mentionedUserIdsFromHtml } from '../lib/rich-text';
+import { UUID_RE } from '../lib/uuid';
 
 export interface CommentCreateInput {
   body: string;
@@ -77,12 +79,29 @@ export function extractMentionedUserIds(bodyData: unknown): string[] {
 }
 
 /**
+ * Everyone a comment @mentions. `body` is what the app and API clients always
+ * send; `bodyData` is optional editor state that may name more. Ids that are
+ * not UUIDs are dropped: they would fail the uuid cast in the lookup and take
+ * the valid mentions down with them.
+ */
+export function mentionedUserIds(comment: { body: string; bodyData?: unknown }): string[] {
+  return [
+    ...new Set([
+      ...mentionedUserIdsFromHtml(comment.body),
+      ...extractMentionedUserIds(comment.bodyData).filter(id => UUID_RE.test(id)),
+    ]),
+  ];
+}
+
+/**
  * Result of a comment access check — `commentId` is known to belong to an
- * issue inside `orgId` on `teamId`. Resolver still owes a `requireTeamMember`
- * call against teamId; this method does not perform that auth step itself
- * because it doesn't know the caller userId.
+ * issue inside `orgId` on `teamId`. Resolver still owes the per-issue access
+ * check (`requireIssueAccessNotGuestOrOwn`, hence creator and assignee); this
+ * method does not perform it because it doesn't know the caller userId.
  */
 export interface CommentAccessTarget {
+  assigneeId: string | null;
+  creatorId: string | null;
   issueId: string;
   teamId: string;
 }
@@ -115,19 +134,33 @@ export class CommentService {
   /**
    * Look up the (orgId, teamId) the comment belongs to via its issue. Returns
    * null when the comment does not exist or belongs to a different org —
-   * resolvers translate null into NOT_FOUND and chain a requireTeamMember
-   * check against the returned teamId.
+   * resolvers translate null into NOT_FOUND and chain the issue access check.
    */
   async findAccessTarget(commentId: string, orgId: string): Promise<CommentAccessTarget | null> {
     const row = await this.prisma.comment.findUnique({
-      select: { issue: { select: { id: true, organizationId: true, teamId: true } } },
+      select: {
+        issue: {
+          select: {
+            assigneeId: true,
+            creatorId: true,
+            id: true,
+            organizationId: true,
+            teamId: true,
+          },
+        },
+      },
       where: { id: commentId },
     });
     const issue = row?.issue;
     if (!issue || issue.organizationId !== orgId || !issue.teamId) {
       return null;
     }
-    return { issueId: issue.id, teamId: issue.teamId };
+    return {
+      assigneeId: issue.assigneeId,
+      creatorId: issue.creatorId,
+      issueId: issue.id,
+      teamId: issue.teamId,
+    };
   }
 
   async findById(
@@ -200,11 +233,15 @@ export class CommentService {
     };
   }
 
+  /** `newlyMentionedUserIds`: people the edited text mentions and the old text did not. */
   async update(
     id: string,
     userId: string,
     input: CommentUpdateInput,
-  ): Promise<Comment & { author: unknown; reactions: unknown[]; replies: unknown[] }> {
+  ): Promise<{
+    comment: Comment & { author: unknown; reactions: unknown[]; replies: unknown[] };
+    newlyMentionedUserIds: string[];
+  }> {
     assertValidBody(input.body);
 
     const existing = await this.prisma.comment.findUnique({ where: { id } });
@@ -215,7 +252,7 @@ export class CommentService {
       throw new CommentForbiddenError();
     }
 
-    return this.prisma.comment.update({
+    const comment = (await this.prisma.comment.update({
       data: {
         body: input.body ?? undefined,
         bodyData: (input.bodyData ?? undefined) as Prisma.InputJsonValue | undefined,
@@ -223,10 +260,15 @@ export class CommentService {
       },
       include: COMMENT_INCLUDE,
       where: { id },
-    }) as unknown as Comment & {
+    })) as unknown as Comment & {
       author: unknown;
       reactions: unknown[];
       replies: unknown[];
+    };
+    const already = new Set(mentionedUserIds(existing));
+    return {
+      comment,
+      newlyMentionedUserIds: mentionedUserIds(comment).filter(id => !already.has(id)),
     };
   }
 

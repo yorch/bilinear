@@ -1,6 +1,7 @@
 import { isAccent } from '@/lib/accent';
 import { isLocale } from '@/lib/i18n';
 import type { PrismaClient, User } from '../../generated/prisma';
+import { normalizeEmail } from '../lib/email-address';
 import { env } from '../lib/env';
 import { MAX_LOGO_URL_LENGTH } from '../lib/limits';
 import { avatarKeyFromUrl } from './file.service';
@@ -23,7 +24,39 @@ export async function isFirstUser(client: Pick<PrismaClient, 'user'>): Promise<b
  * an org this filter admits but `checkSessionValidity` rejects would let a
  * user switch into a workspace that immediately drops them back out.
  */
-const ORG_USABLE_WHERE = { archivedAt: null, suspendedAt: null } as const;
+export const ORG_USABLE_WHERE = { archivedAt: null, suspendedAt: null } as const;
+
+/** "This org only admits SSO sessions" — see `ssoBlocksEntry` in middleware/auth.ts. */
+const ORG_SSO_ENFORCED_WHERE = {
+  samlConfiguration: { is: { enabled: true, ssoEnforced: true } },
+} as const;
+
+/** How the session was established. An access-token claim satisfies this as is. */
+export interface SessionScope {
+  impersonatorId?: string | null;
+  ssoOrgId?: string | null;
+}
+
+/**
+ * Memberships this kind of session may enter — the Prisma twin of
+ * `ssoBlocksEntry` (middleware/auth.ts); keep the two in step.
+ */
+function enterableWhere(session: SessionScope) {
+  if (session.ssoOrgId) {
+    return { organization: ORG_USABLE_WHERE, organizationId: session.ssoOrgId };
+  }
+  if (session.impersonatorId) {
+    return { organization: ORG_USABLE_WHERE };
+  }
+  return {
+    // Owners keep a way in that does not depend on the identity provider.
+    OR: [{ role: 'owner' as const }, { organization: { NOT: ORG_SSO_ENFORCED_WHERE } }],
+    organization: ORG_USABLE_WHERE,
+  };
+}
+
+/** How long after its account a sign-up's first code may be recorded. */
+const SIGN_UP_CODE_WINDOW_MS = 60_000;
 
 export class UserService {
   constructor(private prisma: PrismaClient) {}
@@ -33,7 +66,7 @@ export class UserService {
   }
 
   async findByEmail(email: string): Promise<User | null> {
-    return this.prisma.user.findUnique({ where: { email } });
+    return this.prisma.user.findUnique({ where: { email: normalizeEmail(email) } });
   }
 
   async findOrCreate(params: {
@@ -43,6 +76,7 @@ export class UserService {
     githubId?: string;
     avatarUrl?: string;
   }): Promise<User> {
+    const email = normalizeEmail(params.email);
     // Provider ids are stable while provider-side emails can change. Match by
     // provider id first so a returning OAuth user whose email changed still
     // lands on their existing account instead of falling through to a create
@@ -53,7 +87,7 @@ export class UserService {
     } else if (params.googleId) {
       existing = await this.prisma.user.findUnique({ where: { googleId: params.googleId } });
     }
-    existing ??= await this.prisma.user.findUnique({ where: { email: params.email } });
+    existing ??= await this.prisma.user.findUnique({ where: { email } });
 
     if (existing) {
       // Link the provider id on first OAuth sign-in to an existing account.
@@ -88,7 +122,7 @@ export class UserService {
         data: {
           avatarUrl: params.avatarUrl,
           displayName: params.name,
-          email: params.email,
+          email,
           githubId: params.githubId,
           googleId: params.googleId,
           initials,
@@ -97,6 +131,45 @@ export class UserService {
         },
       });
     });
+  }
+
+  /**
+   * Take over an account that exists only because someone typed its address into
+   * the sign-in form (`AuthService.sendMagicLink` has to store the code against
+   * a user), giving it `name`. Returns false, writing nothing, for any other.
+   *
+   * Never signed in: every completed sign-in leaves a refresh token, and token
+   * rows are never deleted. Its code dates from its creation, which tells it
+   * apart from someone a directory provisioned and then removed: that person
+   * must not be let back in just because their address was typed once.
+   */
+  async claimUnusedSignUp(userId: string, name: string): Promise<boolean> {
+    const user = await this.prisma.user.findUnique({
+      select: { createdAt: true },
+      where: { id: userId },
+    });
+    if (!user) {
+      return false;
+    }
+    const { count } = await this.prisma.user.updateMany({
+      data: { displayName: name, initials: deriveInitials(name), name },
+      where: {
+        active: true,
+        authTokens: {
+          none: { OR: [{ type: { not: 'magic_link' } }, { lastUsedAt: { not: null } }] },
+          some: {
+            createdAt: { lt: new Date(user.createdAt.getTime() + SIGN_UP_CODE_WINDOW_MS) },
+            type: 'magic_link',
+          },
+        },
+        githubId: null,
+        googleId: null,
+        id: userId,
+        isPlatformAdmin: false,
+        orgMemberships: { none: {} },
+      },
+    });
+    return count === 1;
   }
 
   /**
@@ -111,22 +184,27 @@ export class UserService {
    * only selector was "oldest membership, full stop". Filtering first means
    * login lands on a workspace that actually opens.
    *
-   * Returns null when the user has no usable membership at all; callers
-   * treat that as "send to onboarding".
+   * Orgs the session may not enter are skipped too: one that enforces SSO when
+   * the session did not come from it, and everything but the vouching org when
+   * it did.
+   *
+   * Returns null when the user has no such membership; callers treat that as
+   * "send to onboarding", after checking `findSsoGate`.
    */
-  async getOrganizationForUser(userId: string) {
+  async getOrganizationForUser(userId: string, session: SessionScope = {}) {
     const membership = await this.prisma.organizationMember.findFirst({
       include: { organization: true },
       orderBy: { createdAt: 'asc' },
-      where: { organization: ORG_USABLE_WHERE, userId },
+      where: { ...enterableWhere(session), userId },
     });
 
     return membership?.organization ?? null;
   }
 
   /**
-   * Every organization the user can currently sign into, with their role in
-   * each. Backs the workspace switcher and the `viewerOrganizations` query.
+   * Every usable organization the user belongs to, with their role in each —
+   * including ones that will ask for SSO on entry. Backs the workspace switcher
+   * and the `viewerOrganizations` query.
    *
    * Ordered by name so the switcher list is stable across reloads (creation
    * order is meaningless to the reader, and `updatedAt` would make entries
@@ -144,15 +222,50 @@ export class UserService {
 
   /**
    * The user's membership row for `orgId`, or null — including null when the
-   * org exists but is archived/suspended, so callers can't switch into (or
-   * stay in) a workspace that is locked. Used by the per-request membership
-   * re-check and by `organizationSwitch`.
+   * org exists but is archived/suspended, or when this kind of session may not
+   * enter it (see `enterableWhere`), so callers can't switch into (or stay in)
+   * a workspace that is locked to them. Omitting `session` means an ordinary,
+   * non-SSO one.
    */
-  async findUsableMembership(userId: string, orgId: string) {
+  async findUsableMembership(userId: string, orgId: string, session: SessionScope = {}) {
+    if (session.ssoOrgId && session.ssoOrgId !== orgId) {
+      return null;
+    }
     return this.prisma.organizationMember.findFirst({
       include: { organization: true },
-      where: { organization: ORG_USABLE_WHERE, organizationId: orgId, userId },
+      where: { ...enterableWhere(session), organizationId: orgId, userId },
     });
+  }
+
+  /**
+   * The workspace a non-SSO session is being kept out of by "Enforce SSO", if
+   * any — what turns a refusal into "sign in through your identity provider"
+   * instead of a dead end. With `orgId`, asks about that workspace only.
+   */
+  async findSsoGate(
+    userId: string,
+    orgId?: string,
+  ): Promise<{ id: string; urlKey: string } | null> {
+    const membership = await this.prisma.organizationMember.findFirst({
+      orderBy: { createdAt: 'asc' },
+      select: { organization: { select: { id: true, urlKey: true } } },
+      where: {
+        organization: { ...ORG_USABLE_WHERE, ...ORG_SSO_ENFORCED_WHERE },
+        ...(orgId ? { organizationId: orgId } : {}),
+        role: { not: 'owner' },
+        userId,
+      },
+    });
+    return membership?.organization ?? null;
+  }
+
+  /** Whether the user belongs to any org besides `orgId`. */
+  async belongsToOtherOrg(userId: string, orgId: string): Promise<boolean> {
+    const other = await this.prisma.organizationMember.findFirst({
+      select: { id: true },
+      where: { organizationId: { not: orgId }, userId },
+    });
+    return other !== null;
   }
 
   // Only write to the DB if lastSeen is stale (>5 min ago or null),

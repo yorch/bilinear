@@ -4,7 +4,7 @@ import type { CommandProps } from '@tiptap/core';
 import { mergeAttributes, Node } from '@tiptap/core';
 import type { NodeViewProps } from '@tiptap/react';
 import { NodeViewWrapper, ReactNodeViewRenderer } from '@tiptap/react';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { useTheme } from '@/hooks/use-theme';
 import { useTranslations } from '@/hooks/use-translations';
@@ -80,7 +80,7 @@ async function renderMermaid(code: string, id: string, theme: 'dark' | 'neutral'
   return svg;
 }
 
-function MermaidView({ node, updateAttributes, selected }: NodeViewProps) {
+function MermaidView({ editor, node, updateAttributes, selected }: NodeViewProps) {
   const t = useTranslations();
   const { resolvedTheme } = useTheme();
   const code = (node.attrs.code as string) ?? '';
@@ -120,6 +120,13 @@ function MermaidView({ node, updateAttributes, selected }: NodeViewProps) {
     };
   }, [code, diagramId, mermaidTheme]);
 
+  // The focused control is about to unmount; without handing focus back to the
+  // editor it falls to the page and the editor never sees itself being left.
+  const stopEditing = useCallback(() => {
+    setEditing(false);
+    editor.commands.focus();
+  }, [editor]);
+
   const startEditing = () => {
     setDraft(code);
     setEditing(true);
@@ -136,9 +143,9 @@ function MermaidView({ node, updateAttributes, selected }: NodeViewProps) {
   useEffect(() => {
     if (pendingCommit.current !== null && code === pendingCommit.current) {
       pendingCommit.current = null;
-      setEditing(false);
+      stopEditing();
     }
-  }, [code]);
+  }, [code, stopEditing]);
 
   const commit = () => {
     const source = draft;
@@ -146,7 +153,7 @@ function MermaidView({ node, updateAttributes, selected }: NodeViewProps) {
       return;
     }
     if (source === code) {
-      setEditing(false);
+      stopEditing();
       return;
     }
     pendingCommit.current = source;
@@ -161,7 +168,7 @@ function MermaidView({ node, updateAttributes, selected }: NodeViewProps) {
   const cancel = () => {
     setDraft(code);
     if (code) {
-      setEditing(false);
+      stopEditing();
     }
   };
 
@@ -192,11 +199,23 @@ function MermaidView({ node, updateAttributes, selected }: NodeViewProps) {
           </label>
           <div className="flex justify-end gap-2">
             {code && (
-              <Button onClick={cancel} size="xs" type="button" variant="ghost">
+              <Button
+                onClick={cancel}
+                onMouseDown={e => e.preventDefault()}
+                size="xs"
+                type="button"
+                variant="ghost"
+              >
                 {t('common.cancel')}
               </Button>
             )}
-            <Button disabled={!draft.trim()} onClick={commit} size="xs" type="button">
+            <Button
+              disabled={!draft.trim()}
+              onClick={commit}
+              onMouseDown={e => e.preventDefault()}
+              size="xs"
+              type="button"
+            >
               {t('editor.mermaid.done')}
             </Button>
           </div>

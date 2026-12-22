@@ -1,30 +1,47 @@
-import { requireAuth, requireOrgRole } from '../../middleware/auth';
+import {
+  refuseImpersonation,
+  requireAuth,
+  requireOrgAdmin,
+  requireOrgRole,
+  requireSessionAuth,
+} from '../../middleware/auth';
 import type { SamlConfigInput } from '../../services/saml.service';
 import type { GraphQLContext } from '../context';
 import { mapServiceError } from '../types/errors';
 
 const SAML_ERROR_MAP = {
-  BAD_USER_INPUT: ['SamlParseError', 'SamlNotConfiguredError', 'SamlNotEnabledError'],
+  BAD_USER_INPUT: [
+    'SamlInvalidConfigError',
+    'SamlParseError',
+    'SamlNotConfiguredError',
+    'SamlNotEnabledError',
+  ],
 } as const;
 
-async function requireSamlAdmin(
+/**
+ * Owners only. The identity provider decides who a sign-in is, so whoever can
+ * point it somewhere else can sign in as anyone in the workspace, owners
+ * included. Admins may read the configuration.
+ */
+function requireSamlOwner(
   ctx: GraphQLContext,
-): Promise<GraphQLContext & { orgId: string; userId: string }> {
+): asserts ctx is GraphQLContext & { orgId: string; userId: string } {
   requireAuth(ctx);
-  requireOrgRole(ctx, ['owner', 'admin']);
-  return ctx as GraphQLContext & { orgId: string; userId: string };
+  requireOrgRole(ctx, ['owner']);
+  refuseImpersonation(ctx);
+  requireSessionAuth(ctx);
 }
 
 export const samlResolvers = {
   Mutation: {
     samlConfigurationDelete: async (_parent: unknown, _args: unknown, ctx: GraphQLContext) => {
-      const auth = await requireSamlAdmin(ctx);
+      requireSamlOwner(ctx);
       try {
-        await ctx.services.saml.deleteConfig(auth.orgId);
+        await ctx.services.saml.deleteConfig(ctx.orgId);
         void ctx.services.auditLog.log({
           action: 'saml.disabled',
-          orgId: auth.orgId,
-          userId: auth.userId,
+          orgId: ctx.orgId,
+          userId: ctx.userId,
         });
         return { success: true };
       } catch (err) {
@@ -37,14 +54,14 @@ export const samlResolvers = {
       { input }: { input: SamlConfigInput },
       ctx: GraphQLContext,
     ) => {
-      const auth = await requireSamlAdmin(ctx);
+      requireSamlOwner(ctx);
       try {
-        const configuration = await ctx.services.saml.saveConfig(auth.orgId, auth.userId, input);
+        const configuration = await ctx.services.saml.saveConfig(ctx.orgId, ctx.userId, input);
         void ctx.services.auditLog.log({
           action: input.enabled ? 'saml.enabled' : 'saml.configured',
           metadata: { idpEntityId: input.idpEntityId, ssoEnforced: input.ssoEnforced },
-          orgId: auth.orgId,
-          userId: auth.userId,
+          orgId: ctx.orgId,
+          userId: ctx.userId,
         });
         return { configuration, success: true };
       } catch (err) {
@@ -55,8 +72,8 @@ export const samlResolvers = {
 
   Query: {
     samlConfiguration: async (_parent: unknown, _args: unknown, ctx: GraphQLContext) => {
-      const auth = await requireSamlAdmin(ctx);
-      return ctx.services.saml.getConfig(auth.orgId);
+      requireOrgAdmin(ctx);
+      return ctx.services.saml.getConfig(ctx.orgId);
     },
   },
 };

@@ -1,5 +1,6 @@
 import type { Locale as DateFnsLocale } from 'date-fns';
 import { differenceInCalendarDays, format, isToday } from 'date-fns';
+import { parseDate } from './date-parse';
 
 /**
  * Presentation only — deliberately carries no `label`. The display name of a
@@ -46,11 +47,13 @@ export function getDueDateColor(
   dueDate: string | null | undefined,
   stateType?: string | null,
 ): string {
-  if (!dueDate || stateType === 'completed' || stateType === 'canceled') {
+  // A due date is a calendar day, not an instant: `new Date('2026-10-23')` is
+  // UTC midnight, which is still the 22nd anywhere west of Greenwich.
+  const date = parseDate(dueDate);
+  if (!date || stateType === 'completed' || stateType === 'canceled') {
     return 'text-muted-foreground';
   }
 
-  const date = new Date(dueDate);
   const daysUntil = differenceInCalendarDays(date, new Date());
 
   // Four distinct urgency levels. The status-token migration briefly collapsed
@@ -73,10 +76,11 @@ export function formatDueDate(
   dueDate: string | null | undefined,
   dateFnsLocale?: DateFnsLocale,
 ): string {
-  if (!dueDate) {
+  const date = parseDate(dueDate);
+  if (!date) {
     return '';
   }
-  return format(new Date(dueDate), 'MMM d', dateFnsLocale ? { locale: dateFnsLocale } : undefined);
+  return format(date, 'MMM d', dateFnsLocale ? { locale: dateFnsLocale } : undefined);
 }
 
 /**

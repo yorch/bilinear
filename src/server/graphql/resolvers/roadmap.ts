@@ -1,13 +1,17 @@
 import { GraphQLError } from 'graphql';
-import { requireAuth } from '../../middleware/auth';
+import { requireAuth, requireOrgAdmin } from '../../middleware/auth';
 import type { RoadmapUpsertInput } from '../../services/roadmap.service';
-import {
-  RoadmapNotFoundError,
-  RoadmapPasswordError,
-  RoadmapSlugConflictError,
-  RoadmapSlugInvalidError,
-} from '../../services/roadmap.service';
+import { RoadmapNotFoundError, RoadmapPasswordError } from '../../services/roadmap.service';
 import type { GraphQLContext } from '../context';
+import { mapServiceError } from '../types/errors';
+
+const ROADMAP_UPSERT_ERRORS = {
+  BAD_USER_INPUT: [
+    'RoadmapPasswordTooLongError',
+    'RoadmapSlugConflictError',
+    'RoadmapSlugInvalidError',
+  ],
+} as const;
 
 export const roadmapResolvers = {
   Mutation: {
@@ -16,7 +20,9 @@ export const roadmapResolvers = {
       { id, visible }: { id: string; visible: boolean },
       ctx: GraphQLContext,
     ) => {
-      requireAuth(ctx);
+      // Publishes the project to an anonymous page, so the same bar as managing
+      // the roadmap itself.
+      requireOrgAdmin(ctx);
 
       const project = await ctx.services.project.findById(id);
       if (!project || project.organizationId !== ctx.orgId) {
@@ -40,14 +46,7 @@ export const roadmapResolvers = {
       { input }: { input: RoadmapUpsertInput },
       ctx: GraphQLContext,
     ) => {
-      requireAuth(ctx);
-
-      const role = await ctx.services.organization.getMemberRole(ctx.orgId, ctx.userId);
-      if (!role || !['admin', 'owner'].includes(role)) {
-        throw new GraphQLError('Only organization admins can manage the public roadmap', {
-          extensions: { code: 'FORBIDDEN' },
-        });
-      }
+      requireOrgAdmin(ctx);
 
       const urlKey = (await ctx.services.organization.getUrlKey(ctx.orgId)) ?? ctx.orgId;
 
@@ -62,12 +61,7 @@ export const roadmapResolvers = {
           success: true,
         };
       } catch (err) {
-        if (err instanceof RoadmapSlugConflictError || err instanceof RoadmapSlugInvalidError) {
-          throw new GraphQLError(err.message, {
-            extensions: { code: 'BAD_USER_INPUT' },
-          });
-        }
-        throw err;
+        mapServiceError(err, ROADMAP_UPSERT_ERRORS);
       }
     },
   },
@@ -88,9 +82,9 @@ export const roadmapResolvers = {
       ctx: GraphQLContext,
     ) => {
       // Public query — no requireAuth
-      const roadmap = await ctx.services.roadmap.findBySlug(slug);
+      const roadmap = await ctx.services.roadmap.findLiveBySlug(slug);
 
-      if (!roadmap?.enabled) {
+      if (!roadmap) {
         throw new GraphQLError('Roadmap not found', {
           extensions: { code: 'NOT_FOUND' },
         });

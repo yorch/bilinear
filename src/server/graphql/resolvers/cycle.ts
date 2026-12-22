@@ -244,6 +244,7 @@ export const cycleResolvers = {
       await requireTeamMemberNotGuest(ctx.prisma, existing.teamId, ctx.userId, ctx.orgId);
 
       try {
+        await ctx.services.cycle.topUpUpcomingCycles(ctx.orgId, existing.teamId);
         const result = await ctx.services.cycle.rollover(ctx.orgId, cycleId);
 
         // Broadcast cycle completion. Re-fetch the full row: the client's
@@ -268,6 +269,21 @@ export const cycleResolvers = {
             existing.teamId,
           )
           .catch(err => logger.error({ err }, 'webhook dispatch failed: cycle.completed'));
+
+        // Receiving carried-over work bumps the next cycle's `carryoverCount`.
+        const nextCycle =
+          result.nextCycleId && result.movedCount > 0
+            ? await ctx.services.cycle.findById(result.nextCycleId)
+            : null;
+        if (nextCycle) {
+          lastSync = await ctx.services.sync.createSyncAction(
+            ctx.orgId,
+            'U',
+            'Cycle',
+            nextCycle.id,
+            nextCycle,
+          );
+        }
 
         // Broadcast each moved issue so connected clients update their cycle view
         if (result.movedIssueIds.length > 0) {

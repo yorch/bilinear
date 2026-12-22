@@ -8,6 +8,7 @@ import {
   verifySignature,
   WebhookInvalidEventError,
   WebhookInvalidNameError,
+  WebhookInvalidTeamError,
   WebhookInvalidUrlError,
   WebhookNoEventsError,
   WebhookNotFoundError,
@@ -120,6 +121,28 @@ describe('WebhookService', () => {
           url: 'https://example.com/hook',
         }),
       ).rejects.toThrow(WebhookInvalidEventError);
+    });
+
+    it('rejects a team outside the workspace, on create and update', async () => {
+      prisma.team.findFirst.mockResolvedValue(null);
+      const teamId = 'other-org-team';
+      await expect(
+        service.create(TEST_ORG.id, TEST_USER.id, {
+          events: ['issue.created'],
+          name: 'x',
+          teamId,
+          url: 'https://93.184.216.34/hook',
+        }),
+      ).rejects.toThrow(WebhookInvalidTeamError);
+      await expect(service.update(TEST_ORG.id, TEST_WEBHOOK.id, { teamId })).rejects.toThrow(
+        WebhookInvalidTeamError,
+      );
+      expect(prisma.webhook.create).not.toHaveBeenCalled();
+      expect(prisma.webhook.updateMany).not.toHaveBeenCalled();
+      expect(prisma.team.findFirst).toHaveBeenCalledWith({
+        select: { id: true },
+        where: { id: teamId, organizationId: TEST_ORG.id },
+      });
     });
 
     it('rejects empty events list', async () => {
@@ -433,6 +456,37 @@ describe('WebhookService', () => {
       expect(prisma.webhook.findMany.mock.calls[0][0].where).toMatchObject({
         OR: [{ teamId: null }, { teamId: 'team-pub' }],
       });
+    });
+
+    it('leaves server-only columns out of the payload', async () => {
+      prisma.webhook.findMany.mockResolvedValue([TEST_WEBHOOK]);
+      prisma.webhookDelivery.createMany.mockResolvedValue({ count: 1 });
+      vi.spyOn(service, 'processDelivery').mockResolvedValue();
+
+      await service.dispatchEvent(TEST_ORG.id, 'issue.created', {
+        descriptionState: new Uint8Array(4),
+        id: 'issue-1',
+        movedFromTeamId: 'secret-team',
+      });
+
+      const { payload } = prisma.webhookDelivery.createMany.mock.calls[0][0].data[0];
+      expect(payload.data).toEqual({ id: 'issue-1' });
+    });
+
+    it('dispatchEvents looks subscribers up once per scope, not once per row', async () => {
+      prisma.webhook.findMany.mockResolvedValue([TEST_WEBHOOK]);
+      prisma.webhookDelivery.createMany.mockResolvedValue({ count: 50 });
+      vi.spyOn(service, 'processDelivery').mockResolvedValue();
+      const items = Array.from({ length: 50 }, (_, i) => ({
+        data: { id: `issue-${i}` },
+        teamId: 'team-1',
+      }));
+
+      await service.dispatchEvents(TEST_ORG.id, 'issue.updated', items);
+
+      expect(prisma.webhook.findMany).toHaveBeenCalledTimes(1);
+      expect(prisma.webhookDelivery.createMany).toHaveBeenCalledTimes(1);
+      expect(prisma.webhookDelivery.createMany.mock.calls[0][0].data).toHaveLength(50);
     });
 
     it('batches deliveries with createMany and fires processDelivery per row', async () => {

@@ -12,6 +12,7 @@ import { Button } from '@/components/ui/button';
 import { EmptyState } from '@/components/ui/empty-state';
 import { RowsSkeleton } from '@/components/ui/skeleton';
 import { useArchivedLoad } from '@/hooks/use-archived-load';
+import { useOrgRole } from '@/hooks/use-org-role';
 import { useTranslations } from '@/hooks/use-translations';
 import type { DBInitiative } from '@/lib/db';
 import { gqlMutate, gqlQuery } from '@/lib/graphql';
@@ -29,6 +30,7 @@ import { useStore } from '@/providers/store-provider';
 export const InitiativeArchivedView = observer(function InitiativeArchivedView() {
   const t = useTranslations();
   const { initiativeStore } = useStore();
+  const { canWriteContent } = useOrgRole();
   const [restoringIds, setRestoringIds] = useState<Set<string>>(new Set());
 
   const load = useArchivedLoad<DBInitiative>(
@@ -85,15 +87,17 @@ export const InitiativeArchivedView = observer(function InitiativeArchivedView()
         <li className="flex items-center gap-3 border-b border-border px-4 py-3" key={row.id}>
           <Flag className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
           <span className="min-w-0 flex-1 truncate text-sm text-foreground">{row.name}</span>
-          <Button
-            disabled={restoringIds.has(row.id)}
-            onClick={() => void restore(row)}
-            size="sm"
-            variant="outline"
-          >
-            <Undo2 className="h-3.5 w-3.5" />
-            {t('common.restore')}
-          </Button>
+          {canWriteContent && (
+            <Button
+              disabled={restoringIds.has(row.id)}
+              onClick={() => void restore(row)}
+              size="sm"
+              variant="outline"
+            >
+              <Undo2 className="h-3.5 w-3.5" />
+              {t('common.restore')}
+            </Button>
+          )}
         </li>
       ))}
     </ul>

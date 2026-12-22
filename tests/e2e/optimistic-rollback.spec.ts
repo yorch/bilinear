@@ -43,9 +43,11 @@ test.describe('Optimistic Update Rollback', () => {
 
     // Intercept ONLY the createIssue mutation; everything else falls through
     // so the bootstrap, sync, and the dialog itself keep working.
+    let rejected = 0;
     await page.route('**/api/graphql', async route => {
       const body = route.request().postData() ?? '';
       if (body.includes('issueCreate') || body.includes('createIssue')) {
+        rejected += 1;
         await route.fulfill({
           body: JSON.stringify({
             data: null,
@@ -70,6 +72,9 @@ test.describe('Optimistic Update Rollback', () => {
     // The optimistic phase may be too brief to assert on reliably (the queue
     // can resolve the rejection before Playwright's next tick), so skip
     // asserting "title appears" and go straight to the final-state check.
+
+    // Without this, a submit that silently did nothing would pass too.
+    await expect.poll(() => rejected).toBe(1);
 
     // Final state: the title must NOT remain in the list. The 200 + errors[]
     // response triggers the permanent-failure branch in TransactionQueue,
@@ -116,11 +121,13 @@ test.describe('Optimistic Update Rollback', () => {
 
     // Now intercept ONLY issueUpdate mutations whose body mentions stateId.
     // Other mutations (e.g. unrelated sync calls) keep working.
+    let rejected = 0;
     await page.route('**/api/graphql', async route => {
       const body = route.request().postData() ?? '';
       const isUpdateWithState =
         (body.includes('issueUpdate') || body.includes('updateIssue')) && body.includes('stateId');
       if (isUpdateWithState) {
+        rejected += 1;
         await route.fulfill({
           body: JSON.stringify({
             data: null,
@@ -150,6 +157,9 @@ test.describe('Optimistic Update Rollback', () => {
     // (REVIEW_BACKLOG §4.2) and these specs were not updated with them.
     await popover.getByRole('option', { name: new RegExp(`^${targetStateName}$`, 'i') }).click();
     await expect(popover).not.toBeVisible();
+
+    // The "rolled back" assertions below also hold if the change was never sent.
+    await expect.poll(() => rejected).toBe(1);
 
     // Final state: after the GraphQL `errors[]` response trips the permanent-
     // failure branch the snapshot is re-applied, so the row should NOT remain

@@ -1,6 +1,7 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { runInAction } from 'mobx';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { clearViewerTeamRoles, loadViewerTeamRoles } from '@/lib/viewer-team-roles';
 import { RootStore } from '@/stores/root-store';
 import { GlobalCreateIssueModal } from './global-create-issue-modal';
 
@@ -24,25 +25,68 @@ vi.mock('@/providers/store-provider', () => ({
   useStore: () => storeHolder.current,
 }));
 
+const route = vi.hoisted(() => ({ params: {} as { key?: string }, pathname: '/' }));
 vi.mock('next/navigation', () => ({
-  useParams: () => ({}),
-  usePathname: () => '/',
+  useParams: () => route.params,
+  usePathname: () => route.pathname,
 }));
 
+const createSpy = vi.hoisted(() => vi.fn());
 vi.mock('@/hooks/use-issue-create', () => ({
-  useIssueCreate: () => () => {},
+  useIssueCreate: () => createSpy,
 }));
+const gqlQuery = vi.hoisted(() => vi.fn());
+vi.mock('@/lib/graphql', () => ({ gql: () => new Promise(() => {}), gqlQuery }));
+vi.mock('@/components/editor/tiptap-editor.lazy', () => ({ TipTapEditor: () => null }));
+vi.mock('@/hooks/use-formatters', () => ({ useFormatters: () => ({ intlLocale: 'en-US' }) }));
+
+function signInAs(role: string) {
+  runInAction(() => {
+    storeHolder.current.userStore.upsertMany([{ id: 'me' } as never]);
+    storeHolder.current.userStore.setCurrentUserId('me');
+    storeHolder.current.organizationMemberStore.pool.set('m1', {
+      id: 'm1',
+      role,
+      userId: 'me',
+    } as never);
+  });
+}
 
 beforeEach(() => {
   storeHolder.current = new RootStore();
+  route.params = {};
+  route.pathname = '/';
+  createSpy.mockReset();
+  gqlQuery.mockReset().mockReturnValue(new Promise(() => {}));
+  clearViewerTeamRoles();
   runInAction(() => {
     storeHolder.current.teamStore.pool.clear();
     storeHolder.current.uiStore.closeCreateIssueModal();
     storeHolder.current.uiStore.closeCreateTeamModal();
   });
+  signInAs('admin');
 });
 
 describe('GlobalCreateIssueModal no-teams dialog', () => {
+  const signInAs = (role: string) =>
+    runInAction(() => {
+      const { organizationMemberStore, userStore } = storeHolder.current;
+      userStore.upsertMany([{ displayName: 'Me', id: 'me' } as never]);
+      userStore.setCurrentUserId('me');
+      organizationMemberStore.upsertMany([{ id: 'm', role, userId: 'me' } as never]);
+    });
+  beforeEach(() => signInAs('admin'));
+
+  it('sends a member to an admin instead of offering a create button that would fail', () => {
+    signInAs('member');
+    runInAction(() => {
+      storeHolder.current.uiStore.createIssueModalOpen = true;
+    });
+    render(<GlobalCreateIssueModal />);
+    expect(screen.getByText('layout.workspacePage.askAdmin')).toBeVisible();
+    expect(screen.queryByText('teams.newTeam')).toBeNull();
+  });
+
   it('renders no-teams dialog when createIssueModalOpen and no teams exist', () => {
     runInAction(() => {
       storeHolder.current.uiStore.createIssueModalOpen = true;
@@ -74,8 +118,131 @@ describe('GlobalCreateIssueModal no-teams dialog', () => {
     expect(storeHolder.current.uiStore.createTeamModalOpen).toBe(false);
   });
 
+  it('offers no team creation to someone who cannot create one', () => {
+    signInAs('member');
+    runInAction(() => {
+      storeHolder.current.uiStore.createIssueModalOpen = true;
+    });
+    render(<GlobalCreateIssueModal />);
+    expect(screen.getByText('layout.workspacePage.askAdmin')).toBeVisible();
+    expect(screen.queryByText('teams.newTeam')).toBeNull();
+  });
+
   it('returns null when modal is closed', () => {
     render(<GlobalCreateIssueModal />);
     expect(screen.queryByText('issueDetail.createModal.noTeamsTitle')).toBeNull();
+  });
+});
+
+describe('GlobalCreateIssueModal defaults', () => {
+  const state = (id: string, teamId: string, type: string, position: number) =>
+    ({ color: 'c', id, name: id, position, teamId, type }) as never;
+
+  beforeEach(() => {
+    const { cycleStore, labelStore, teamStore, uiStore, workflowStateStore } = storeHolder.current;
+    runInAction(() => {
+      teamStore.upsertMany([
+        {
+          createdAt: '1',
+          defaultIssueStateId: 'eng-todo',
+          id: 'eng',
+          issueEstimationType: 'fibonacci',
+          key: 'ENG',
+          name: 'Eng',
+          triageEnabled: true,
+        } as never,
+        {
+          createdAt: '2',
+          id: 'ops',
+          issueEstimationType: 'fibonacci',
+          key: 'OPS',
+          name: 'Ops',
+        } as never,
+      ]);
+      workflowStateStore.upsertMany([
+        state('eng-triage', 'eng', 'triage', 0),
+        state('eng-backlog', 'eng', 'backlog', 1),
+        state('eng-todo', 'eng', 'unstarted', 2),
+        state('ops-backlog', 'ops', 'backlog', 1),
+      ]);
+      labelStore.upsertMany([
+        { color: 'c', id: 'global', name: 'Global', teamId: null } as never,
+        { color: 'c', id: 'eng-only', name: 'EngOnly', teamId: 'eng' } as never,
+      ]);
+      cycleStore.upsertMany([
+        {
+          endsAt: '2020-01-02',
+          id: 'eng-cycle',
+          name: 'Eng sprint',
+          number: 1,
+          startsAt: '2020-01-01',
+          teamId: 'eng',
+        } as never,
+      ]);
+      uiStore.createIssueModalOpen = true;
+    });
+  });
+
+  const submit = async () => {
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'New' } });
+    await act(async () => {
+      fireEvent.submit(document.querySelector('form') as HTMLFormElement);
+    });
+    return createSpy.mock.calls[0]?.[0];
+  };
+
+  it("preselects the team's configured default status, not backlog and not triage", async () => {
+    render(<GlobalCreateIssueModal />);
+    expect(await submit()).toMatchObject({ stateId: 'eng-todo' });
+  });
+
+  const loadRoles = (memberships: Array<{ role: string; teamId: string }>) => {
+    gqlQuery.mockResolvedValueOnce(memberships);
+    return loadViewerTeamRoles(['eng', 'ops']);
+  };
+
+  it('offers only teams the viewer may create issues in', async () => {
+    // On ENG's page, but a guest there: the dialog has to fall back to OPS.
+    route.params = { key: 'ENG' };
+    await loadRoles([
+      { role: 'guest', teamId: 'eng' },
+      { role: 'member', teamId: 'ops' },
+    ]);
+    render(<GlobalCreateIssueModal />);
+    expect(await submit()).toMatchObject({ stateId: 'ops-backlog' });
+    expect(screen.queryByText('Eng')).toBeNull();
+  });
+
+  it('explains itself when the viewer cannot create issues in any team', async () => {
+    await loadRoles([{ role: 'guest', teamId: 'eng' }]);
+    render(<GlobalCreateIssueModal />);
+    expect(screen.getByText('issueDetail.createModal.noWritableTeamsDescription')).toBeVisible();
+    expect(screen.queryByRole('textbox')).toBeNull();
+  });
+
+  it('still creates into triage from the triage page', async () => {
+    route.params = { key: 'ENG' };
+    route.pathname = '/acme/team/ENG/triage';
+    render(<GlobalCreateIssueModal />);
+    expect(await submit()).toMatchObject({ stateId: 'eng-triage' });
+  });
+
+  it('drops the picks that belong to the old team when the team changes', async () => {
+    render(<GlobalCreateIssueModal />);
+    const pick = (trigger: string, option: string) => {
+      fireEvent.click(screen.getByTitle(trigger));
+      fireEvent.click(screen.getByText(option));
+    };
+    pick('properties.cycle.setCycle', 'Eng sprint');
+    fireEvent.click(screen.getByTitle('properties.label.noLabels'));
+    fireEvent.click(screen.getByText('Global'));
+    fireEvent.click(screen.getAllByText('EngOnly')[0] as HTMLElement);
+    pick('issueDetail.createModal.team', 'Ops');
+    expect(await submit()).toMatchObject({
+      cycleId: undefined,
+      estimate: undefined,
+      labelIds: ['global'],
+      stateId: 'ops-backlog',
+    });
   });
 });

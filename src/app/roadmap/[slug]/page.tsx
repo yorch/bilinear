@@ -5,10 +5,9 @@ import { cache } from 'react';
 import { PublicRoadmapView } from '@/components/roadmap/public-roadmap-view';
 import { getServerTranslations } from '@/lib/i18n/server';
 import { prisma } from '@/server/lib/prisma';
-import { ProjectService } from '@/server/services/project.service';
 import {
-  isRoadmapOrgLive,
   isRoadmapUnlockTokenValid,
+  RoadmapService,
   roadmapUnlockCookieName,
 } from '@/server/services/roadmap.service';
 
@@ -17,17 +16,15 @@ interface Props {
   searchParams: Promise<{ error?: string }>;
 }
 
-const getRoadmapBySlug = cache((slug: string) =>
-  prisma.publicRoadmap.findUnique({
-    include: { organization: { select: { archivedAt: true, suspendedAt: true } } },
-    where: { slug },
-  }),
-);
+const roadmapService = new RoadmapService(prisma);
+
+/** Shared by the metadata and the page, so a hidden roadmap's title stays hidden too. */
+const getRoadmapBySlug = cache((slug: string) => roadmapService.findLiveBySlug(slug));
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { slug } = await params;
   const roadmap = await getRoadmapBySlug(slug);
-  if (!roadmap || !isRoadmapOrgLive(roadmap.organization)) {
+  if (!roadmap) {
     const { t } = await getServerTranslations();
     return { title: t('meta.roadmapNotFound') };
   }
@@ -40,7 +37,7 @@ export default async function PublicRoadmapPage({ params, searchParams }: Props)
 
   const roadmap = await getRoadmapBySlug(slug);
 
-  if (!roadmap?.enabled || !isRoadmapOrgLive(roadmap.organization)) {
+  if (!roadmap) {
     notFound();
   }
 
@@ -54,57 +51,16 @@ export default async function PublicRoadmapPage({ params, searchParams }: Props)
       roadmap.passwordHash,
     );
   const requiresPassword = !unlocked;
-  const { organization: _org, ...publicRoadmap } = roadmap;
-  let projects: Array<{
-    color: string;
-    health: string | null;
-    icon: string | null;
-    id: string;
-    milestoneCount: number;
-    name: string;
-    progress: number;
-    statusName: string | null;
-    statusType: string;
-    targetDate: Date | null;
-  }> = [];
-
-  if (!requiresPassword) {
-    const rawProjects = await prisma.project.findMany({
-      include: { milestones: { where: { archivedAt: null } } },
-      where: {
-        archivedAt: null,
-        organizationId: roadmap.organizationId,
-        roadmapVisible: true,
-        trashed: false,
-      },
-    });
-
-    // Progress is computed from the issue set, never stored — `ProjectService`
-    // owns the rule and answers the whole list in two queries.
-    const progressById = await new ProjectService(prisma).getProgressBatch(
-      rawProjects.map(p => p.id),
-    );
-
-    projects = rawProjects.map(p => ({
-      color: p.color,
-      health: p.health,
-      icon: p.icon,
-      id: p.id,
-      milestoneCount: p.milestones.length,
-      name: p.name,
-      progress: progressById.get(p.id)?.progress ?? 0,
-      statusName: p.statusName,
-      statusType: p.statusType,
-      targetDate: p.targetDate,
-    }));
-  }
+  const projects = requiresPassword
+    ? []
+    : await roadmapService.getRoadmapProjects(roadmap.organizationId);
 
   return (
     <PublicRoadmapView
       passwordError={error === 'rate' ? 'rate' : error ? 'wrong' : false}
       projects={projects}
       requiresPassword={requiresPassword}
-      roadmap={{ ...publicRoadmap, passwordHash: null }}
+      roadmap={{ ...roadmap, passwordHash: null }}
     />
   );
 }

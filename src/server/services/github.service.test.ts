@@ -428,16 +428,20 @@ describe('GitHubService', () => {
       // issueUpdate uses), which re-validates the stateId transition and
       // checks the team's cascade flags inside its own transaction.
       prisma.issue.findUnique.mockResolvedValue({
-        canceledAt: null,
-        completedAt: null,
-        startedAt: null,
+        ...TEST_ISSUE,
         stateId: DEFAULT_WORKFLOW_STATES[2].id,
-        teamId: TEST_TEAM.id,
       });
       prisma.workflowState.findFirst.mockResolvedValue({
         teamId: TEST_TEAM.id,
         type: 'completed',
       });
+      prisma.notificationSubscription.findMany.mockResolvedValue([
+        { issueId: TEST_ISSUE.id, userId: TEST_USER.id },
+      ]);
+      prisma.organizationMember.findMany.mockResolvedValue([{ userId: TEST_USER.id }]);
+      prisma.team.findMany.mockResolvedValue([]);
+      prisma.teamMemberRole.findMany.mockResolvedValue([]);
+      prisma.automationRule.findMany.mockResolvedValue([]);
       prisma.team.findUnique.mockResolvedValue({
         autoCloseChildIssues: false,
         autoCloseParentIssues: false,
@@ -473,7 +477,7 @@ describe('GitHubService', () => {
             include: {
               workflowStates: {
                 orderBy: { position: 'asc' },
-                where: { type: 'completed' },
+                where: { archivedAt: null, type: 'completed' },
               },
             },
           },
@@ -509,6 +513,28 @@ describe('GitHubService', () => {
       });
       // ...and published to Redis after the (mocked) transaction commits.
       expect(redis.publish).toHaveBeenCalled();
+
+      // The merge has no actor, but is otherwise an ordinary state change:
+      // history, a notification for each subscriber, and automation rules.
+      const change = {
+        newValue: completedState.id,
+        oldValue: DEFAULT_WORKFLOW_STATES[2].id,
+      };
+      expect(prisma.issueActivity.createMany).toHaveBeenCalledWith({
+        data: [{ actorId: null, field: 'stateId', issueId: TEST_ISSUE.id, ...change }],
+      });
+      await vi.waitFor(() =>
+        expect(prisma.notification.createMany).toHaveBeenCalledWith({
+          data: [
+            expect.objectContaining({
+              actorId: null,
+              type: 'ISSUE_STATUS_CHANGED',
+              userId: TEST_USER.id,
+            }),
+          ],
+        }),
+      );
+      expect(prisma.automationRule.findMany).toHaveBeenCalledTimes(1);
 
       // The standard issue.updated webhook fires too.
       expect(prisma.webhook.findMany).toHaveBeenCalledWith(
@@ -553,13 +579,14 @@ describe('GitHubService', () => {
         .mockResolvedValueOnce({
           id: parentId,
           state: { type: 'started' },
+          teamId: TEST_TEAM.id,
         });
 
       prisma.workflowState.findFirst
         // stateId-belongs-to-team validation
-        .mockResolvedValueOnce({ teamId: TEST_TEAM.id, type: 'completed' })
-        // maybeCloseParentTx completed-state lookup
-        .mockResolvedValueOnce(completedState);
+        .mockResolvedValueOnce({ teamId: TEST_TEAM.id, type: 'completed' });
+      // maybeCloseParentTx completed-state lookup
+      prisma.workflowState.findMany.mockResolvedValue([completedState]);
 
       prisma.team.findUnique.mockResolvedValue({
         autoCloseChildIssues: false,

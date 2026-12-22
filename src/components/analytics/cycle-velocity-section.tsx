@@ -1,6 +1,7 @@
 'use client';
 
 import { useMemo, useState } from 'react';
+import { BarColumns } from '@/components/analytics/bar-columns';
 import { StatCard } from '@/components/analytics/stat-card';
 import { InlineRetry } from '@/components/shared/inline-retry';
 import { EmptyState } from '@/components/ui/empty-state';
@@ -70,39 +71,15 @@ interface VelocityBarChartProps {
 
 function VelocityBarChart({ data }: VelocityBarChartProps) {
   const t = useTranslations();
-  const max = Math.max(...data.map(d => d.value), 1);
-
   if (data.length === 0 || data.every(d => d.value === 0)) {
     return <EmptyState size="compact" title={t('analytics.velocity.noCompletedCycles')} />;
   }
 
   return (
-    <div className="flex h-36 items-end gap-2">
-      {data.map(item => {
-        const pct = max > 0 ? (item.value / max) * 100 : 0;
-        return (
-          <div className="flex flex-1 flex-col items-center gap-1" key={item.label}>
-            <span className="text-xs font-medium text-muted-foreground">
-              {item.value > 0 ? item.value : ''}
-            </span>
-            <div
-              className="w-full rounded-t transition-all"
-              style={{
-                backgroundColor: 'var(--chart-primary)',
-                height: `${Math.max(pct, item.value > 0 ? 4 : 0)}%`,
-                minHeight: item.value > 0 ? '4px' : '0',
-              }}
-            />
-            <span
-              className="max-w-full truncate text-[10px] text-muted-foreground"
-              title={item.label}
-            >
-              {item.label}
-            </span>
-          </div>
-        );
-      })}
-    </div>
+    <BarColumns
+      className="h-36"
+      columns={data.map(d => ({ key: d.label, label: d.label, value: d.value }))}
+    />
   );
 }
 

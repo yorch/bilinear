@@ -171,11 +171,43 @@ describe('LabelService', () => {
       }); // current label
       // Parent is root, capacity is full
       prisma.issueLabel.findFirst.mockResolvedValueOnce({ parentId: null });
-      prisma.issueLabel.count.mockResolvedValue(250);
+      prisma.issueLabel.count
+        .mockResolvedValueOnce(0) // children of the label being moved
+        .mockResolvedValueOnce(250);
 
       await expect(
         service.update(TEST_LABEL.id, TEST_ORG.id, { parentId: parentLabelId }),
       ).rejects.toThrow('Label groups are capped at');
+    });
+
+    it('refuses to make a label its own parent', async () => {
+      prisma.issueLabel.findUnique.mockResolvedValue({
+        organizationId: TEST_ORG.id,
+        parentId: null,
+      });
+      prisma.issueLabel.findFirst.mockResolvedValue({ parentId: null });
+      prisma.issueLabel.count.mockResolvedValue(0);
+
+      await expect(
+        service.update(TEST_LABEL.id, TEST_ORG.id, { parentId: TEST_LABEL.id }),
+      ).rejects.toThrow('one level deep');
+      expect(prisma.issueLabel.update).not.toHaveBeenCalled();
+    });
+
+    it('refuses to nest a group that still has labels in it', async () => {
+      prisma.issueLabel.findUnique.mockResolvedValue({
+        organizationId: TEST_ORG.id,
+        parentId: null,
+      });
+      prisma.issueLabel.findFirst.mockResolvedValue({ parentId: null });
+      prisma.issueLabel.count.mockResolvedValueOnce(2);
+
+      await expect(
+        service.update(TEST_LABEL.id, TEST_ORG.id, { parentId: 'another-group' }),
+      ).rejects.toThrow('one level deep');
+      expect(prisma.issueLabel.count).toHaveBeenCalledWith({
+        where: { archivedAt: null, parentId: TEST_LABEL.id },
+      });
     });
 
     it('rejects reparenting under a label from another org', async () => {

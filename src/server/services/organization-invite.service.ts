@@ -13,6 +13,7 @@ import { isValidEmail } from '../lib/email-address';
 import { env } from '../lib/env';
 import { childLogger } from '../lib/logger';
 import { ensureMembership } from '../lib/membership-sync';
+import { checkFixedWindow } from '../middleware/rate-limit';
 import { InvalidRoleError, type OrgRole, VALID_ROLES } from './organization.service';
 
 const INVITE_EXPIRY_DAYS_KEY = 'invite.expiryDays';
@@ -26,6 +27,13 @@ const MAX_PENDING_INVITES_KEY = 'invite.maxPending';
  * invitation endpoint into a mail relay.
  */
 export const MAX_PENDING_INVITES = numericSettingDefault(MAX_PENDING_INVITES_KEY);
+
+/**
+ * Invitation mails one org may send to one address per hour. Re-inviting
+ * replaces the pending row, so the pending cap alone never bites on a loop of
+ * re-invites to the same mailbox.
+ */
+const INVITES_PER_ADDRESS_PER_HOUR = 5;
 
 const log = childLogger({ module: 'service/organization-invite' });
 
@@ -61,6 +69,13 @@ export class TooManyInvitesError extends Error {
   constructor() {
     super(`An organization can have at most ${MAX_PENDING_INVITES} pending invitations`);
     this.name = 'TooManyInvitesError';
+  }
+}
+
+export class InviteRateLimitedError extends Error {
+  constructor() {
+    super('Too many invitations sent to that address. Try again later.');
+    this.name = 'InviteRateLimitedError';
   }
 }
 
@@ -179,6 +194,14 @@ export class OrganizationInviteService {
     if (pending >= maxPending) {
       throw new TooManyInvitesError();
     }
+    const { exceeded } = await checkFixedWindow(
+      `rl:invite:${params.orgId}:${email}`,
+      INVITES_PER_ADDRESS_PER_HOUR,
+      60 * 60,
+    );
+    if (exceeded) {
+      throw new InviteRateLimitedError();
+    }
 
     const token = crypto.randomBytes(32).toString('hex');
     const expiresAt = new Date(Date.now() + expiryDays * 24 * 60 * 60 * 1000);
@@ -210,6 +233,7 @@ export class OrganizationInviteService {
 
     try {
       await sendOrganizationInviteEmail({
+        expiryDays,
         inviterName: inviter?.displayName ?? inviter?.name ?? null,
         inviteUrl: this.inviteUrl(token),
         locale: inviter?.locale,
@@ -315,6 +339,34 @@ export class OrganizationInviteService {
       throw new InviteEmailMismatchError(invite.email);
     }
 
+    const { created, membership } = await this.claim(invite, userId);
+
+    // The organization comes from the row `findLiveByToken` already joined —
+    // returning only its id would force every caller into a second read.
+    return { created, membership, organization: invite.organization, role: invite.role };
+  }
+
+  /**
+   * The live invitation from `orgId` for an address, if any. For SSO sign-in,
+   * where the org's identity provider rather than the emailed link proves who
+   * is accepting.
+   */
+  async findLiveByEmail(orgId: string, email: string): Promise<OrganizationInvite | null> {
+    return this.prisma.organizationInvite.findFirst({
+      orderBy: { createdAt: 'desc' },
+      where: { ...livePendingWhere(), email: email.trim().toLowerCase(), organizationId: orgId },
+    });
+  }
+
+  /**
+   * Spend `invite` on `userId`: the atomic single-use claim, then the
+   * membership. The caller has already established that the user is who was
+   * invited.
+   */
+  async claim(
+    invite: Pick<OrganizationInvite, 'id' | 'organizationId' | 'role'>,
+    userId: string,
+  ): Promise<{ created: boolean; membership: OrganizationMember }> {
     const now = new Date();
     const claimed = await this.prisma.organizationInvite.updateMany({
       data: { acceptedAt: now, acceptedById: userId },
@@ -334,15 +386,6 @@ export class OrganizationInviteService {
     // another route in the meantime) and an invitation must not silently
     // demote an established member. `created` is what tells the caller
     // whether there is a join to broadcast.
-    const { created, membership } = await ensureMembership(
-      this.prisma,
-      invite.organizationId,
-      userId,
-      invite.role,
-    );
-
-    // The organization comes from the row `findLiveByToken` already joined —
-    // returning only its id would force every caller into a second read.
-    return { created, membership, organization: invite.organization, role: invite.role };
+    return ensureMembership(this.prisma, invite.organizationId, userId, invite.role);
   }
 }

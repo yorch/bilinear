@@ -250,6 +250,30 @@ export const SETTINGS: readonly SettingDefinition[] = [
     type: 'string',
     visibleTo: 'platform-admin',
   }),
+  // Every AI request is a paid completion on the platform's key, so these are
+  // a billing boundary like the plan-tier caps, not a workspace preference.
+  defineSetting({
+    bounds: { max: 100_000, min: 1 },
+    default: 60,
+    editableBy: 'platform-admin',
+    key: 'ai.maxRequestsPerUserPerHour',
+    labelKey: 'config.ai.maxRequestsPerUserPerHour',
+    scopes: ['platform', 'org'],
+    storage: 'db',
+    type: 'int',
+    visibleTo: 'org-admin',
+  }),
+  defineSetting({
+    bounds: { max: 1_000_000, min: 1 },
+    default: 600,
+    editableBy: 'platform-admin',
+    key: 'ai.maxRequestsPerOrgPerHour',
+    labelKey: 'config.ai.maxRequestsPerOrgPerHour',
+    scopes: ['platform', 'org'],
+    storage: 'db',
+    type: 'int',
+    visibleTo: 'org-admin',
+  }),
 
   // ── Logging ───────────────────────────────────────────────────────────────
   defineSetting({

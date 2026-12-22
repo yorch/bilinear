@@ -1,38 +1,40 @@
-import crypto from 'node:crypto';
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { safeRelativePath } from '@/lib/safe-path';
+import { ssoLoginPath, ssoTestResultPath } from '@/lib/sso-login';
 import { env } from '@/server/lib/env';
-import {
-  ACCESS_TOKEN_EXPIRY_SECONDS,
-  REFRESH_TOKEN_DAYS,
-  signAccessToken,
-  signRefreshToken,
-} from '@/server/lib/jwt';
 import { childLogger } from '@/server/lib/logger';
 import { prisma } from '@/server/lib/prisma';
 import { bindRequestContext, withRequestContext } from '@/server/lib/request-context';
 import {
+  ACCESS_TOKEN_MAX_AGE,
   getClientIp,
   REFRESH_TOKEN_MAX_AGE,
   setSessionCookie,
 } from '@/server/lib/request-security';
 import { AuditLogService } from '@/server/services/audit-log.service';
-import { SamlService } from '@/server/services/saml.service';
+import { AuthService } from '@/server/services/auth.service';
+import { SamlAccessDeniedError, SamlService } from '@/server/services/saml.service';
+import { UserService } from '@/server/services/user.service';
 
 const log = childLogger({ module: 'saml' });
 const samlService = new SamlService(prisma);
 const auditLogService = new AuditLogService(prisma);
-
-const ACCESS_TOKEN_MAX_AGE = ACCESS_TOKEN_EXPIRY_SECONDS; // 24h
+const authService = new AuthService(prisma, new UserService(prisma));
 
 /**
  * POST /api/auth/saml/callback
  *
  * Receives the SAML Response from the IdP (HTTP-POST binding).
- * Parses and validates the assertion, JIT-provisions the user if needed,
- * issues JWT access + refresh tokens, and sets httpOnly cookies before
- * redirecting to the workspace.
+ * Parses and validates the assertion, resolves it to a user this workspace may
+ * sign in, issues a session bound to the workspace, and sets httpOnly cookies
+ * before redirecting to it. Someone it may not sign in lands back on /login
+ * with an explanation.
+ *
+ * A test run (relay state `test`) stops after the validation: it reports
+ * whether the assertion would work and leaves the session, the accounts and the
+ * invitations alone. The relay state is the browser's to forge, which is fine:
+ * the flag only ever takes the sign-in away.
  */
 async function handlePost(req: NextRequest) {
   let samlResponse: string | null = null;
@@ -54,15 +56,18 @@ async function handlePost(req: NextRequest) {
   // Decode relay state to get org key and redirect target
   let orgKey: string;
   let redirectPath: string = '/';
+  let isTest = false;
 
   if (relayState) {
     try {
       const decoded = JSON.parse(Buffer.from(relayState, 'base64url').toString('utf8')) as {
         orgKey?: string;
         redirect?: string;
+        test?: boolean;
       };
       orgKey = decoded.orgKey ?? '';
       redirectPath = decoded.redirect ?? '/';
+      isTest = decoded.test === true;
     } catch {
       return NextResponse.json({ error: 'Invalid relay state' }, { status: 400 });
     }
@@ -78,7 +83,7 @@ async function handlePost(req: NextRequest) {
     where: { urlKey: orgKey },
   });
 
-  if (!org) {
+  if (!org || org.archivedAt || org.suspendedAt) {
     return NextResponse.json({ error: 'Organization not found' }, { status: 404 });
   }
   bindRequestContext({ orgId: org.id });
@@ -113,51 +118,43 @@ async function handlePost(req: NextRequest) {
     return NextResponse.json({ error: message }, { status: 400 });
   }
 
-  if (!config.jitProvisioning) {
-    // Without JIT, the user must already exist
-    const existing = await prisma.user.findUnique({ where: { email: claims.email } });
-    if (!existing) {
-      log.warn(
-        { email: claims.email, orgId: org.id },
-        'SSO login rejected — JIT disabled and user not found',
-      );
-      return NextResponse.json(
-        { error: 'User not found. Contact your administrator.' },
-        { status: 403 },
-      );
-    }
+  if (isTest) {
+    const member = await prisma.organizationMember.findFirst({
+      select: { id: true },
+      where: { organizationId: org.id, user: { active: true, email: claims.email } },
+    });
+    log.info({ isMember: member !== null, orgId: org.id }, 'SAML SSO test passed validation');
+    const reported = NextResponse.redirect(
+      `${appUrl}${ssoTestResultPath(org.urlKey, member ? 'member' : 'stranger')}`,
+      303,
+    );
+    reported.cookies.delete('saml_relay');
+    return reported;
   }
 
-  const { userId } = await samlService.jitProvisionUser(prisma, org.id, claims);
+  let userId: string;
+  try {
+    ({ userId } = await samlService.resolveSsoUser(org.id, claims, {
+      jitProvisioning: config.jitProvisioning,
+    }));
+  } catch (err) {
+    if (err instanceof SamlAccessDeniedError) {
+      // No email: it is PII, and the IdP's own log has the attempt.
+      log.warn({ orgId: org.id, reason: err.reason }, 'SSO login refused');
+      const denied = NextResponse.redirect(
+        `${appUrl}${ssoLoginPath({ org: orgKey, reason: 'denied' })}`,
+        303,
+      );
+      denied.cookies.delete('saml_relay');
+      return denied;
+    }
+    throw err;
+  }
   bindRequestContext({ userId });
 
-  // Issue JWT token pair (mirrors AuthService.issueTokenPair)
-  const tokenId = crypto.randomUUID();
-  const familyId = crypto.randomUUID();
-  const expiresAt = new Date(Date.now() + REFRESH_TOKEN_DAYS * 24 * 60 * 60 * 1000);
-
-  const [accessToken, refreshToken] = await Promise.all([
-    signAccessToken({ orgId: org.id, userId }),
-    signRefreshToken({ tokenId, userId }),
-  ]);
-
-  const tokenHash = crypto.createHash('sha256').update(refreshToken).digest('hex');
-
-  await prisma.authToken.create({
-    data: {
-      expiresAt,
-      familyId,
-      id: tokenId,
-      // Must match what AuthService.issueTokenPair stamps: refresh rows
-      // carry the org their session belongs to, and `refreshTokens` reads it
-      // back. Omitting it here would make an SSO session silently fall back
-      // to the user's default org on its first rotation.
-      organizationId: org.id,
-      tokenHash,
-      type: 'refresh',
-      userId,
-    },
-  });
+  // Bound to this org: its own admins control the identity provider, so the
+  // assertion is worth nothing anywhere else.
+  const { accessToken, refreshToken } = await authService.issueSsoSession(userId, org.id);
 
   log.info({ orgId: org.id, userId }, 'SAML SSO login successful');
 

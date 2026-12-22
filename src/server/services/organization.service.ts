@@ -63,6 +63,18 @@ function assertUsableUrlKey(urlKey: string): void {
   }
 }
 
+function assertUsableName(name: string): void {
+  if (name.trim().length === 0) {
+    throw new InvalidOrganizationNameError();
+  }
+  assertMaxLength(
+    name,
+    MAX_ORGANIZATION_NAME_LENGTH,
+    m => new InvalidOrganizationNameError(m),
+    'Organization name',
+  );
+}
+
 export class UrlKeyTakenError extends Error {
   constructor() {
     super('This URL key is already taken');
@@ -128,15 +140,7 @@ export class OrganizationService {
       assertUsableUrlKey(input.urlKey);
     }
     if (input.name !== undefined) {
-      if (input.name.trim().length === 0) {
-        throw new InvalidOrganizationNameError();
-      }
-      assertMaxLength(
-        input.name,
-        MAX_ORGANIZATION_NAME_LENGTH,
-        m => new InvalidOrganizationNameError(m),
-        'Organization name',
-      );
+      assertUsableName(input.name);
     }
     // `null` clears the logo and is valid; a string must be a bounded http(s)
     // URL. `data:` and `javascript:` are refused outright — nothing renders
@@ -212,6 +216,7 @@ export class OrganizationService {
    */
   async createWithOwner(userId: string, input: OrganizationCreateInput): Promise<Organization> {
     assertUsableUrlKey(input.urlKey);
+    assertUsableName(input.name);
 
     try {
       return await this.prisma.$transaction(async tx => {
@@ -388,6 +393,10 @@ export class OrganizationService {
       // Pending reminders are personal to a workspace the user is leaving; the
       // sweep also consumes any it races past without notifying.
       await tx.issueReminder.deleteMany({ where: { organizationId: orgId, userId } });
+      // Otherwise re-joining later would silently resume old subscriptions.
+      await tx.notificationSubscription.deleteMany({
+        where: { issue: { organizationId: orgId }, userId },
+      });
       return tx.organizationMember.delete({
         where: { organizationId_userId: { organizationId: orgId, userId } },
       });

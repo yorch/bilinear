@@ -1,6 +1,6 @@
 'use client';
 
-import { type FormEvent, useState } from 'react';
+import { type FormEvent, useEffect, useState } from 'react';
 import { fromDateInputValue, toDateInputValue } from '@/components/teams/team-settings-helpers';
 import { Input } from '@/components/ui/input';
 import { ModalDialog, ModalFooter, ModalHeader } from '@/components/ui/modal-dialog';
@@ -50,6 +50,20 @@ export function CreateCycleModal({
   const [endDate, setEndDate] = useState(initial.end);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState('');
+
+  // The dialog stays mounted while closed, so each open starts clean.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: reset on open only, not when the team's default duration syncs mid-edit
+  useEffect(() => {
+    if (!open) {
+      return;
+    }
+    const range = defaultCycleRange(defaultDurationWeeks);
+    setName('');
+    setDescription('');
+    setStartDate(range.start);
+    setEndDate(range.end);
+    setSubmitError('');
+  }, [open]);
 
   const rangeValid = isValidCycleRange(startDate, endDate);
   const canSubmit = rangeValid && !submitting;

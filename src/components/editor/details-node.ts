@@ -4,8 +4,8 @@ import { mergeAttributes, Node } from '@tiptap/core';
 declare module '@tiptap/core' {
   interface Commands<ReturnType> {
     details: {
-      /** Insert a collapsible `<details>` block with an editable summary. */
-      setDetails: () => ReturnType;
+      /** Insert a collapsible `<details>` block; `summary` is its initial, editable heading. */
+      setDetails: (summary: string) => ReturnType;
     };
   }
 }
@@ -35,12 +35,12 @@ export const Details = Node.create({
   addCommands() {
     return {
       setDetails:
-        () =>
+        (summary: string) =>
         ({ commands }: CommandProps) =>
           commands.insertContent({
             content: [
               {
-                content: [{ text: 'Summary', type: 'text' }],
+                content: [{ text: summary, type: 'text' }],
                 type: 'detailsSummary',
               },
               { type: 'paragraph' },

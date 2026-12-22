@@ -17,6 +17,7 @@ import { InitiativeUpdatesSection } from '@/components/initiatives/initiative-up
 import { FavoriteToggle } from '@/components/layouts/favorite-toggle';
 import { ConfirmDialog } from '@/components/shared/confirm-dialog';
 import { PromptDialog } from '@/components/shared/prompt-dialog';
+import { SyncErrorState } from '@/components/shared/sync-error-state';
 import { TabSwitcher, tabPanelProps } from '@/components/shared/tab-switcher';
 import { Button } from '@/components/ui/button';
 import { ColorDot } from '@/components/ui/color-dot';
@@ -28,6 +29,7 @@ import { PageSkeleton } from '@/components/ui/skeleton';
 import { UserAvatar } from '@/components/ui/user-avatar';
 import { useDocumentTitle } from '@/hooks/use-document-title';
 import { useFormatters } from '@/hooks/use-formatters';
+import { useOrgRole } from '@/hooks/use-org-role';
 import { useTranslations } from '@/hooks/use-translations';
 import type { DBInitiative } from '@/lib/db';
 import { gql, gqlMutate, gqlQuery } from '@/lib/graphql';
@@ -105,10 +107,17 @@ function useStatusLabels() {
   } as Record<string, string>;
 }
 
-function InitiativeRow({ depth = 0, initiative }: { depth?: number; initiative: DBInitiative }) {
+const InitiativeRow = observer(function InitiativeRow({
+  depth = 0,
+  initiative,
+}: {
+  depth?: number;
+  initiative: DBInitiative;
+}) {
   const t = useTranslations();
   const STATUS_LABELS = useStatusLabels();
   const { initiativeStore, projectStore, userStore } = useStore();
+  const { canWriteContent } = useOrgRole();
   const { workspace } = useParams<{ workspace: string }>();
   const router = useRouter();
   const { intlLocale } = useFormatters();
@@ -309,39 +318,43 @@ function InitiativeRow({ depth = 0, initiative }: { depth?: number; initiative: 
                 <ExternalLink className="h-3.5 w-3.5" />
                 {t('initiatives.row.open')}
               </button>
-              <button
-                className={cn(POPOVER_ITEM_CLASS, 'text-foreground-secondary')}
-                onClick={() => {
-                  close();
-                  setRenaming(true);
-                }}
-                type="button"
-              >
-                <Pencil className="h-3.5 w-3.5" />
-                {t('initiatives.row.rename')}
-              </button>
-              <button
-                className={cn(POPOVER_ITEM_CLASS, 'text-foreground-secondary')}
-                onClick={() => {
-                  close();
-                  setPendingAction('archive');
-                }}
-                type="button"
-              >
-                <Archive className="h-3.5 w-3.5" />
-                {t('initiatives.row.archive')}
-              </button>
-              <button
-                className={cn(POPOVER_ITEM_CLASS, 'text-danger-subtle-foreground')}
-                onClick={() => {
-                  close();
-                  setPendingAction('delete');
-                }}
-                type="button"
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-                {t('common.delete')}
-              </button>
+              {canWriteContent && (
+                <>
+                  <button
+                    className={cn(POPOVER_ITEM_CLASS, 'text-foreground-secondary')}
+                    onClick={() => {
+                      close();
+                      setRenaming(true);
+                    }}
+                    type="button"
+                  >
+                    <Pencil className="h-3.5 w-3.5" />
+                    {t('initiatives.row.rename')}
+                  </button>
+                  <button
+                    className={cn(POPOVER_ITEM_CLASS, 'text-foreground-secondary')}
+                    onClick={() => {
+                      close();
+                      setPendingAction('archive');
+                    }}
+                    type="button"
+                  >
+                    <Archive className="h-3.5 w-3.5" />
+                    {t('initiatives.row.archive')}
+                  </button>
+                  <button
+                    className={cn(POPOVER_ITEM_CLASS, 'text-danger-subtle-foreground')}
+                    onClick={() => {
+                      close();
+                      setPendingAction('delete');
+                    }}
+                    type="button"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    {t('common.delete')}
+                  </button>
+                </>
+              )}
             </>
           )}
         </SelectPopover>
@@ -382,11 +395,13 @@ function InitiativeRow({ depth = 0, initiative }: { depth?: number; initiative: 
             <span className="text-xs font-medium text-foreground-secondary">
               {t('initiatives.row.projects', { count: projects.length })}
             </span>
-            <Button onClick={() => setAdding(a => !a)} size="sm" type="button" variant="outline">
-              {adding ? t('common.cancel') : t('initiatives.row.addProject')}
-            </Button>
+            {canWriteContent && (
+              <Button onClick={() => setAdding(a => !a)} size="sm" type="button" variant="outline">
+                {adding ? t('common.cancel') : t('initiatives.row.addProject')}
+              </Button>
+            )}
           </div>
-          {adding ? (
+          {adding && canWriteContent ? (
             <div className="mb-2 max-h-40 overflow-y-auto rounded border border-border">
               {allProjects.length === 0 ? (
                 <div className="px-3 py-2 text-xs text-muted-foreground">
@@ -435,52 +450,56 @@ function InitiativeRow({ depth = 0, initiative }: { depth?: number; initiative: 
                       ? '—'
                       : `${Math.round(progressById[p.id] * 100)}%`}
                   </span>
-                  <button
-                    className={cn(
-                      'text-muted-foreground hover:text-danger-subtle-foreground',
-                      TOUCH_TARGET,
-                    )}
-                    onClick={async () => {
-                      const res = await gql(INITIATIVE_REMOVE_PROJECT_MUTATION, {
-                        initiativeId: initiative.id,
-                        projectId: p.id,
-                      });
-                      if (res.errors?.length) {
-                        toast.error(
-                          (res.errors[0] as { message?: string })?.message ??
-                            t('initiatives.row.removeProjectFailed'),
-                        );
-                      } else {
-                        toast.success(t('initiatives.row.removedProject', { name: p.name }));
-                      }
-                    }}
-                    title={t('initiatives.row.removeProjectTitle', { name: p.name })}
-                    type="button"
-                  >
-                    ×
-                  </button>
+                  {canWriteContent && (
+                    <button
+                      className={cn(
+                        'text-muted-foreground hover:text-danger-subtle-foreground',
+                        TOUCH_TARGET,
+                      )}
+                      onClick={async () => {
+                        const res = await gql(INITIATIVE_REMOVE_PROJECT_MUTATION, {
+                          initiativeId: initiative.id,
+                          projectId: p.id,
+                        });
+                        if (res.errors?.length) {
+                          toast.error(
+                            (res.errors[0] as { message?: string })?.message ??
+                              t('initiatives.row.removeProjectFailed'),
+                          );
+                        } else {
+                          toast.success(t('initiatives.row.removedProject', { name: p.name }));
+                        }
+                      }}
+                      title={t('initiatives.row.removeProjectTitle', { name: p.name })}
+                      type="button"
+                    >
+                      ×
+                    </button>
+                  )}
                 </div>
               ))}
             </div>
           )}
-          <div className="mt-3 flex gap-1">
-            {STATUS_ORDER.map(s => (
-              <button
-                aria-pressed={initiative.status === s}
-                className={cn(
-                  'rounded border border-border px-2 py-0.5 text-xs',
-                  initiative.status === s
-                    ? 'border-brand bg-brand-subtle text-brand-subtle-foreground'
-                    : 'border-border',
-                )}
-                key={s}
-                onClick={() => void handleStatusChange(s)}
-                type="button"
-              >
-                {STATUS_LABELS[s]}
-              </button>
-            ))}
-          </div>
+          {canWriteContent && (
+            <div className="mt-3 flex gap-1">
+              {STATUS_ORDER.map(s => (
+                <button
+                  aria-pressed={initiative.status === s}
+                  className={cn(
+                    'rounded border border-border px-2 py-0.5 text-xs',
+                    initiative.status === s
+                      ? 'border-brand bg-brand-subtle text-brand-subtle-foreground'
+                      : 'border-border',
+                  )}
+                  key={s}
+                  onClick={() => void handleStatusChange(s)}
+                  type="button"
+                >
+                  {STATUS_LABELS[s]}
+                </button>
+              ))}
+            </div>
+          )}
           <InitiativeUpdatesSection initiativeId={initiative.id} viewerId={viewerId} />
         </div>
       ) : null}
@@ -490,13 +509,14 @@ function InitiativeRow({ depth = 0, initiative }: { depth?: number; initiative: 
       ))}
     </div>
   );
-}
+});
 
 const InitiativesPage = observer(function InitiativesPage() {
   const t = useTranslations();
   useDocumentTitle(t('initiatives.page.title'));
   const STATUS_LABELS = useStatusLabels();
   const { initiativeStore, syncStore } = useStore();
+  const { canWriteContent } = useOrgRole();
   const [creating, setCreating] = useState(false);
   const [name, setName] = useState('');
   const [view, setView] = useState<'active' | 'archived'>('active');
@@ -535,26 +555,32 @@ const InitiativesPage = observer(function InitiativesPage() {
     return <PageSkeleton />;
   }
 
+  if (syncStore.status === 'error') {
+    return <SyncErrorState message={t('initiatives.page.failedToLoad')} />;
+  }
+
   return (
     <InitiativeHealthProvider>
       <div className="flex flex-1 flex-col overflow-hidden">
         <PageHeader
           actions={
-            <Button
-              onClick={() => setCreating(c => !c)}
-              size="sm"
-              type="button"
-              variant={creating ? 'outline' : 'default'}
-            >
-              {creating ? (
-                t('common.cancel')
-              ) : (
-                <>
-                  <Plus className="h-3.5 w-3.5" />
-                  {t('initiatives.page.newInitiative')}
-                </>
-              )}
-            </Button>
+            canWriteContent && (
+              <Button
+                onClick={() => setCreating(c => !c)}
+                size="sm"
+                type="button"
+                variant={creating ? 'outline' : 'default'}
+              >
+                {creating ? (
+                  t('common.cancel')
+                ) : (
+                  <>
+                    <Plus className="h-3.5 w-3.5" />
+                    {t('initiatives.page.newInitiative')}
+                  </>
+                )}
+              </Button>
+            )
           }
           count={rootInitiatives.length}
           title={t('initiatives.page.title')}
@@ -573,7 +599,7 @@ const InitiativesPage = observer(function InitiativesPage() {
           />
         </Toolbar>
 
-        {creating && view === 'active' ? (
+        {creating && canWriteContent && view === 'active' ? (
           <Toolbar>
             <Input
               className="flex-1"
@@ -602,10 +628,12 @@ const InitiativesPage = observer(function InitiativesPage() {
           ) : grouped.length === 0 ? (
             <EmptyState
               action={
-                <Button onClick={() => setCreating(true)} size="sm" type="button">
-                  <Plus className="h-3.5 w-3.5" />
-                  {t('initiatives.page.newInitiative')}
-                </Button>
+                canWriteContent && (
+                  <Button onClick={() => setCreating(true)} size="sm" type="button">
+                    <Plus className="h-3.5 w-3.5" />
+                    {t('initiatives.page.newInitiative')}
+                  </Button>
+                )
               }
               description={t('initiatives.page.emptyDescription')}
               icon={<Flag className="h-5 w-5" />}

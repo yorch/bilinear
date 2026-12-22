@@ -34,7 +34,7 @@ describe('IssueTemplateService', () => {
         TEST_USER.id,
       );
 
-      expect(result).toEqual(TEST_TEMPLATE);
+      expect(result).toEqual({ template: TEST_TEMPLATE, undefaulted: [] });
       expect(prisma.issueTemplate.create).toHaveBeenCalledWith({
         data: expect.objectContaining({
           creatorId: TEST_USER.id,
@@ -43,12 +43,14 @@ describe('IssueTemplateService', () => {
           teamId: TEST_TEAM.id,
         }),
       });
-      expect(prisma.issueTemplate.updateMany).not.toHaveBeenCalled();
+      expect(prisma.issueTemplate.update).not.toHaveBeenCalled();
     });
 
-    it('when isDefault=true, calls updateMany to unset other defaults first', async () => {
+    it('when isDefault=true, unsets the other defaults and returns them for broadcast', async () => {
       const defaultTemplate = { ...TEST_TEMPLATE, isDefault: true };
-      prisma.issueTemplate.updateMany.mockResolvedValue({ count: 1 });
+      const former = { ...TEST_TEMPLATE, id: 'former-default' };
+      prisma.issueTemplate.findMany.mockResolvedValue([{ id: former.id }]);
+      prisma.issueTemplate.update.mockResolvedValue(former);
       prisma.issueTemplate.create.mockResolvedValue(defaultTemplate);
 
       const result = await service.create(
@@ -56,10 +58,14 @@ describe('IssueTemplateService', () => {
         TEST_USER.id,
       );
 
-      expect(result).toEqual(defaultTemplate);
-      expect(prisma.issueTemplate.updateMany).toHaveBeenCalledWith({
-        data: { isDefault: false },
+      expect(result).toEqual({ template: defaultTemplate, undefaulted: [former] });
+      expect(prisma.issueTemplate.findMany).toHaveBeenCalledWith({
+        select: { id: true },
         where: { archivedAt: null, isDefault: true, teamId: TEST_TEAM.id },
+      });
+      expect(prisma.issueTemplate.update).toHaveBeenCalledWith({
+        data: { isDefault: false },
+        where: { id: former.id },
       });
       expect(prisma.issueTemplate.create).toHaveBeenCalledWith({
         data: expect.objectContaining({
@@ -86,7 +92,7 @@ describe('IssueTemplateService', () => {
         name: 'Bug Report Updated',
       });
 
-      expect(result).toEqual(updated);
+      expect(result).toEqual({ template: updated, undefaulted: [] });
       expect(prisma.issueTemplate.update).toHaveBeenCalledWith({
         data: {
           description: 'A template for bugs',

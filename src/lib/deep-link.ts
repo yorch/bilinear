@@ -18,11 +18,21 @@ export function loginRedirectPath(
   fallback: string,
   scope?: string,
 ) {
-  const safe = safeRelativePath(requestPath);
-  // Defence in depth: the path must live under the tree being rendered, so a
-  // forged header cannot point the post-login redirect at another tree.
-  const next = safe && (!scope || isUnder(safe, scope)) ? safe : fallback;
+  const next = safePathUnder(requestPath, scope) ?? fallback;
   return `/login?next=${encodeURIComponent(next)}`;
+}
+
+/**
+ * `requestPath` if it is a safe in-app path below `scope`, else null. Defence in
+ * depth: the path must live under the tree being rendered, so a forged header
+ * cannot point the post-login redirect at another tree.
+ */
+export function safePathUnder(
+  requestPath: string | null | undefined,
+  scope?: string,
+): string | null {
+  const safe = safeRelativePath(requestPath);
+  return safe && (!scope || isUnder(safe, scope)) ? safe : null;
 }
 
 /** True when `path` is `scope` itself or below it (segment-wise, query ignored). */

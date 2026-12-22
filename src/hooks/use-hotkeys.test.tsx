@@ -1,4 +1,4 @@
-import { act, renderHook } from '@testing-library/react';
+import { act, fireEvent, renderHook } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { isOverlayOpen, useChord, useHotkeys } from './use-hotkeys';
 
@@ -273,6 +273,28 @@ describe('chord vs single-key hotkeys', () => {
     expect(single).toHaveBeenCalledTimes(1);
   });
 
+  it('a plain i fires again after a chord abandoned by typing in a field', () => {
+    vi.useFakeTimers();
+    const single = vi.fn();
+    renderHook(() => useHotkeys('i', single));
+    renderHook(() => useChord('g', 'i', vi.fn()));
+    const input = document.createElement('input');
+    document.body.appendChild(input);
+
+    act(() => {
+      dispatchKeyDown({ key: 'g' });
+      dispatchKeyDown({ key: 'x' }, input);
+    });
+    act(() => {
+      vi.advanceTimersByTime(1100);
+    });
+    act(() => {
+      dispatchKeyDown({ key: 'i' });
+    });
+
+    expect(single).toHaveBeenCalledTimes(1);
+  });
+
   it('a plain i fires after an abandoned chord times out', () => {
     vi.useFakeTimers();
     const single = vi.fn();
@@ -340,5 +362,53 @@ describe('isOverlayOpen', () => {
     expect(isOverlayOpen()).toBe(true);
     document.body.innerHTML = '<button aria-haspopup="listbox" aria-expanded="false"></button>';
     expect(isOverlayOpen()).toBe(false);
+  });
+});
+
+describe('shortcuts while a modal dialog is open', () => {
+  afterEach(() => {
+    document.body.innerHTML = '';
+  });
+
+  it('ignores page shortcuts and chords from a focused dialog button', () => {
+    const archive = vi.fn();
+    const chord = vi.fn();
+    renderHook(() => useHotkeys('backspace', archive));
+    renderHook(() => useChord('g', 'i', chord));
+    document.body.innerHTML = '<dialog open><button id="cancel">x</button></dialog>';
+    const cancel = document.getElementById('cancel') as HTMLElement;
+    fireEvent.keyDown(cancel, { key: 'Backspace' });
+    fireEvent.keyDown(cancel, { key: 'g' });
+    fireEvent.keyDown(cancel, { key: 'i' });
+    expect(archive).not.toHaveBeenCalled();
+    expect(chord).not.toHaveBeenCalled();
+
+    document.body.innerHTML = '';
+    fireEvent.keyDown(window, { key: 'Backspace' });
+    expect(archive).toHaveBeenCalledTimes(1);
+  });
+
+  it('lets allowInInput and allowInDialog shortcuts through', () => {
+    const palette = vi.fn();
+    const help = vi.fn();
+    renderHook(() => useHotkeys('meta+k', palette, { allowInInput: true }));
+    renderHook(() => useHotkeys('?', help, { allowInDialog: true }));
+    document.body.innerHTML = '<dialog open></dialog>';
+    fireEvent.keyDown(window, { key: 'k', metaKey: true });
+    fireEvent.keyDown(window, { key: '?', shiftKey: true });
+    expect(palette).toHaveBeenCalledTimes(1);
+    expect(help).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps shortcuts live under a non-modal dialog unless they opt out', () => {
+    const subscribe = vi.fn();
+    const selectAll = vi.fn();
+    renderHook(() => useHotkeys('shift+s', subscribe));
+    renderHook(() => useHotkeys('x', selectAll, { skipUnderOverlay: true }));
+    document.body.innerHTML = '<div role="dialog"></div>';
+    fireEvent.keyDown(window, { key: 'S', shiftKey: true });
+    fireEvent.keyDown(window, { key: 'x' });
+    expect(subscribe).toHaveBeenCalledTimes(1);
+    expect(selectAll).not.toHaveBeenCalled();
   });
 });

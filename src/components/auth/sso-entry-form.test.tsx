@@ -63,4 +63,20 @@ describe('SsoEntry inside the sign-in form', () => {
     render(<LoginForm providers={providers} />);
     expect(screen.getByText('auth.sso.unavailable')).toBeTruthy();
   });
+
+  it('opens on the workspace that demanded SSO, with the reason, ahead of email', () => {
+    search.value = 'sso=required&org=acme';
+    render(<LoginForm providers={providers} />);
+    expect(screen.getByText('auth.sso.required')).toBeTruthy();
+    const key = screen.getByLabelText('auth.workspaceUrl') as HTMLInputElement;
+    expect(key.value).toBe('acme');
+    const email = screen.getByLabelText('auth.emailAddress');
+    expect(key.compareDocumentPosition(email) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it.each(['bound', 'denied'])('explains sso=%s', reason => {
+    search.value = `sso=${reason}`;
+    render(<LoginForm providers={providers} />);
+    expect(screen.getByText(`auth.sso.${reason}`)).toBeTruthy();
+  });
 });

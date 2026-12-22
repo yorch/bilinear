@@ -5,6 +5,7 @@ import { observer } from 'mobx-react-lite';
 import Image from 'next/image';
 import { useEffect, useState } from 'react';
 import { ConfirmDialog } from '@/components/shared/confirm-dialog';
+import { InlineRetry } from '@/components/shared/inline-retry';
 import { RoleSelect } from '@/components/shared/role-select';
 import { SectionHeader } from '@/components/shared/section-header';
 import { Badge } from '@/components/ui/badge';
@@ -79,6 +80,8 @@ export const MembersSection = observer(function MembersSection({ orgName }: Memb
   const [confirmingRemoval, setConfirmingRemoval] = useState<RemovalTarget | null>(null);
 
   const [invites, setInvites] = useState<PendingInvite[]>([]);
+  const [invitesFailed, setInvitesFailed] = useState(false);
+  const [invitesReloadKey, setInvitesReloadKey] = useState(0);
   const [inviteEmail, setInviteEmail] = useState('');
   const [inviteRole, setInviteRole] = useState<OrgRole>('member');
   const [inviting, setInviting] = useState(false);
@@ -121,11 +124,13 @@ export const MembersSection = observer(function MembersSection({ orgName }: Memb
   // Owner/admin-only, so it waits until the roster says the viewer can
   // manage — asking earlier would collect a guaranteed FORBIDDEN for
   // ordinary members and make a genuine failure unreadable.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: invitesReloadKey is the retry trigger
   useEffect(() => {
     if (!canManage) {
       return;
     }
     let cancelled = false;
+    setInvitesFailed(false);
     gqlQuery<PendingInvite[]>(ORGANIZATION_INVITES_QUERY, {}, 'organizationInvites')
       .then(rows => {
         if (!cancelled) {
@@ -133,13 +138,15 @@ export const MembersSection = observer(function MembersSection({ orgName }: Memb
         }
       })
       .catch(() => {
-        // Pending invitations stay empty; the roster and its actions are
-        // unaffected, and the invite form still works.
+        // The roster and the invite form are unaffected; only this list failed.
+        if (!cancelled) {
+          setInvitesFailed(true);
+        }
       });
     return () => {
       cancelled = true;
     };
-  }, [canManage]);
+  }, [canManage, invitesReloadKey]);
 
   // Synced users intersected with the roster: a User row can linger in the
   // store after removal (nothing deletes Users), so membership decides who is
@@ -335,6 +342,14 @@ export const MembersSection = observer(function MembersSection({ orgName }: Memb
                   : t('settings.workspace.inviteSend')}
               </Button>
             </form>
+
+            {invitesFailed && (
+              <InlineRetry
+                className="px-5 py-3"
+                message={t('settings.workspace.invitesLoadError')}
+                onRetry={() => setInvitesReloadKey(k => k + 1)}
+              />
+            )}
 
             {invites.length > 0 && (
               <div className="px-5 py-3">

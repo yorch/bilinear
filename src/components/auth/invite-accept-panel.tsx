@@ -5,7 +5,8 @@ import { useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { enterWorkspace } from '@/hooks/use-organization-switch';
 import { useTranslations } from '@/hooks/use-translations';
-import { gql, gqlQuery } from '@/lib/graphql';
+import { signOut } from '@/lib/auth-session';
+import { gqlQuery } from '@/lib/graphql';
 import { ORGANIZATION_INVITE_ACCEPT_MUTATION } from '@/lib/graphql-queries';
 import { createClientLogger } from '@/lib/logger';
 import { getErrorMessage } from '@/lib/utils';
@@ -27,6 +28,8 @@ interface InviteAcceptPanelProps {
   organizationName: string;
   role: string;
   token: string;
+  /** The viewer's session came from another workspace's SSO and can't accept. */
+  viewerBoundBySso?: boolean;
   /** Email of the signed-in viewer, or null when signed out. */
   viewerEmail: string | null;
 }
@@ -37,6 +40,7 @@ export function InviteAcceptPanel({
   organizationName,
   role,
   token,
+  viewerBoundBySso = false,
   viewerEmail,
 }: InviteAcceptPanelProps) {
   const t = useTranslations();
@@ -75,8 +79,7 @@ export function InviteAcceptPanel({
   async function handleSwitchAccount() {
     setSigningOut(true);
     try {
-      await gql('mutation { logout { success } }');
-      await fetch('/api/auth/session', { method: 'DELETE' });
+      await signOut();
     } catch (err) {
       log.error('Sign out failed', err);
     }
@@ -108,7 +111,7 @@ export function InviteAcceptPanel({
         {t('invite.invitedAs', { role: roleKey ? t(roleKey) : role })}
       </p>
 
-      {matches ? (
+      {matches && !viewerBoundBySso ? (
         <Button disabled={accepting} onClick={() => void handleAccept()}>
           {accepting ? t('invite.accepting') : t('invite.accept')}
         </Button>
@@ -116,7 +119,9 @@ export function InviteAcceptPanel({
         <div className="flex flex-col gap-3">
           <p className="text-sm text-muted-foreground" role="status">
             {viewerEmail
-              ? t('invite.wrongAccount', { current: viewerEmail, email: invitedEmail })
+              ? matches
+                ? t('invite.ssoSession', { email: invitedEmail })
+                : t('invite.wrongAccount', { current: viewerEmail, email: invitedEmail })
               : t('invite.signInPrompt', { email: invitedEmail })}
           </p>
           {/* `next` brings them back here after signing in, so the invitation

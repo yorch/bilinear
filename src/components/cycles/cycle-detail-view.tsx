@@ -5,6 +5,7 @@ import { observer } from 'mobx-react-lite';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { BarColumns } from '@/components/analytics/bar-columns';
 import { BurndownChart } from '@/components/cycles/burndown-chart';
 import { BurnupChart } from '@/components/cycles/burnup-chart';
 import { isValidCycleRange } from '@/components/cycles/create-cycle-modal';
@@ -23,7 +24,7 @@ import { useDocumentTitle } from '@/hooks/use-document-title';
 import { useFormatters } from '@/hooks/use-formatters';
 import { useRetryableFetch } from '@/hooks/use-retryable-fetch';
 import { useTranslations } from '@/hooks/use-translations';
-import { isActiveCycle } from '@/lib/cycle-utils';
+import { getCycleDisplayName, isActiveCycle } from '@/lib/cycle-utils';
 import { gql, gqlMutate, gqlQuery } from '@/lib/graphql';
 import {
   CYCLE_ARCHIVE_MUTATION,
@@ -35,10 +36,12 @@ import {
   CYCLE_UPDATE_MUTATION,
   CYCLE_VELOCITY_QUERY,
 } from '@/lib/graphql-queries';
+import { buildIssueHref } from '@/lib/issue-nav';
 import { sortIssuesByState } from '@/lib/planning-utils';
 import { toast } from '@/lib/toast';
 import { TransactionQueue } from '@/lib/transaction-queue';
 import { cn, getErrorMessage, TOUCH_TARGET, TOUCH_TARGET_SQUARE } from '@/lib/utils';
+import { isViewerTeamGuest } from '@/lib/viewer-team-roles';
 import { useStore } from '@/providers/store-provider';
 
 interface CycleDetailViewProps {
@@ -85,7 +88,7 @@ interface VelocityResult {
 }
 
 // ---------------------------------------------------------------------------
-// Velocity bar chart (CSS, same pattern as analytics page)
+// Velocity bar chart
 // ---------------------------------------------------------------------------
 
 interface VelocityBarChartProps {
@@ -94,8 +97,6 @@ interface VelocityBarChartProps {
 
 function VelocityBarChart({ cycles }: VelocityBarChartProps) {
   const t = useTranslations();
-  const max = Math.max(...cycles.map(c => c.completedIssues), 1);
-
   if (cycles.length === 0) {
     return (
       <p className="py-4 text-center text-xs text-muted-foreground">
@@ -105,31 +106,16 @@ function VelocityBarChart({ cycles }: VelocityBarChartProps) {
   }
 
   return (
-    <div className="mt-2 flex h-24 items-end gap-2 border-b border-border">
-      {cycles.map(c => {
-        const pct = max > 0 ? (c.completedIssues / max) * 100 : 0;
-        return (
-          <div className="flex max-w-12 flex-1 flex-col items-center gap-1" key={c.cycleId}>
-            <span className="text-[10px] font-medium text-muted-foreground">
-              {c.completedIssues > 0 ? c.completedIssues : ''}
-            </span>
-            <div
-              className="w-full rounded-t bg-brand"
-              style={{
-                height: `${Math.max(pct, c.completedIssues > 0 ? 4 : 0)}%`,
-                minHeight: c.completedIssues > 0 ? '4px' : '0',
-              }}
-            />
-            <span
-              className="max-w-full truncate text-[10px] text-muted-foreground"
-              title={t('cycles.defaultName', { number: c.cycleNumber })}
-            >
-              #{c.cycleNumber}
-            </span>
-          </div>
-        );
-      })}
-    </div>
+    <BarColumns
+      className="mt-2 h-24 border-b border-border"
+      columnClassName="max-w-12"
+      columns={cycles.map(c => ({
+        color: 'var(--brand)',
+        key: c.cycleId,
+        label: `#${c.cycleNumber}`,
+        value: c.completedIssues,
+      }))}
+    />
   );
 }
 
@@ -142,7 +128,7 @@ export const CycleDetailView = observer(function CycleDetailView({
   workspaceKey,
   teamKey,
 }: CycleDetailViewProps) {
-  const { cycleStore, issueStore, teamStore, workflowStateStore } = useStore();
+  const { cycleStore, issueStore, workflowStateStore } = useStore();
   const t = useTranslations();
   const { formatDate } = useFormatters();
   const router = useRouter();
@@ -151,7 +137,7 @@ export const CycleDetailView = observer(function CycleDetailView({
 
   const cycle = cycleStore.findById(cycleId);
 
-  useDocumentTitle(cycle ? cycle.name || t('cycles.defaultName', { number: cycle.number }) : null);
+  useDocumentTitle(cycle ? getCycleDisplayName(cycle, t) : null);
 
   const [editingName, setEditingName] = useState(false);
   const [nameValue, setNameValue] = useState('');
@@ -162,7 +148,9 @@ export const CycleDetailView = observer(function CycleDetailView({
   const [editingDates, setEditingDates] = useState(false);
   const [startValue, setStartValue] = useState('');
   const [endValue, setEndValue] = useState('');
-  const [confirmAction, setConfirmAction] = useState<'archive' | 'delete' | null>(null);
+  const [confirmAction, setConfirmAction] = useState<'archive' | 'delete' | 'rollover' | null>(
+    null,
+  );
   const [acting, setActing] = useState(false);
 
   // Rollover state
@@ -194,25 +182,32 @@ export const CycleDetailView = observer(function CycleDetailView({
   // that pool holds only the issues this client happens to have, and a guest
   // is scoped to issues they created or are assigned — so one owned issue in
   // a 50-issue cycle used to render as 100%.
-  const { data: serverProgress } = useRetryableFetch<ServerProgress | null>(
+  const {
+    data: serverProgress,
+    error: progressError,
+    refetch: fetchProgress,
+  } = useRetryableFetch<ServerProgress | null>(
     () => gqlQuery<ServerProgress | null>(CYCLE_PROGRESS_QUERY, { id: cycleId }, 'cycle'),
     [cycleId],
     null,
   );
 
-  // Scope / carryover metrics
+  // Scope / carryover metrics, which the server refuses to team guests
+  const isTeamGuest = !!cycle && isViewerTeamGuest(cycle.teamId);
   const {
     data: scopeMetrics,
     error: scopeMetricsError,
     refetch: fetchScopeMetrics,
   } = useRetryableFetch<ScopeMetrics | null>(
     () =>
-      gqlQuery<ScopeMetrics | null>(
-        CYCLE_SCOPE_METRICS_QUERY,
-        { cycleId },
-        'analyticsCycleScopeMetrics',
-      ),
-    [cycleId],
+      isTeamGuest
+        ? Promise.resolve(null)
+        : gqlQuery<ScopeMetrics | null>(
+            CYCLE_SCOPE_METRICS_QUERY,
+            { cycleId },
+            'analyticsCycleScopeMetrics',
+          ),
+    [cycleId, isTeamGuest],
     null,
   );
 
@@ -236,9 +231,16 @@ export const CycleDetailView = observer(function CycleDetailView({
     null,
   );
 
+  // These are server snapshots, so anything that moves issues re-reads them.
+  const refetchDerived = useCallback(() => {
+    fetchProgress({ silent: true });
+    fetchScopeMetrics({ silent: true });
+    fetchBurndown({ silent: true });
+  }, [fetchProgress, fetchScopeMetrics, fetchBurndown]);
+
   const handleRemoveIssue = useCallback(
     (issueId: string) => {
-      const snapshot = issueStore.findById(issueId);
+      const previousCycleId = issueStore.findById(issueId)?.cycleId;
       issueStore.optimisticUpdate(issueId, { cycleId: null });
       txQueue.enqueue(
         `mutation CycleRemoveIssue($issueId: ID!) {
@@ -247,15 +249,15 @@ export const CycleDetailView = observer(function CycleDetailView({
         { issueId },
         {
           onError: () => {
-            if (snapshot) {
-              issueStore.optimisticUpdate(issueId, snapshot);
-            }
+            // Only the patched field: a concurrent sync change must survive.
+            issueStore.optimisticUpdate(issueId, { cycleId: previousCycleId });
             toast.error(t('cycles.detail.removeIssueError'));
           },
+          onSuccess: refetchDerived,
         },
       );
     },
-    [issueStore, txQueue, t],
+    [issueStore, txQueue, t, refetchDerived],
   );
 
   const handleRollover = useCallback(async () => {
@@ -277,6 +279,7 @@ export const CycleDetailView = observer(function CycleDetailView({
           }
         | undefined;
       if (payload?.success) {
+        refetchDerived();
         if (payload.nextCycleId) {
           toast.success(t('cycles.detail.rolledOver', { count: payload.movedCount }));
         } else {
@@ -288,7 +291,7 @@ export const CycleDetailView = observer(function CycleDetailView({
     } finally {
       setRollingOver(false);
     }
-  }, [cycleId, rollingOver, t]);
+  }, [cycleId, rollingOver, t, refetchDerived]);
 
   if (!cycle) {
     return (
@@ -331,20 +334,29 @@ export const CycleDetailView = observer(function CycleDetailView({
       ? 'bg-info-subtle text-info-subtle-foreground'
       : 'bg-muted text-muted-foreground';
 
-  const displayName = cycle.name || t('cycles.defaultName', { number: cycle.number });
+  const displayName = getCycleDisplayName(cycle, t);
   const listHref = `/${workspaceKey}/team/${teamKey}/cycles`;
 
   /** Optimistic patch + queued mutation, rolled back with a toast on failure. */
-  const patchCycle = (patch: Partial<typeof cycle>, errorKey: string) => {
-    const snapshot = { ...cycle };
+  const patchCycle = (patch: Partial<typeof cycle>, errorKey: string, successKey?: string) => {
+    // Snapshot only the patched keys, so a rollback cannot discard a concurrent
+    // sync change to another field.
+    const previous = Object.fromEntries(
+      (Object.keys(patch) as Array<keyof typeof cycle>).map(key => [key, cycle[key]]),
+    ) as Partial<typeof cycle>;
     cycleStore.optimisticUpdate(cycle.id, patch);
     txQueue.enqueue(
       CYCLE_UPDATE_MUTATION,
       { id: cycle.id, input: patch },
       {
         onError: () => {
-          cycleStore.optimisticUpdate(cycle.id, snapshot);
+          cycleStore.optimisticUpdate(cycle.id, previous);
           toast.error(t(errorKey));
+        },
+        onSuccess: () => {
+          if (successKey) {
+            toast.success(t(successKey));
+          }
         },
       },
     );
@@ -365,8 +377,11 @@ export const CycleDetailView = observer(function CycleDetailView({
     if (trimmed === (cycle.description ?? '')) {
       return;
     }
-    patchCycle({ description: trimmed || null }, 'cycles.detail.updateDescriptionError');
-    toast.success(t('cycles.detail.descriptionSaved'));
+    patchCycle(
+      { description: trimmed || null },
+      'cycles.detail.updateDescriptionError',
+      'cycles.detail.descriptionSaved',
+    );
   };
 
   const datesValid = isValidCycleRange(startValue, endValue);
@@ -381,8 +396,7 @@ export const CycleDetailView = observer(function CycleDetailView({
     if (!startsAt || !endsAt || (startsAt === cycle.startsAt && endsAt === cycle.endsAt)) {
       return;
     }
-    patchCycle({ endsAt, startsAt }, 'cycles.detail.updateDatesError');
-    toast.success(t('cycles.detail.datesSaved'));
+    patchCycle({ endsAt, startsAt }, 'cycles.detail.updateDatesError', 'cycles.detail.datesSaved');
   };
 
   const handleArchive = async () => {
@@ -431,7 +445,7 @@ export const CycleDetailView = observer(function CycleDetailView({
                 aria-label={t('cycles.detail.rollOver')}
                 className="max-sm:hidden"
                 disabled={rollingOver}
-                onClick={handleRollover}
+                onClick={() => setConfirmAction('rollover')}
                 size="sm"
                 type="button"
                 variant="outline"
@@ -463,7 +477,7 @@ export const CycleDetailView = observer(function CycleDetailView({
                       disabled={rollingOver}
                       onClick={() => {
                         close();
-                        void handleRollover();
+                        setConfirmAction('rollover');
                       }}
                       type="button"
                     >
@@ -543,6 +557,24 @@ export const CycleDetailView = observer(function CycleDetailView({
         }
       />
 
+      <ConfirmDialog
+        confirmLabel={t('cycles.detail.rollOver')}
+        message={
+          serverProgress
+            ? t('cycles.detail.rolloverConfirm', {
+                count: scopeCount - completedCount,
+                name: displayName,
+              })
+            : t('cycles.detail.rolloverConfirmUnknown', { name: displayName })
+        }
+        onCancel={() => setConfirmAction(null)}
+        onConfirm={() => {
+          setConfirmAction(null);
+          void handleRollover();
+        }}
+        open={confirmAction === 'rollover'}
+        title={t('cycles.detail.rollOver')}
+      />
       <ConfirmDialog
         confirmLabel={t('cycles.detail.archive')}
         message={t('cycles.detail.archiveConfirm', { name: displayName })}
@@ -657,14 +689,23 @@ export const CycleDetailView = observer(function CycleDetailView({
                 {t('cycles.detail.progress')}
               </span>
               <span className="text-xs tabular-nums text-muted-foreground">
-                {t('cycles.detail.progressCount', {
-                  completed: completedCount,
-                  progress,
-                  total: scopeCount,
-                })}
+                {serverProgress
+                  ? t('cycles.detail.progressCount', {
+                      completed: completedCount,
+                      progress,
+                      total: scopeCount,
+                    })
+                  : '—'}
               </span>
             </div>
             <ProgressBar className="mt-2 h-2" value={progress} />
+            {progressError && (
+              <InlineRetry
+                className="pb-0"
+                message={t('common.somethingWentWrong')}
+                onRetry={() => fetchProgress()}
+              />
+            )}
           </div>
 
           {/* Scope creep / carryover metrics */}
@@ -813,7 +854,6 @@ export const CycleDetailView = observer(function CycleDetailView({
                 </p>
               ) : (
                 cycleIssues.map(issue => {
-                  const team = teamStore.findById(issue.teamId);
                   return (
                     <div
                       className="group flex items-center gap-3 rounded-md px-3 py-2 text-sm transition-colors hover:bg-accent"
@@ -825,13 +865,20 @@ export const CycleDetailView = observer(function CycleDetailView({
                       </span>
                       <Link
                         className="min-w-0 flex-1 truncate text-foreground hover:text-brand"
-                        href={`/${workspaceKey}/team/${team?.key ?? teamKey}`}
+                        href={buildIssueHref(workspaceKey, issue.id, {
+                          label: displayName,
+                          path: `${listHref}/${cycle.id}`,
+                        })}
                       >
                         {issue.title}
                       </Link>
                       <IssueTrailing issue={issue} />
                       <button
-                        className="hidden rounded px-1.5 py-0.5 text-[10px] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground-secondary group-hover:block"
+                        className={cn(
+                          // Faded, not `hidden`: it must stay in the tab order and on touch.
+                          'rounded px-1.5 py-0.5 text-[10px] text-muted-foreground opacity-0 transition-opacity hover:bg-muted hover:text-foreground-secondary focus-visible:opacity-100 group-hover:opacity-100 max-md:opacity-100',
+                          TOUCH_TARGET,
+                        )}
                         onClick={() => handleRemoveIssue(issue.id)}
                         title={t('cycles.detail.removeFromCycle')}
                         type="button"

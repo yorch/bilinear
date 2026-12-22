@@ -37,7 +37,7 @@ export { DELTA_PAGE_SIZE };
  * why a user-scope configuration write is not broadcast at all — see
  * `propagate` in resolvers/setting.ts and docs/CONFIG_ASSESSMENT.md §4.3.
  */
-const SYNC_PAYLOAD_OMITTED_FIELDS: Record<string, readonly string[]> = {
+export const SYNC_PAYLOAD_OMITTED_FIELDS: Record<string, readonly string[]> = {
   Document: ['contentState'],
   Issue: ['descriptionState'],
 };
@@ -437,7 +437,7 @@ export class SyncService {
    *
    * - `hiddenTeamIds` (private teams the caller is not a member of): nothing
    *   team-scoped from those teams is returned — not the team row, its
-   *   workflow states, cycles, templates, views or documents, and no issue
+   *   workflow states, cycles, templates, labels, views or documents, and no issue
    *   or issue-derived row. Before this existed the bootstrap shipped every
    *   private team's issues to every org member, so the per-issue
    *   `requireTeamMember` check in `Query.issue` was guarding rows that were
@@ -483,6 +483,15 @@ export class SyncService {
     const teamVisibleOrWorkspace = hiddenTeamClause
       ? { OR: [{ teamId: null }, hiddenTeamClause] }
       : {};
+    // Deleting a team archives or re-homes its issues, after which nothing can
+    // show its states, cycles, templates, labels, views or field definitions;
+    // clients drop them on the team's delete action. Documents are the exception:
+    // they stay listed under the workspace and their project.
+    const onLiveTeam = {
+      team: { archivedAt: null, organizationId: orgId },
+      ...(hiddenTeamClause ?? {}),
+    };
+    const onLiveTeamOrWorkspace = { OR: [{ teamId: null }, onLiveTeam] };
 
     // Take the cursor BEFORE the (non-atomic, individually-snapshotted) entity
     // reads below — never inside their `Promise.all`. Under READ COMMITTED each
@@ -562,10 +571,10 @@ export class SyncService {
         }),
       }),
       this.prisma.workflowState.findMany({
-        where: { archivedAt: null, team: { organizationId: orgId }, ...(hiddenTeamClause ?? {}) },
+        where: { archivedAt: null, ...onLiveTeam },
       }),
       this.prisma.issueLabel.findMany({
-        where: { archivedAt: null, organizationId: orgId },
+        where: { archivedAt: null, organizationId: orgId, ...onLiveTeamOrWorkspace },
       }),
       this.prisma.issueLabelAssignment.findMany({
         where: {
@@ -577,7 +586,7 @@ export class SyncService {
         },
       }),
       this.prisma.cycle.findMany({
-        where: { archivedAt: null, organizationId: orgId, ...(hiddenTeamClause ?? {}) },
+        where: { archivedAt: null, organizationId: orgId, ...onLiveTeam },
       }),
       this.prisma.document.findMany({
         // contentState is the analogous YJS blob for documents — same
@@ -612,12 +621,12 @@ export class SyncService {
       }),
       this.prisma.customView.findMany({
         // An unshared view is its creator's alone. `AND`, not a top-level `OR`:
-        // `teamVisibleOrWorkspace` may already carry one.
+        // `onLiveTeamOrWorkspace` already carries one.
         where: {
           AND: [{ OR: [{ shared: true }, { creatorId: userId }] }],
           archivedAt: null,
           organizationId: orgId,
-          ...teamVisibleOrWorkspace,
+          ...onLiveTeamOrWorkspace,
         },
       }),
       this.prisma.issueRelation.findMany({
@@ -638,14 +647,14 @@ export class SyncService {
         },
       }),
       this.prisma.issueTemplate.findMany({
-        where: { archivedAt: null, team: { organizationId: orgId }, ...(hiddenTeamClause ?? {}) },
+        where: { archivedAt: null, ...onLiveTeam },
       }),
       this.prisma.customFieldDefinition.findMany({
         // Include workspace-scoped definitions (team_id IS NULL) alongside
         // team-scoped ones. organization_id is denormalised onto every row
         // (NOT NULL since the 2026-05-21 migration), so the workspace tenant
         // filter is a single column lookup.
-        where: { archivedAt: null, organizationId: orgId, ...teamVisibleOrWorkspace },
+        where: { archivedAt: null, organizationId: orgId, ...onLiveTeamOrWorkspace },
       }),
       this.prisma.customFieldValue.findMany({
         where: {
@@ -828,7 +837,7 @@ export class SyncService {
    * guest role somewhere, or a private team the caller is not on — the
    * returned page is post-filtered via `filterVisibleActions` so the caller
    * never receives a SyncAction for a row they can't read through the
-   * regular queries. Undefined or unrestricted means no filtering. NOTE:
+   * regular queries. NOTE:
    * filtering happens AFTER the `limit`/`hasMore` page slice, so a heavily
    * filtered page can come back smaller than `limit` even when `hasMore` is
    * true — callers already paginate by resubmitting with the last cursor,
@@ -837,9 +846,9 @@ export class SyncService {
   async getDeltaSyncActions(
     orgId: string,
     fromCursor: DeltaCursor,
-    toCursor?: DeltaCursor,
-    limit = DELTA_PAGE_SIZE,
-    visibility?: SyncVisibility,
+    toCursor: DeltaCursor | undefined,
+    limit: number,
+    visibility: SyncVisibility,
   ): Promise<{
     actions: SyncActionRow[];
     hasMore: boolean;
@@ -903,17 +912,8 @@ export class SyncService {
     const last = page[page.length - 1];
     const nextCursor = last ? encodeCursor(last.xactId, last.id) : null;
 
-    if (visibility && !isUnrestricted(visibility)) {
-      const actions = await this.filterVisibleActions(page, visibility);
-      return { actions, hasMore, nextCursor, staleCursor: false };
-    }
-
-    return {
-      actions: visibility ? dropForeignUserRows(page, visibility.userId) : page,
-      hasMore,
-      nextCursor,
-      staleCursor: false,
-    };
+    const actions = await this.filterVisibleActions(page, visibility);
+    return { actions, hasMore, nextCursor, staleCursor: false };
   }
 
   /**
@@ -933,6 +933,9 @@ export class SyncService {
    *   team is hidden. `Issue` rows on a guest team additionally require the
    *   caller to be creator or assignee; team-scoped metadata on a guest team
    *   is visible, matching the bootstrap.
+   *   An update to a guest-team issue they may not see becomes a delete, since
+   *   it may be the one that took it away from them. A user always receives
+   *   their own `TeamMembership` rows.
    * - Any row carrying `issueId` but no `teamId` (Comment, IssueRelation,
    *   IssueReaction, CustomFieldValue, File, …) resolves its parent issue in
    *   one batched lookup and inherits its answer. `IssueRelation` checks both
@@ -1046,6 +1049,12 @@ export class SyncService {
         }
         continue;
       }
+      // A user's own membership row always reaches them, above all the one that
+      // locks them out: it is what tells their client to reload what it holds.
+      if (row.modelName === 'TeamMembership' && data.userId === userId) {
+        out.push(row);
+        continue;
+      }
       // Fail CLOSED for rows that must be scoped but say nothing about where they
       // live. Falling through to "no teamId, no issueId -> visible" is how a
       // private issue's custom-field values and a reaction on its comment once
@@ -1093,6 +1102,14 @@ export class SyncService {
           // The issue moved OUT of a team this caller could see into one they
           // cannot. Dropping the row would leave their cached copy stale
           // forever; rewrite to a delete like the Team case above.
+          out.push({ ...row, action: 'D', data: null });
+        } else if (
+          row.modelName === 'Issue' &&
+          row.action === 'U' &&
+          guestTeamSet.has(data.teamId)
+        ) {
+          // A guest sees the issues assigned to them, so any update may be the
+          // one that unassigned them. The row does not say who held it before.
           out.push({ ...row, action: 'D', data: null });
         }
         continue;

@@ -1,5 +1,6 @@
 import type { Cycle, PrismaClient } from '../../generated/prisma';
 import { type ConfigReader, DEFAULTS_ONLY_CONFIG } from '../config/reader';
+import { COUNTED_IN_HISTORY } from '../lib/issue-history';
 import { childLogger } from '../lib/logger';
 import type { SyncService } from './sync.service';
 
@@ -421,7 +422,8 @@ export class CycleService {
   }
 
   /**
-   * Get velocity data for the last N completed cycles.
+   * Get velocity data for the last N completed cycles, oldest first (the order
+   * the chart plots). `averageIssues` is rounded to one decimal.
    */
   async getVelocity(
     teamId: string,
@@ -458,15 +460,15 @@ export class CycleService {
       _sum: { estimate: true },
       by: ['cycleId'],
       where: {
-        archivedAt: null,
+        ...COUNTED_IN_HISTORY,
         completedAt: { not: null },
         cycleId: { in: completedCycles.map(c => c.id) },
-        trashed: false,
       },
     });
     const byCycleId = new Map(groups.map(g => [g.cycleId, g]));
 
-    const cycles = completedCycles.map(cycle => {
+    // Queried newest-first so `take` keeps the latest N; returned oldest-first.
+    const cycles = completedCycles.reverse().map(cycle => {
       const group = byCycleId.get(cycle.id);
       return {
         completedIssues: group?._count._all ?? 0,
@@ -476,14 +478,15 @@ export class CycleService {
       };
     });
 
-    const averageIssues =
-      cycles.length > 0 ? cycles.reduce((sum, c) => sum + c.completedIssues, 0) / cycles.length : 0;
+    const average = cycles.reduce((sum, c) => sum + c.completedIssues, 0) / cycles.length;
 
-    return { averageIssues, cycles };
+    return { averageIssues: Math.round(average * 10) / 10, cycles };
   }
 
   /**
-   * Compute burndown data for a cycle using issue completedAt timestamps.
+   * Compute burndown data for a cycle using the issues' lifecycle timestamps.
+   * A canceled issue leaves `remaining` (it is resolved, as in
+   * `getProgressBatch`) but is not counted as `completed`.
    */
   async getBurndown(
     cycleId: string,
@@ -496,8 +499,8 @@ export class CycleService {
     }
 
     const issues = await this.prisma.issue.findMany({
-      select: { addedToCycleAt: true, completedAt: true, id: true },
-      where: { archivedAt: null, cycleId, trashed: false },
+      select: { addedToCycleAt: true, canceledAt: true, completedAt: true, id: true },
+      where: { ...COUNTED_IN_HISTORY, cycleId },
     });
 
     if (issues.length === 0) {
@@ -512,6 +515,10 @@ export class CycleService {
     const completedDates = issues
       .filter(i => i.completedAt !== null)
       .map(i => i.completedAt as Date)
+      .sort((a, b) => a.getTime() - b.getTime());
+    const canceledDates = issues
+      .filter(i => i.completedAt === null && i.canceledAt !== null)
+      .map(i => i.canceledAt as Date)
       .sort((a, b) => a.getTime() - b.getTime());
 
     // Scope tracking: issues with no addedToCycleAt were in scope from cycle
@@ -537,6 +544,7 @@ export class CycleService {
     const current = new Date(start);
     current.setUTCHours(0, 0, 0, 0);
     let completedIdx = 0;
+    let canceledIdx = 0;
     let scopeIdx = 0;
     let scopeOnDay = baseScope;
 
@@ -553,10 +561,14 @@ export class CycleService {
         completedIdx++;
       }
 
+      while (canceledIdx < canceledDates.length && canceledDates[canceledIdx] <= dayEnd) {
+        canceledIdx++;
+      }
+
       points.push({
         completed: completedIdx,
         date: current.toISOString().slice(0, 10),
-        remaining: Math.max(0, scopeOnDay - completedIdx),
+        remaining: Math.max(0, scopeOnDay - completedIdx - canceledIdx),
         scope: scopeOnDay,
       });
 
@@ -570,8 +582,12 @@ export class CycleService {
    * Auto-rollover all cycles whose endsAt has passed but haven't been
    * completed yet. Called by the WS server on a scheduled interval.
    *
-   * Emits the SyncActions for each rolled-over cycle and every issue it
-   * moved (through `deps.sync`), so any caller keeps the "every mutation
+   * Each team's upcoming cycles are topped up first, so there is a next cycle
+   * for the unfinished work to land in. Without that the batch created when
+   * cycles were enabled eventually runs out and rollover unassigns everything.
+   *
+   * Emits the SyncActions for each created and rolled-over cycle, the cycle
+   * that received the work, and every issue moved (through `deps.sync`), so any caller keeps the "every mutation
    * creates a SyncAction" invariant without re-implementing it. Returns
    * one entry per rolled-over cycle.
    */
@@ -580,16 +596,28 @@ export class CycleService {
   > {
     const now = new Date();
     const due = await this.prisma.cycle.findMany({
-      select: { id: true, organizationId: true },
-      where: { archivedAt: null, completedAt: null, endsAt: { lte: now } },
+      orderBy: { endsAt: 'asc' },
+      select: { id: true, organizationId: true, teamId: true },
+      where: {
+        archivedAt: null,
+        completedAt: null,
+        endsAt: { lte: now },
+        team: { archivedAt: null },
+      },
     });
 
+    const toppedUp = new Set<string>();
     const results: Array<{ cycleId: string; orgId: string; movedIssueIds: string[] }> = [];
     for (const cycle of due) {
       const orgId = cycle.organizationId;
+      if (!toppedUp.has(cycle.teamId)) {
+        toppedUp.add(cycle.teamId);
+        await this.topUpUpcomingCycles(orgId, cycle.teamId);
+      }
       let movedIssueIds: string[];
+      let nextCycleId: string | null;
       try {
-        movedIssueIds = (await this.rollover(orgId, cycle.id)).movedIssueIds;
+        ({ movedIssueIds, nextCycleId } = await this.rollover(orgId, cycle.id));
       } catch (err) {
         log.error({ cycleId: cycle.id, err, orgId }, 'Auto-rollover failed for cycle');
         continue;
@@ -598,7 +626,7 @@ export class CycleService {
       log.info({ cycleId: cycle.id, movedCount: movedIssueIds.length }, 'Auto-rolled over cycle');
 
       try {
-        await this.emitRolloverSyncActions(orgId, cycle.id, movedIssueIds);
+        await this.emitRolloverSyncActions(orgId, cycle.id, movedIssueIds, nextCycleId);
       } catch (err) {
         log.error(
           { cycleId: cycle.id, err, orgId },
@@ -609,10 +637,27 @@ export class CycleService {
     return results;
   }
 
+  /**
+   * Refill and broadcast a team's upcoming cycles. Call it before a rollover, so
+   * the unfinished work has a cycle to land in. Best effort: a failure here must
+   * not stop the rollover itself.
+   */
+  async topUpUpcomingCycles(orgId: string, teamId: string): Promise<void> {
+    try {
+      const created = await this.autoCreateUpcomingCycles(orgId, teamId);
+      for (const cycle of created) {
+        await this.deps.sync?.createSyncAction(orgId, 'I', 'Cycle', cycle.id, cycle);
+      }
+    } catch (err) {
+      log.error({ err, orgId, teamId }, 'Failed to top up upcoming cycles');
+    }
+  }
+
   private async emitRolloverSyncActions(
     orgId: string,
     cycleId: string,
     movedIssueIds: string[],
+    nextCycleId: string | null,
   ): Promise<void> {
     const sync = this.deps.sync;
     if (!sync) {
@@ -624,6 +669,12 @@ export class CycleService {
     const cycle = await this.prisma.cycle.findUnique({ where: { id: cycleId } });
     if (cycle) {
       await sync.createSyncAction(orgId, 'U', 'Cycle', cycleId, cycle);
+    }
+    // Receiving carried-over work bumps the next cycle's `carryoverCount`.
+    const nextCycle =
+      nextCycleId && movedIssueIds.length > 0 ? await this.findById(nextCycleId) : null;
+    if (nextCycle) {
+      await sync.createSyncAction(orgId, 'U', 'Cycle', nextCycle.id, nextCycle);
     }
     if (movedIssueIds.length > 0) {
       const movedIssues = await this.prisma.issue.findMany({
@@ -684,7 +735,7 @@ export class CycleService {
       return result;
     }
 
-    const live = { archivedAt: null, cycleId: { in: cycleIds }, trashed: false } as const;
+    const live = { ...COUNTED_IN_HISTORY, cycleId: { in: cycleIds } };
     const [totals, completed] = await Promise.all([
       this.prisma.issue.groupBy({ _count: true, by: ['cycleId'], where: live }),
       this.prisma.issue.groupBy({
@@ -747,7 +798,7 @@ export class CycleService {
         teamId,
       }));
     const durationWeeks = team.cycleDuration ?? 2;
-    const cooldownDays = team.cycleCooldownTime ?? 0;
+    const cooldownWeeks = team.cycleCooldownTime ?? 0;
 
     // Find the latest cycle to start from. Archived cycles count: skipping them
     // would let the generator refill an archived cycle's range, and that
@@ -766,16 +817,24 @@ export class CycleService {
     // All date arithmetic is in UTC so a cycle boundary is the same instant
     // on every host — local `setDate`/`setHours` would move it by the
     // process's TZ offset (and by an hour across DST).
-    let nextStart: Date;
-    if (latestCycle) {
-      nextStart = new Date(latestCycle.endsAt);
-      nextStart.setUTCDate(nextStart.getUTCDate() + cooldownDays);
-    } else {
-      nextStart = new Date();
-      // Align to the team's start day (1=Monday, 7=Sunday)
-      const startDay = team.cycleStartDay ?? 1;
-      const currentDay = nextStart.getUTCDay() || 7; // Convert 0 (Sunday) to 7
-      const daysUntilStart = (startDay - currentDay + 7) % 7;
+    const addWeeks = (date: Date, weeks: number): Date => {
+      const result = new Date(date);
+      result.setUTCDate(result.getUTCDate() + weeks * 7);
+      return result;
+    };
+    const now = new Date();
+    let nextStart = latestCycle && addWeeks(latestCycle.endsAt, cooldownWeeks);
+    // Follow on from the latest cycle only while that still yields a cycle that
+    // has not ended. A team that switched cycles off for months would otherwise
+    // get a run of already-finished cycles and no current one.
+    if (!nextStart || addWeeks(nextStart, durationWeeks) <= now) {
+      nextStart = new Date(now);
+      nextStart.setUTCHours(0, 0, 0, 0);
+    }
+    // Move forward to the team's start day (0 = Sunday), so a changed start day
+    // applies to the cycles created from then on.
+    const daysUntilStart = ((team.cycleStartDay ?? 1) - nextStart.getUTCDay() + 7) % 7;
+    if (daysUntilStart > 0) {
       nextStart.setUTCDate(nextStart.getUTCDate() + daysUntilStart);
       nextStart.setUTCHours(0, 0, 0, 0);
     }
@@ -784,11 +843,9 @@ export class CycleService {
     // transaction to prevent overlapping cycles from concurrent calls.
     const ranges: Array<{ startsAt: Date; endsAt: Date }> = [];
     for (let i = 0; i < toCreate; i++) {
-      const endsAt = new Date(nextStart);
-      endsAt.setUTCDate(endsAt.getUTCDate() + durationWeeks * 7);
-      ranges.push({ endsAt, startsAt: new Date(nextStart) });
-      nextStart = new Date(endsAt);
-      nextStart.setUTCDate(nextStart.getUTCDate() + cooldownDays);
+      const endsAt = addWeeks(nextStart, durationWeeks);
+      ranges.push({ endsAt, startsAt: nextStart });
+      nextStart = addWeeks(endsAt, cooldownWeeks);
     }
 
     return this.prisma.$transaction(async tx => {

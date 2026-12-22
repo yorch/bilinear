@@ -5,6 +5,7 @@ import { useTranslations } from '@/hooks/use-translations';
 import { gql } from '@/lib/graphql';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
+import { IssueLink } from './issue-link';
 
 interface AiInsightsProps {
   issueId: string;
@@ -136,12 +137,8 @@ export function AiInsights({ issueId }: AiInsightsProps) {
         ) : (
           <ul className="mt-2 space-y-1">
             {duplicates.map(dup => (
-              <li
-                className="flex items-center gap-2 text-sm text-foreground-secondary"
-                key={dup.id}
-              >
-                <span className="font-mono text-xs text-muted-foreground">{dup.identifier}</span>
-                <span>— {dup.title}</span>
+              <li className="flex items-center text-sm" key={dup.id}>
+                <IssueLink identifier={dup.identifier} issueId={dup.id} title={dup.title} />
               </li>
             ))}
           </ul>

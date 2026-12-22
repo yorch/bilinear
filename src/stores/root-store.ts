@@ -95,10 +95,10 @@ export class RootStore {
    * not synced entities, and wiping them mid-bootstrap would drop the very
    * status the bootstrap is reporting through.
    */
-  clearEntityPools(): void {
+  clearEntityPools(keep: ReadonlySet<string> = FETCH_OWNED_STORES): void {
     runInAction(() => {
       for (const [name, store] of Object.entries(this)) {
-        if (FETCH_OWNED_STORES.has(name) || typeof store !== 'object' || !store) {
+        if (keep.has(name) || typeof store !== 'object' || !store) {
           continue;
         }
         for (const value of Object.values(store)) {
@@ -110,6 +110,67 @@ export class RootStore {
           }
         }
       }
+    });
+  }
+
+  /**
+   * Forget everything that belongs to the signed-in user, fetch-owned pools and
+   * identity included. For the end of a session, where `clearEntityPools` (a
+   * refill for the same user) would leave their inbox and favourites behind.
+   */
+  clearSession(): void {
+    runInAction(() => {
+      this.clearEntityPools(new Set(['syncStore', 'uiStore']));
+      this.notificationStore.reset();
+      this.syncStore.reset();
+      this.userStore.currentUserId = null;
+    });
+  }
+
+  /**
+   * Drop what the client holds for a team it can no longer see: the team was
+   * deleted, made private, or its membership ended. Only the `Team` row gets a
+   * delete from the server, so everything hanging off it is cascaded here.
+   * Returns the ids of the issues removed.
+   */
+  removeTeamData(teamId: string): ReadonlySet<string> {
+    return runInAction(() => {
+      for (const { pool } of [
+        this.customViewStore,
+        this.cycleStore,
+        this.documentStore,
+        this.issueTemplateStore,
+        this.labelStore,
+        this.workflowStateStore,
+      ]) {
+        for (const [id, row] of pool) {
+          if (row.teamId === teamId) {
+            pool.delete(id);
+          }
+        }
+      }
+      for (const [id, definition] of this.customFieldStore.definitions) {
+        if (definition.teamId === teamId) {
+          this.customFieldStore.applyDefinitionSyncAction('D', id, null);
+        }
+      }
+      const gone = this.issueStore.removeTeam(teamId);
+      for (const [key, value] of this.customFieldStore.values) {
+        if (gone.has(value.issueId)) {
+          this.customFieldStore.values.delete(key);
+        }
+      }
+      for (const [id, relation] of this.issueRelationStore.pool) {
+        if (gone.has(relation.issueId) || gone.has(relation.relatedIssueId)) {
+          this.issueRelationStore.pool.delete(id);
+        }
+      }
+      for (const [id, reminder] of this.issueReminderStore.pool) {
+        if (gone.has(reminder.issueId)) {
+          this.issueReminderStore.pool.delete(id);
+        }
+      }
+      return gone;
     });
   }
 }

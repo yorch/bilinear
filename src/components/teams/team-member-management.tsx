@@ -1,13 +1,12 @@
 'use client';
 
 import { Crown, UserMinus, UserPlus, X } from 'lucide-react';
-import Image from 'next/image';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { RoleSelect } from '@/components/shared/role-select';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { avatarPresentation } from '@/components/ui/user-avatar';
+import { UserAvatar } from '@/components/ui/user-avatar';
 import { useTranslations } from '@/hooks/use-translations';
 import { roleTone } from '@/lib/role-badges';
 import { toast } from '@/lib/toast';
@@ -44,44 +43,6 @@ interface TeamMemberManagementProps {
   onToggleOwner: (membershipId: string, isOwner: boolean) => Promise<void>;
   onUpdateRole?: (membershipId: string, role: TeamRole) => Promise<void>;
   orgUsers: OrgUser[];
-}
-
-function Avatar({
-  user,
-  size = 'md',
-}: {
-  user: {
-    initials: string;
-    avatarUrl?: string | null;
-    avatarBackgroundColor: string;
-    displayName: string;
-  };
-  size?: 'sm' | 'md';
-}) {
-  const dim = size === 'sm' ? 'h-6 w-6 text-xs' : 'h-8 w-8 text-sm';
-  const px = size === 'sm' ? 24 : 32;
-  if (user.avatarUrl) {
-    return (
-      <Image
-        alt={user.displayName}
-        className={cn('rounded-full object-cover', dim)}
-        height={px}
-        src={user.avatarUrl}
-        unoptimized
-        width={px}
-      />
-    );
-  }
-  // Initials ink is derived from the swatch so it clears contrast on any colour.
-  const { background, ink } = avatarPresentation(user.avatarBackgroundColor);
-  return (
-    <span
-      className={cn('flex shrink-0 items-center justify-center rounded-full font-medium', dim)}
-      style={{ backgroundColor: background, color: ink }}
-    >
-      {user.initials}
-    </span>
-  );
 }
 
 export function TeamMemberManagement({
@@ -183,7 +144,7 @@ export function TeamMemberManagement({
           const isSelf = member.userId === currentUserId;
           return (
             <li className="flex items-center gap-3 py-2.5" key={member.membershipId}>
-              <Avatar user={member} />
+              <UserAvatar size="lg" user={member} />
               <div className="flex-1 min-w-0">
                 <div className="flex items-center gap-1.5">
                   <span className="text-sm font-medium text-foreground truncate">
@@ -319,7 +280,7 @@ export function TeamMemberManagement({
                     onClick={() => handleAdd(user.id)}
                     type="button"
                   >
-                    <Avatar size="sm" user={user} />
+                    <UserAvatar size="md" user={user} />
                     <div className="min-w-0">
                       <p className="truncate font-medium text-foreground">{user.displayName}</p>
                       <p className="truncate text-xs text-muted-foreground">{user.email}</p>

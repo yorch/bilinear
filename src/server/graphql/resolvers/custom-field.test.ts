@@ -104,6 +104,36 @@ describe('customFieldResolvers', () => {
     });
   });
 
+  describe('team guests', () => {
+    beforeEach(() => {
+      ctx.prisma.customFieldDefinition.findUnique.mockResolvedValue(TEST_DEFINITION);
+      ctx.prisma.teamMembership.findUnique.mockResolvedValue({
+        team: { organizationId: TEST_ORG.id },
+      });
+      ctx.prisma.teamMemberRole.findUnique.mockResolvedValue({ role: 'guest' });
+    });
+
+    it('cannot create, edit, archive or delete a definition', async () => {
+      const m = customFieldResolvers.Mutation;
+      const id = TEST_DEFINITION.id;
+      const input = { name: 'X', teamId: TEST_TEAM.id, type: 'text' };
+      await testAuthGuard(m.customFieldDefinitionCreate, { input }, ctx, 'FORBIDDEN');
+      await testAuthGuard(m.customFieldDefinitionUpdate, { id, input: {} }, ctx, 'FORBIDDEN');
+      await testAuthGuard(m.customFieldDefinitionArchive, { id }, ctx, 'FORBIDDEN');
+      await testAuthGuard(m.customFieldDefinitionDelete, { id }, ctx, 'FORBIDDEN');
+    });
+
+    it('can still read one', async () => {
+      await expect(
+        customFieldResolvers.Query.customFieldDefinition(
+          null,
+          { id: TEST_DEFINITION.id },
+          ctx as never,
+        ),
+      ).resolves.toEqual(TEST_DEFINITION);
+    });
+  });
+
   describe('Mutation.customFieldDefinitionCreate', () => {
     it('throws UNAUTHENTICATED when not logged in', async () => {
       await testAuthGuard(

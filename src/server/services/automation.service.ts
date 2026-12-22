@@ -1,21 +1,23 @@
 import type { AutomationRule, Issue, PrismaClient } from '../../generated/prisma';
 import { Prisma } from '../../generated/prisma';
 import { logger } from '../lib/logger';
-import type { IssueService, IssueUpdateInput as ServiceIssueUpdateInput } from './issue.service';
-import type { SyncService } from './sync.service';
+import type { CommentService } from './comment.service';
+import { announceComment, type CommentEffectsDeps } from './comment-effects';
+import type { IssueUpdateInput } from './issue.service';
+import { applyIssueUpdate, type IssueUpdateDeps } from './issue-update';
 
 /**
- * Rule-based automation engine. Triggers are emitted from resolvers (issue.ts,
- * comment.ts) fire-and-forget — failures here must never block the originating
- * mutation. Each call to {@link AutomationService.evaluateForIssue} fetches
+ * Rule-based automation engine. Triggers are emitted by issueCreate,
+ * commentCreate and `runIssueUpdateEffects` (issue-update.ts), fire-and-forget —
+ * failures here must never block the originating mutation. What a rule does
+ * never triggers another rule, so rules cannot loop. Each call to {@link AutomationService.evaluateForIssue} fetches
  * matching enabled rules, applies optional conditions, then executes actions in
  * array order.
  *
  * MVP scope:
  *   - Triggers: issue_created, issue_state_changed, issue_priority_changed,
  *     issue_assignee_changed, comment_created
- *   - Conditions: same JSON shape as IssueFilter (team_id, label_id, priority,
- *     state_id) — evaluated against the changed issue
+ *   - Conditions: see AutomationConditions — evaluated against the changed issue
  *   - Actions: set_state, set_assignee, set_priority, add_label, post_comment
  *
  * Future scope (deferred):
@@ -52,11 +54,34 @@ export interface AutomationConditions {
   // Simple AND-of-leaves predicate for MVP. A full filter-tree shape can
   // replace this without breaking the column schema.
   assigneeId?: string | null;
-  labelId?: string;
   priority?: number;
-  stateCategory?: string;
   stateId?: string;
   teamId?: string;
+}
+
+const CONDITION_KEYS: ReadonlySet<string> = new Set<keyof AutomationConditions>([
+  'assigneeId',
+  'priority',
+  'stateId',
+  'teamId',
+]);
+
+/**
+ * A condition the engine cannot evaluate must be refused, not skipped: ignoring
+ * it makes the rule match every issue.
+ */
+export function validateConditions(conditions: unknown): void {
+  if (conditions == null) {
+    return;
+  }
+  if (typeof conditions !== 'object' || Array.isArray(conditions)) {
+    throw new AutomationInvalidConfigError('Conditions must be an object');
+  }
+  for (const key of Object.keys(conditions)) {
+    if (!CONDITION_KEYS.has(key)) {
+      throw new AutomationInvalidConfigError(`Unsupported condition: ${key}`);
+    }
+  }
 }
 
 export interface RuleCreateInput {
@@ -128,20 +153,17 @@ export function validateActions(actions: AutomationAction[]): void {
 }
 
 /**
- * Deps the engine needs to apply action side effects through the same write
- * paths used by user-initiated mutations. Injecting them keeps the engine
- * decoupled from GraphQLContext (so it stays unit-testable) but ensures every
- * action emits SyncActions and stamps lifecycle columns identically.
+ * Deps the engine needs to apply actions through the same write paths used by
+ * user-initiated mutations. Injecting them keeps the engine decoupled from
+ * GraphQLContext. `automation` is left out on purpose: see IssueUpdateDeps.
  */
-export interface AutomationDeps {
-  issue: Pick<IssueService, 'update'>;
-  sync: Pick<SyncService, 'createSyncAction'>;
-}
+export type AutomationDeps = Omit<IssueUpdateDeps, 'automation'> &
+  CommentEffectsDeps & { comment: Pick<CommentService, 'create'> };
 
 export class AutomationService {
   constructor(
     private prisma: PrismaClient,
-    private deps?: AutomationDeps,
+    private deps: AutomationDeps,
   ) {}
 
   async create(input: RuleCreateInput): Promise<AutomationRule> {
@@ -149,6 +171,7 @@ export class AutomationService {
       throw new AutomationInvalidConfigError(`Unknown trigger type: ${input.triggerType}`);
     }
     validateActions(input.actions);
+    validateConditions(input.conditions);
     if (input.teamId) {
       // Cross-tenant safety: verify the team belongs to the org
       const team = await this.prisma.team.findFirst({
@@ -188,6 +211,7 @@ export class AutomationService {
     if (input.actions) {
       validateActions(input.actions);
     }
+    validateConditions(input.conditions);
     return this.prisma.automationRule.update({
       data: {
         actions: input.actions as object | undefined,
@@ -237,39 +261,92 @@ export class AutomationService {
    * never thrown to the caller — automations must never break the user's
    * mutation flow.
    */
-  async evaluateForIssue(orgId: string, event: TriggerEvent, actorUserId: string): Promise<void> {
+  async evaluateForIssue(
+    orgId: string,
+    event: TriggerEvent,
+    actorUserId: string | null,
+  ): Promise<void> {
+    await this.evaluateForIssues(orgId, [event], actorUserId);
+  }
+
+  /**
+   * {@link evaluateForIssue} for every event of one write. Rules are loaded once,
+   * so a bulk edit that matches none costs a single query. `actorUserId` is null
+   * when no person caused the events.
+   */
+  async evaluateForIssues(
+    orgId: string,
+    events: readonly TriggerEvent[],
+    actorUserId: string | null,
+  ): Promise<void> {
+    if (events.length === 0) {
+      return;
+    }
     try {
+      const teamIds = [...new Set(events.map(e => e.issue.teamId))];
       const rules = await this.prisma.automationRule.findMany({
         orderBy: { sortOrder: 'desc' },
         where: {
           archivedAt: null,
           enabled: true,
-          OR: [{ teamId: null }, { teamId: event.issue.teamId }],
+          OR: [{ teamId: null }, { teamId: { in: teamIds } }],
           organizationId: orgId,
-          triggerType: event.type,
+          triggerType: { in: [...new Set(events.map(e => e.type))] },
         },
       });
-
-      for (const rule of rules ?? []) {
-        const conditions = (rule.conditions ?? null) as AutomationConditions | null;
-        if (!this.matchesConditions(event.issue, conditions)) {
-          continue;
+      if (!rules?.length) {
+        return;
+      }
+      for (const event of events) {
+        for (const rule of rules) {
+          if (
+            rule.triggerType === event.type &&
+            (!rule.teamId || rule.teamId === event.issue.teamId)
+          ) {
+            await this.runRule(orgId, rule, event, actorUserId);
+          }
         }
-        if (!this.matchesTriggerConfig(rule, event)) {
-          continue;
-        }
-        const executed = await this.executeActions(orgId, rule, event, actorUserId);
-        if (!executed) {
-          continue;
-        }
-        await this.prisma.automationRule.update({
-          data: { lastRunAt: new Date(), runCount: { increment: 1 } },
-          where: { id: rule.id },
-        });
       }
     } catch (err) {
-      logger.error({ err, event: event.type, orgId }, 'AutomationService.evaluateForIssue failed');
+      logger.error({ err, orgId }, 'AutomationService.evaluateForIssues failed');
     }
+  }
+
+  private async runRule(
+    orgId: string,
+    rule: AutomationRule,
+    event: TriggerEvent,
+    actorUserId: string | null,
+  ): Promise<void> {
+    // `conditions` and `actions` are Json columns, so nothing below the write
+    // path has checked their shape. Validate at the read boundary and skip a
+    // rule that fails rather than executing (or throwing on) a malformed one.
+    const conditions = (rule.conditions ?? null) as AutomationConditions | null;
+    const actions = (rule.actions ?? []) as unknown as AutomationAction[];
+    try {
+      validateConditions(conditions);
+      validateActions(actions);
+    } catch (err) {
+      logger.warn({ err, ruleId: rule.id }, 'Skipping invalid automation rule');
+      return;
+    }
+    if (
+      !this.matchesConditions(event.issue, conditions) ||
+      !this.matchesTriggerConfig(rule, event)
+    ) {
+      return;
+    }
+    for (const action of actions) {
+      try {
+        await this.executeAction(orgId, rule, action, event, actorUserId);
+      } catch (err) {
+        logger.error({ actionType: action.type, err, ruleId: rule.id }, 'Automation action failed');
+      }
+    }
+    await this.prisma.automationRule.update({
+      data: { lastRunAt: new Date(), runCount: { increment: 1 } },
+      where: { id: rule.id },
+    });
   }
 
   private matchesConditions(issue: Issue, conditions: AutomationConditions | null): boolean {
@@ -293,7 +370,6 @@ export class AutomationService {
         return false;
       }
     }
-    // stateCategory + labelId require extra fetches; skip in MVP and document.
     return true;
   }
 
@@ -318,55 +394,17 @@ export class AutomationService {
     return true;
   }
 
-  /** Returns false when the rule was skipped without running anything. */
-  private async executeActions(
-    orgId: string,
-    rule: AutomationRule,
-    event: TriggerEvent,
-    actorUserId: string,
-  ): Promise<boolean> {
-    // `actions` is a Json column, so nothing below the write path has
-    // checked its shape. Validate at the read boundary and skip a rule that
-    // fails rather than executing (or throwing on) a malformed one.
-    const actions = (rule.actions ?? []) as unknown as AutomationAction[];
-    try {
-      validateActions(actions);
-    } catch (err) {
-      logger.warn({ err, ruleId: rule.id }, 'Skipping automation rule with invalid actions');
-      return false;
-    }
-    for (const action of actions) {
-      try {
-        await this.executeAction(orgId, rule, action, event, actorUserId);
-      } catch (err) {
-        logger.error({ actionType: action.type, err, ruleId: rule.id }, 'Automation action failed');
-      }
-    }
-    return true;
-  }
-
   /**
-   * Apply an Issue-targeted update through {@link IssueService.update} when
-   * deps are wired (production path) so lifecycle stamping, label syncing,
-   * and the auto-close cascade run identically to a user-initiated update.
-   * Falls back to a raw prisma write only when deps are absent (legacy unit
-   * tests instantiate AutomationService with prisma only). Every successful
-   * production write emits a SyncAction so connected clients reflect the
-   * change in real time.
+   * Apply a rule's edit like any other issue update, with no person as its
+   * author: a rule's creator did not make this change, and neither did whoever
+   * happened to trigger it.
    */
-  private async applyIssueUpdate(
+  private async applyUpdate(
     orgId: string,
     issueId: string,
-    _teamId: string,
-    data: ServiceIssueUpdateInput,
-    rawData: Prisma.IssueUncheckedUpdateInput,
+    input: IssueUpdateInput,
   ): Promise<void> {
-    if (this.deps) {
-      const { issue } = await this.deps.issue.update(issueId, data);
-      await this.deps.sync.createSyncAction(orgId, 'U', 'Issue', issueId, issue);
-      return;
-    }
-    await this.prisma.issue.update({ data: rawData, where: { id: issueId } });
+    await applyIssueUpdate(this.deps, { actorId: null, input, issueId, orgId });
   }
 
   private async executeAction(
@@ -374,7 +412,7 @@ export class AutomationService {
     rule: AutomationRule,
     action: AutomationAction,
     event: TriggerEvent,
-    actorUserId: string,
+    actorUserId: string | null,
   ): Promise<void> {
     switch (action.type) {
       case 'set_state': {
@@ -389,15 +427,7 @@ export class AutomationService {
         if (!state) {
           return;
         }
-        await this.applyIssueUpdate(
-          orgId,
-          event.issue.id,
-          event.issue.teamId,
-          { stateId },
-          {
-            stateId,
-          },
-        );
+        await this.applyUpdate(orgId, event.issue.id, { stateId });
         return;
       }
       case 'set_assignee': {
@@ -421,13 +451,7 @@ export class AutomationService {
             return;
           }
         }
-        await this.applyIssueUpdate(
-          orgId,
-          event.issue.id,
-          event.issue.teamId,
-          { assigneeId: assigneeId ?? null },
-          { assigneeId: assigneeId ?? null },
-        );
+        await this.applyUpdate(orgId, event.issue.id, { assigneeId: assigneeId ?? null });
         return;
       }
       case 'set_priority': {
@@ -435,15 +459,7 @@ export class AutomationService {
         if (priority === undefined) {
           return;
         }
-        await this.applyIssueUpdate(
-          orgId,
-          event.issue.id,
-          event.issue.teamId,
-          { priority },
-          {
-            priority,
-          },
-        );
+        await this.applyUpdate(orgId, event.issue.id, { priority });
         return;
       }
       case 'add_label': {
@@ -451,33 +467,7 @@ export class AutomationService {
         if (!labelId) {
           return;
         }
-        const label = await this.prisma.issueLabel.findFirst({
-          where: {
-            id: labelId,
-            OR: [{ teamId: event.issue.teamId }, { organizationId: orgId, teamId: null }],
-          },
-        });
-        if (!label) {
-          return;
-        }
-        const assignment = await this.prisma.issueLabelAssignment.upsert({
-          create: { issueId: event.issue.id, labelId },
-          update: {},
-          where: { issueId_labelId: { issueId: event.issue.id, labelId } },
-        });
-        // Re-fetch the issue so connected clients reflect the new label
-        // set via the standard Issue SyncAction (the client's label
-        // resolver reads from labelAssignments).
-        if (this.deps) {
-          const issue = await this.prisma.issue.findUnique({
-            include: { labelAssignments: { select: { labelId: true } } },
-            where: { id: event.issue.id },
-          });
-          if (issue) {
-            await this.deps.sync.createSyncAction(orgId, 'U', 'Issue', issue.id, issue);
-          }
-        }
-        void assignment;
+        await this.applyUpdate(orgId, event.issue.id, { addLabelIds: [labelId] });
         return;
       }
       case 'post_comment': {
@@ -492,17 +482,15 @@ export class AutomationService {
         // triggerer only if the rule's creator has been removed (the
         // FK is ON DELETE SET NULL).
         const authorId = rule.createdById ?? actorUserId;
-        const comment = await this.prisma.comment.create({
-          data: {
-            authorId,
-            body,
-            issueId: event.issue.id,
-            organizationId: orgId,
-          },
-        });
-        if (this.deps) {
-          await this.deps.sync.createSyncAction(orgId, 'I', 'Comment', comment.id, comment);
+        if (!authorId) {
+          logger.warn({ ruleId: rule.id }, 'Automation post_comment skipped: no author left');
+          return;
         }
+        const comment = await this.deps.comment.create(authorId, {
+          body,
+          issueId: event.issue.id,
+        });
+        await announceComment(this.deps, { comment, orgId, teamId: event.issue.teamId });
         return;
       }
       default: {

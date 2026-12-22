@@ -159,6 +159,7 @@
       "empty": "Ninguna incidencia coincide con esta selección.",
       "exportCsv": "Exportar CSV",
       "failedToLoad": "No se pudieron cargar los datos",
+      "failedToLoadViews": "No se pudieron cargar las vistas guardadas",
       "filter": "Filtro",
       "groupCount_one": "{count} grupo",
       "groupCount_other": "{count} grupos",
@@ -231,6 +232,8 @@
       "avgVelocity": "Velocidad promedio",
       "closedOfTotal": "{completed} de {total} cerrados",
       "completionRate": "Tasa de finalización",
+      "guestDescription": "Abarca todas las incidencias del equipo y los invitados solo ven las suyas.",
+      "guestTitle": "El análisis no está disponible para invitados",
       "issueBreakdown": "Desglose de issues",
       "issuesByState": "Issues por estado",
       "lastPreset": "últimos {preset}",
@@ -360,10 +363,13 @@
     "signingInWithProvider": "Iniciando sesión con {provider}…",
     "signOutSwitch": "Usar otra cuenta",
     "sso": {
+      "bound": "Tu sesión de inicio de sesión único solo cubre el espacio de trabajo en el que entraste. Inicia sesión con tu correo para acceder a otros espacios o crear uno.",
       "button": "Continuar con SSO",
       "checking": "Comprobando…",
       "continue": "Continuar",
+      "denied": "Tu proveedor de identidad te identificó, pero esta cuenta no es miembro del espacio de trabajo. Pide a un administrador que te invite e inténtalo de nuevo.",
       "hint": "La URL de tu espacio de trabajo, p. ej. acme",
+      "required": "Este espacio de trabajo exige inicio de sesión único. Continúa con SSO para abrirlo.",
       "unavailable": "El inicio de sesión único no está disponible para ese espacio de trabajo. Revisa la URL o inicia sesión de otra forma."
     },
     "urlKeyMinLength": "Debe tener al menos 3 caracteres",
@@ -455,7 +461,9 @@
   "common": {
     "cancel": "Cancelar",
     "close": "Cerrar",
+    "colorSwatch": "Color {number}",
     "create": "Crear",
+    "customColor": "{label} (personalizado)",
     "delete": "Eliminar",
     "edit": "Editar",
     "loading": "Cargando…",
@@ -482,6 +490,8 @@
   "config": {
     "ai": {
       "anthropicModel": "Modelo de Anthropic",
+      "maxRequestsPerOrgPerHour": "Máx. solicitudes de IA por espacio de trabajo por hora",
+      "maxRequestsPerUserPerHour": "Máx. solicitudes de IA por persona por hora",
       "openaiModel": "Modelo de OpenAI",
       "provider": "Proveedor de IA"
     },
@@ -642,6 +652,7 @@
     "rename": "Renombrar vista",
     "renamed": "Vista renombrada",
     "resetChanges": "Restablecer",
+    "saveAsNew": "Guardar como vista nueva",
     "unsavedChanges": "Cambios sin guardar",
     "updateFailed": "No se pudo actualizar la vista",
     "updateFilters": "Actualizar filtros con los actuales",
@@ -715,6 +726,9 @@
       "rolledOver_other": "Traspasado. Se movieron {count} tareas incompletas al siguiente ciclo.",
       "rollingOver": "Trasladando…",
       "rollOver": "Trasladar",
+      "rolloverConfirm_one": "¿Completar \"{name}\" y mover {count} tarea incompleta al siguiente ciclo? Si no hay siguiente ciclo, quedará sin asignar. Esta acción no se puede deshacer.",
+      "rolloverConfirm_other": "¿Completar \"{name}\" y mover {count} tareas incompletas al siguiente ciclo? Si no hay siguiente ciclo, quedarán sin asignar. Esta acción no se puede deshacer.",
+      "rolloverConfirmUnknown": "¿Completar \"{name}\" y mover sus tareas incompletas al siguiente ciclo? Si no hay siguiente ciclo, quedarán sin asignar. Esta acción no se puede deshacer.",
       "rolloverError": "Error al trasladar el ciclo",
       "scope": {
         "carriedOver": "Trasladado",
@@ -776,6 +790,7 @@
     "archiveConfirm": "¿Archivar \"{title}\"? Se oculta de la lista junto con sus subpáginas. Puedes restaurarlo desde la vista Archivados.",
     "archivedEmptyDescription": "Los documentos que archives aparecerán aquí, donde podrás restaurarlos.",
     "archivedEmptyTitle": "No hay documentos archivados",
+    "archivedNotice": "Este documento está archivado y es de solo lectura.",
     "archiveFailed": "Error al archivar el documento",
     "backToDocs": "Volver a documentos",
     "breadcrumb": "Ruta de navegación",
@@ -815,6 +830,7 @@
     }
   },
   "editor": {
+    "detailsSummary": "Resumen",
     "embed": {
       "editAriaLabel": "Editar URL incrustada",
       "submit": "Incrustar",
@@ -934,10 +950,11 @@
       "body": "Te han invitado a unirte a {organization}.",
       "bodyWithInviter": "{inviter} te ha invitado a unirte a {organization}.",
       "cta": "Aceptar invitación",
-      "expiry": "Esta invitación caduca en 7 días. Si no la esperabas, puedes ignorar este correo.",
+      "expiry_one": "Esta invitación caduca en {count} día. Si no la esperabas, puedes ignorar este correo.",
+      "expiry_other": "Esta invitación caduca en {count} días. Si no la esperabas, puedes ignorar este correo.",
       "heading": "Únete a un espacio de trabajo en {appName}",
       "subject": "Te han invitado a unirte a {organization}",
-      "textBody": "Te han invitado a unirte a {organization}.\n\nAcepta la invitación:\n{url}\n\nEsta invitación caduca en 7 días."
+      "textBody": "Te han invitado a unirte a {organization}.\n\nAcepta la invitación:\n{url}\n\n{expiry}"
     },
     "magicLink": {
       "clickHere": "haz clic aquí para iniciar sesión",
@@ -1022,6 +1039,7 @@
       "empty": "Aún no hay iniciativas. Crea una para empezar a agrupar proyectos.",
       "emptyDescription": "Las iniciativas agrupan proyectos relacionados bajo un objetivo, para seguir un trimestre sin revisar cada proyecto.",
       "emptyTitle": "Aún no hay iniciativas",
+      "failedToLoad": "No se pudieron cargar las iniciativas",
       "loadArchivedFailed": "No se pudieron cargar las iniciativas archivadas",
       "namePlaceholder": "Nombre de la iniciativa",
       "newInitiative": "Nueva iniciativa",
@@ -1086,13 +1104,17 @@
     "signInCta": "Iniciar sesión",
     "signInPrompt": "Inicia sesión como {email} para aceptar esta invitación.",
     "signOutSwitch": "Cerrar sesión y cambiar de cuenta",
+    "ssoSession": "Entraste mediante el inicio de sesión único de otro espacio de trabajo, que no sirve aquí. Cierra sesión y entra con {email} para aceptar.",
     "title": "Invitación a un espacio de trabajo",
     "wrongAccount": "Esta invitación se envió a {email}, pero has iniciado sesión como {current}. Inicia sesión con la dirección invitada para aceptarla."
   },
   "issueDetail": {
     "activity": {
+      "archived": "{actor} archivó esta incidencia",
       "changed": "{actor} cambió {field} de {oldValue} a {newValue}",
       "cleared": "{actor} eliminó {field}",
+      "commentResolved": "{actor} resolvió un comentario",
+      "commentUnresolved": "{actor} reabrió un comentario",
       "empty": "Aún no hay actividad registrada.",
       "failedToLoad": "No se pudo cargar la actividad",
       "fields": {
@@ -1112,12 +1134,17 @@
         "title": "título",
         "trashed": "papelera"
       },
+      "labelAdded": "{actor} añadió la etiqueta {value}",
+      "labelRemoved": "{actor} quitó la etiqueta {value}",
       "loading": "Cargando actividad…",
+      "restored": "{actor} restauró esta incidencia desde la papelera",
       "set": "{actor} estableció {field} en {value}",
       "showLess": "Mostrar menos",
       "showMore": "Mostrar {count} más",
       "system": "Sistema",
-      "title": "Actividad"
+      "title": "Actividad",
+      "trashed": "{actor} movió esta incidencia a la papelera",
+      "unknownValue": "(no disponible)"
     },
     "ai": {
       "couldNotFindDuplicates": "No se pudieron buscar duplicados",
@@ -1158,6 +1185,7 @@
       "failedToPost": "No se pudo publicar el comentario",
       "failedToUpdate": "No se pudo actualizar el comentario",
       "failedToUpdateReaction": "No se pudo actualizar la reacción",
+      "openSubIssue": "Abrir {identifier}",
       "posting": "Publicando…",
       "quoteReply": "Responder citando",
       "react": "Reaccionar",
@@ -1182,6 +1210,8 @@
       "issueCreatedNamed": "{identifier} creada",
       "noTeamsDescription": "Las tareas pertenecen a equipos. Crea un equipo para empezar a rastrear el trabajo.",
       "noTeamsTitle": "Crea un equipo primero",
+      "noWritableTeamsDescription": "Solo puedes crear incidencias en los equipos de los que eres miembro, y los invitados no pueden crearlas. Pide a un propietario del equipo o a un administrador que te añada.",
+      "noWritableTeamsTitle": "Ningún equipo donde añadir una incidencia",
       "openIssue": "Abrir",
       "suggest": "Sugerir",
       "suggestTitleFromDescription": "Sugerir un título a partir de la descripción",
@@ -1198,6 +1228,7 @@
     "properties": {
       "assignee": "Responsable",
       "branch": "Rama",
+      "changeParent": "Cambiar incidencia padre…",
       "copyFailed": "No se pudo copiar al portapapeles",
       "cycle": "Ciclo",
       "dueDate": "Fecha límite",
@@ -1425,6 +1456,7 @@
     "nothingToExport": "Nada para exportar — aplica otros filtros o agrega tareas.",
     "openInNewTab": "Abrir en pestaña nueva",
     "openIssue": "Abrir tarea",
+    "openIssueNamed": "Abrir {identifier}: {title}",
     "operatorAfter": "es posterior a",
     "operatorBefore": "es anterior a",
     "operatorIs": "es",
@@ -1560,6 +1592,7 @@
       "title": "No se pudo cargar esta vista del espacio de trabajo"
     },
     "workspacePage": {
+      "askAdmin": "Todavía no perteneces a ningún equipo. Pide a un propietario o administrador del espacio de trabajo que te añada a uno.",
       "noTeams": "Todavía no hay equipos. Crea un equipo para empezar.",
       "noTeamsTitle": "Aún no hay equipos"
     }
@@ -1735,6 +1768,7 @@
     "failedToCreateMilestone": "No se pudo crear el hito",
     "failedToDelete": "Error al eliminar el proyecto",
     "failedToDeleteMilestone": "No se pudo eliminar el hito",
+    "failedToLoad": "No se pudieron cargar los proyectos",
     "failedToUnarchive": "No se pudo restaurar el proyecto",
     "failedToUpdate": "Error al actualizar el proyecto",
     "failedToUpdateDates": "No se pudieron actualizar las fechas del proyecto",
@@ -1884,6 +1918,7 @@
       "status": "Estado"
     },
     "updateForm": {
+      "bodyLabel": "Texto de la actualización",
       "bodyPlaceholder": "Describe el estado actual, los bloqueos o el progreso...",
       "deleteConfirm": "¿Eliminar?",
       "failedToDeleteUpdate": "No se pudo eliminar la actualización",
@@ -1926,7 +1961,7 @@
   },
   "roadmap": {
     "gantt": {
-      "dragBar": "Arrastrar la barra de línea de tiempo de {name}",
+      "dragBar": "Barra de {name}. Las flechas la mueven, Mayús+flecha cambia la fecha final, Mayús+Alt+flecha la inicial",
       "emptyMessage": "Aún no hay elementos con fechas. Agrega fechas de inicio y objetivo para completar la hoja de ruta.",
       "resizeEnd": "Redimensionar fin",
       "resizeStart": "Redimensionar inicio",
@@ -1958,6 +1993,7 @@
     },
     "settings": {
       "addToRoadmap": "Agregar a la hoja de ruta",
+      "adminOnly": "Solo los propietarios y administradores del espacio de trabajo pueden cambiar la hoja de ruta pública.",
       "description": "Elige qué proyectos aparecen en tu hoja de ruta pública.",
       "descriptionLabel": "Descripción",
       "descriptionPlaceholder": "Una descripción opcional que se muestra en la parte superior de la hoja de ruta",
@@ -2226,6 +2262,7 @@
       "disconnect": "Desconectar",
       "disconnectGithubConfirm": "¿Desconectar GitHub? Se eliminarán los pull requests vinculados.",
       "disconnectSlackConfirm": "¿Desconectar Slack? El comando /bilinear dejará de funcionar.",
+      "forbidden": "Solo los propietarios y administradores del espacio de trabajo pueden gestionar las integraciones.",
       "github": "GitHub",
       "githubDescription": "Vincula pull requests a issues y ciérralos automáticamente al hacer merge.",
       "githubDisconnectError": "Error al desconectar GitHub",
@@ -2287,8 +2324,8 @@
       "enableSamlSso": "Habilitar SSO SAML",
       "enableSamlSsoDescription": "Permitir que los miembros se autentiquen mediante SSO",
       "enforceSso": "Forzar SSO",
-      "enforceSsoConfirm": "Una vez guardado, todos los miembros deberán iniciar sesión mediante tu proveedor de identidad, incluido tú. Si la URL o el certificado del IdP son incorrectos, nadie podrá entrar. Usa antes Probar SSO para confirmar que funciona.",
-      "enforceSsoDescription": "Requerir que todos los miembros inicien sesión mediante SSO",
+      "enforceSsoConfirm": "Una vez guardado, todos excepto los propietarios del espacio de trabajo deberán iniciar sesión mediante tu proveedor de identidad, y quien haya entrado de otra forma perderá el acceso de inmediato. Los propietarios podrán seguir entrando con su correo por si la configuración del IdP es incorrecta. Usa antes Probar SSO para confirmar que funciona.",
+      "enforceSsoDescription": "Requerir que todos, excepto los propietarios, inicien sesión mediante SSO. Se aplica mientras el SSO de SAML esté activado.",
       "enforceSsoTitle": "¿Exigir inicio de sesión único?",
       "forbidden": "Solo los propietarios y administradores del espacio pueden ver y gestionar el inicio de sesión único y el aprovisionamiento.",
       "idpCertificate": "Certificado del IDP (PEM)",
@@ -2297,10 +2334,11 @@
       "idpEntityIdRequired": "El ID de entidad del IDP es obligatorio",
       "idpMetadataUrlOptional": "URL de metadatos del IDP (opcional)",
       "idpSsoUrl": "URL de SSO del IDP",
+      "idpSsoUrlInvalid": "Introduce una URL https:// válida",
       "idpSsoUrlRequired": "La URL de SSO del IDP es obligatoria",
       "iHaveCopiedIt": "Ya lo copié",
       "jitProvisioning": "Aprovisionamiento en el momento (JIT)",
-      "jitProvisioningDescription": "Crear cuentas automáticamente para nuevos usuarios de SSO",
+      "jitProvisioningDescription": "Crear cuentas automáticamente para nuevos usuarios de SSO. Quien ya tenga una cuenta aquí necesita antes una invitación.",
       "labelRequired": "La etiqueta es obligatoria",
       "lastUsedOn": "Usado por última vez el {date}",
       "leaveBlankToKeepExisting": "déjalo en blanco para conservar el actual",
@@ -2319,6 +2357,7 @@
       "samlConfigSaveError": "Error al guardar la configuración SAML",
       "samlDescription": "Conecta un proveedor de identidad (IdP) para habilitar el SSO en tu espacio de trabajo.",
       "samlHeading": "Inicio de sesión único SAML 2.0",
+      "samlOwnerOnly": "Solo un propietario del espacio de trabajo puede cambiar el inicio de sesión único, porque determina quién puede entrar como quién. Puedes ver la configuración y probarla.",
       "saveConfiguration": "Guardar configuración",
       "scimBaseUrl": "URL base de SCIM",
       "scimBaseUrlHint": "Usa esta URL en la configuración SCIM de tu IdP",
@@ -2330,6 +2369,9 @@
       "serviceProviderDetails": "Detalles del proveedor de servicios",
       "spEntityIdLabel": "ID de entidad del SP / URL de metadatos",
       "testSso": "Probar SSO",
+      "testSsoHint": "Probar SSO comprueba la configuración guardada con tu proveedor de identidad en una pestaña nueva. Tu sesión actual no cambia.",
+      "testSsoPassed": "Prueba superada. La respuesta del proveedor de identidad es válida y corresponde a un miembro de este espacio de trabajo.",
+      "testSsoStranger": "La respuesta del proveedor de identidad es válida, pero la cuenta no es miembro de este espacio de trabajo. Quien no es miembro necesita una invitación, o el aprovisionamiento justo a tiempo si aún no tiene cuenta.",
       "title": "Seguridad",
       "tokenLabel": "Etiqueta del token",
       "tokenLabelPlaceholder": "Etiqueta del token (p. ej. Okta)",
@@ -2340,11 +2382,11 @@
       "addMemberError": "Error al agregar miembro",
       "autoClose": {
         "archivePeriod": "Archivar automáticamente tras (meses)",
-        "archivePeriodHint": "Los issues completados y cancelados se archivan pasados estos meses (1–24). Déjalo vacío para desactivarlo.",
+        "archivePeriodHint": "Los issues completados y cancelados se archivan cuando pasan estos meses (1–24) desde su cierre. Se conservan los que están en un ciclo en curso o en un proyecto sin archivar. Déjalo vacío para desactivarlo.",
         "childIssues": "Cerrar sub-issues automáticamente",
         "childIssuesDescription": "Al completar un issue padre, completa también sus sub-issues abiertos.",
         "closePeriod": "Cerrar automáticamente tras (meses)",
-        "closePeriodHint": "Los issues sin actividad durante estos meses (1–24) se cierran automáticamente. Déjalo vacío para desactivarlo.",
+        "closePeriodHint": "Los issues del backlog o sin empezar que no tengan actividad durante estos meses (1–24) pasan automáticamente a Cancelado. Se conservan los que están pospuestos o tienen una fecha, un ciclo o un recordatorio pendiente. Déjalo vacío para desactivarlo.",
         "off": "Desactivado",
         "parentIssues": "Cerrar issues padre automáticamente",
         "parentIssuesDescription": "Cuando todos los sub-issues están completados, completa también el issue padre.",
@@ -2360,7 +2402,7 @@
         "enabledDescription": "Planifica el trabajo en iteraciones con fecha fija. Los próximos ciclos se crean automáticamente.",
         "enabledToast": "Ciclos activados: los próximos ciclos aparecerán en breve.",
         "startDay": "Día de inicio",
-        "startDayHint": "Día de la semana en que empieza cada ciclo. Cambiarlo replanifica los próximos ciclos.",
+        "startDayHint": "Día de la semana en que empiezan los ciclos nuevos. Los ciclos ya planificados conservan sus fechas.",
         "title": "Ciclos",
         "weekdays": {
           "0": "Domingo",
@@ -2652,6 +2694,7 @@
     },
     "workspace": {
       "accentDescription": "El color de acento usado para la selección, el foco y las acciones principales.",
+      "adminOnlyHint": "Solo los propietarios y administradores del espacio de trabajo pueden cambiar esto.",
       "ai": "IA",
       "aiAssistant": "Asistente de IA",
       "aiAssistantDescription": "Sugerencias de títulos, resúmenes de issues y detección de duplicados. Requiere una clave de API de Anthropic configurada en el servidor.",
@@ -2704,6 +2747,7 @@
       "inviteSend": "Enviar invitación",
       "inviteSending": "Enviando…",
       "inviteSent": "Invitación enviada a {email}",
+      "invitesLoadError": "No se pudieron cargar las invitaciones pendientes.",
       "languageDescription": "Elige tu idioma de visualización",
       "lastUsedOn": "Usado por última vez el {date}",
       "leave": "Salir del espacio",

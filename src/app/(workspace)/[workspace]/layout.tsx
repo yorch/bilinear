@@ -1,7 +1,13 @@
 import { headers } from 'next/headers';
 import { redirect } from 'next/navigation';
 import { WorkspaceMismatch } from '@/components/layouts/workspace-mismatch';
-import { loginRedirectPath, REQUEST_PATH_HEADER, withWorkspaceKey } from '@/lib/deep-link';
+import {
+  loginRedirectPath,
+  REQUEST_PATH_HEADER,
+  safePathUnder,
+  withWorkspaceKey,
+} from '@/lib/deep-link';
+import { ssoLoginPath } from '@/lib/sso-login';
 import { prisma } from '@/server/lib/prisma';
 import { readSessionClaim } from '@/server/lib/session-claim';
 import { OrganizationService } from '@/server/services/organization.service';
@@ -28,6 +34,9 @@ import { UserService } from '@/server/services/user.service';
  *   user out of what they were doing. The interstitial is a client
  *   component, so it can read the full path and land the user on the exact
  *   page they were linked to.
+ * - **The org enforces SSO and this session isn't from it, or this is an SSO
+ *   session for a different org** — back to sign-in, with the reason and the
+ *   path to return to.
  * - **Mismatch, and they don't belong to it (or it's archived/suspended)** —
  *   redirect to `/`, which resolves whichever workspace they *can* open.
  *   No 404: whether a given url key exists is not this page's news to give.
@@ -58,6 +67,26 @@ export default async function WorkspaceGuardLayout({
     where: { urlKey: workspace },
   });
 
+  const userService = new UserService(prisma);
+  const ssoRedirect = async (reason: 'bound' | 'required'): Promise<never> =>
+    redirect(
+      ssoLoginPath({
+        next:
+          safePathUnder((await headers()).get(REQUEST_PATH_HEADER), `/${workspace}`) ??
+          `/${workspace}`,
+        org: reason === 'required' ? workspace : null,
+        reason,
+      }),
+    );
+
+  // `extractAuthContext` refuses every request from such a session anyway; this
+  // is what turns that into an explanation instead of an app that can't load.
+  if (urlOrg && !claim.ssoOrgId && !claim.impersonatorId) {
+    if (await userService.findSsoGate(claim.userId, urlOrg.id)) {
+      await ssoRedirect('required');
+    }
+  }
+
   if (urlOrg && urlOrg.id === claim.orgId) {
     return <>{children}</>;
   }
@@ -66,7 +95,7 @@ export default async function WorkspaceGuardLayout({
   // but only for a member, same as any other workspace the viewer can't see.
   if (!urlOrg) {
     const renamed = await new OrganizationService(prisma).findByRetiredUrlKey(workspace);
-    if (renamed && (await new UserService(prisma).findUsableMembership(claim.userId, renamed.id))) {
+    if (renamed && (await userService.findUsableMembership(claim.userId, renamed.id, claim))) {
       redirect(
         withWorkspaceKey((await headers()).get(REQUEST_PATH_HEADER), renamed.urlKey) ??
           `/${renamed.urlKey}`,
@@ -74,11 +103,18 @@ export default async function WorkspaceGuardLayout({
     }
   }
 
+  // Whether or not they belong to the workspace asked for: answering
+  // differently would tell this workspace's admins where else the user works.
+  if (claim.ssoOrgId) {
+    await ssoRedirect('bound');
+  }
+
   // The session's own org is re-derived rather than trusted, so a claim
   // that has since been revoked doesn't leave the user staring at a switch
   // prompt for a workspace they're already supposed to be in.
-  const userService = new UserService(prisma);
-  const target = urlOrg ? await userService.findUsableMembership(claim.userId, urlOrg.id) : null;
+  const target = urlOrg
+    ? await userService.findUsableMembership(claim.userId, urlOrg.id, claim)
+    : null;
 
   if (!target) {
     redirect('/');

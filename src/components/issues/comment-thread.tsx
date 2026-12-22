@@ -182,9 +182,9 @@ export function CommentThread({
           key={comment.id}
           mentionIssues={mentionIssues}
           mentionUsers={mentionUsers}
-          onConvertToSubIssue={id => setComments(prev => prev.filter(c => c.id !== id))}
+          onCloseReply={() => setShowReplyTo(null)}
           onDelete={deleteComment}
-          onReply={id => setShowReplyTo(showReplyTo === id ? null : id)}
+          onOpenReply={setShowReplyTo}
           onSubmitReply={submitComment}
           onToggleReaction={toggleReaction}
           onToggleResolve={toggleResolve}

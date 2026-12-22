@@ -13,6 +13,8 @@ vi.mock('@/hooks/use-formatters', () => ({
   }),
 }));
 
+vi.mock('next/navigation', () => ({ useParams: () => ({ workspace: 'demo' }) }));
+
 const emptyStore = {
   all: [],
   findById: () => null,
@@ -32,7 +34,16 @@ vi.mock('@/providers/store-provider', () => ({
 
 // The sections below the property rail are not under test and pull in the
 // network, the editor and the transaction queue.
-vi.mock('@/components/editor/tiptap-editor.lazy', () => ({ TipTapEditor: () => null }));
+vi.mock('@/components/editor/tiptap-editor.lazy', () => ({
+  TipTapEditor: (p: { content: string; onChange?: (html: string) => void; readOnly?: boolean }) =>
+    p.readOnly ? null : (
+      <textarea
+        aria-label="description"
+        onChange={e => p.onChange?.(e.target.value)}
+        value={p.content}
+      />
+    ),
+}));
 vi.mock('@/components/custom-fields/custom-fields-editor', () => ({
   CustomFieldsEditor: () => null,
 }));
@@ -132,5 +143,26 @@ describe('IssueDetailContent property labels', () => {
     );
     expect(day('Wednesday, November 25, 2026').disabled).toBe(false);
     expect(day('Thursday, November 26, 2026').disabled).toBe(true);
+  });
+});
+
+describe('IssueDetailContent description', () => {
+  it('saves on window blur without closing the editor', () => {
+    const onUpdate = vi.fn();
+    render(
+      <IssueDetailContent
+        issue={issue}
+        labels={[]}
+        layout="page"
+        onUpdate={onUpdate}
+        states={[]}
+        users={[]}
+      />,
+    );
+    fireEvent.click(screen.getByText('issueDetail.descriptionPlaceholder'));
+    fireEvent.change(screen.getByLabelText('description'), { target: { value: '<p>new</p>' } });
+    fireEvent.blur(window);
+    expect(onUpdate).toHaveBeenCalledWith('i1', { description: '<p>new</p>' });
+    expect(screen.getByLabelText('description')).toBeInTheDocument();
   });
 });

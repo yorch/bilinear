@@ -1,5 +1,5 @@
 import type { PrismaClient } from '../../generated/prisma';
-import { getSyncVisibility, type SyncVisibility } from './sync-visibility';
+import type { SyncVisibility } from './sync-visibility';
 
 /**
  * Per-entity read visibility, derived from the same `SyncVisibility` scope the
@@ -129,14 +129,4 @@ export async function canViewEntity(
   entityId: string,
 ): Promise<boolean> {
   return (await visibleEntityIds(prisma, vis, orgId, entityType, [entityId])).has(entityId);
-}
-
-/** One-shot: issue visibility for (user, org) without the caller holding a scope. */
-export async function canViewIssue(
-  prisma: PrismaClient,
-  userId: string,
-  orgId: string,
-  issue: IssueVisibilityRow,
-): Promise<boolean> {
-  return isIssueVisible(await getSyncVisibility(prisma, userId, orgId), issue);
 }

@@ -11,6 +11,7 @@ import { ConfirmDialog } from '@/components/shared/confirm-dialog';
 import { InlineRetry } from '@/components/shared/inline-retry';
 import { SectionHeader } from '@/components/shared/section-header';
 import { SettingToggleRow } from '@/components/shared/setting-toggle-row';
+import { SyncErrorState } from '@/components/shared/sync-error-state';
 import { TeamLabelsSection } from '@/components/teams/team-labels-section';
 import {
   type TeamMember,
@@ -35,7 +36,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { PageHeader } from '@/components/ui/page-header';
 import { SimpleSelect } from '@/components/ui/select';
-import { RowsSkeleton } from '@/components/ui/skeleton';
+import { PageSkeleton, RowsSkeleton } from '@/components/ui/skeleton';
 import { Textarea } from '@/components/ui/textarea';
 import { useDocumentTitle } from '@/hooks/use-document-title';
 import { useRetryableFetch } from '@/hooks/use-retryable-fetch';
@@ -603,6 +604,14 @@ const TeamSettingsPage = observer(function TeamSettingsPage() {
   // ── Render ────────────────────────────────────────────────────────────────
 
   if (!team) {
+    // An empty pool means "not loaded" or "failed to load" before it means
+    // "no such team".
+    if (syncStore.status === 'error') {
+      return <SyncErrorState message={t('common.somethingWentWrong')} />;
+    }
+    if (!hydrated) {
+      return <PageSkeleton />;
+    }
     return (
       <div className="flex flex-1 items-center justify-center text-sm text-muted-foreground">
         {t('settings.team.notFound')}

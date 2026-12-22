@@ -1,6 +1,7 @@
 'use client';
 
 import { useMemo, useState } from 'react';
+import { BarColumns } from '@/components/analytics/bar-columns';
 import { InlineRetry } from '@/components/shared/inline-retry';
 import { SectionCard } from '@/components/shared/section-card';
 import { SegmentedControl } from '@/components/ui/segmented-control';
@@ -76,7 +77,6 @@ function fmtBucketLabel(b: HistogramBucket, t: ReturnType<typeof useTranslations
 
 function Histogram({ buckets, color }: { buckets: HistogramBucket[]; color: string }) {
   const t = useTranslations();
-  const max = Math.max(...buckets.map(b => b.count), 1);
   if (buckets.every(b => b.count === 0)) {
     return (
       <p className="py-4 text-center text-xs text-muted-foreground">
@@ -85,34 +85,15 @@ function Histogram({ buckets, color }: { buckets: HistogramBucket[]; color: stri
     );
   }
   return (
-    // `items-stretch` + a `flex-1` track inside each column: a percentage height
-    // needs a resolved parent height, and `items-end` on an auto-height column
-    // does not give it one — every bar collapsed to its 4px floor, so the
-    // histogram was nine identical hairlines whatever the distribution was.
-    <div className="flex h-32 items-stretch gap-1.5">
-      {buckets.map(b => {
-        const pct = (b.count / max) * 100;
-        return (
-          <div
-            className="flex min-w-0 flex-1 flex-col items-center gap-1"
-            key={`${b.bucketStart}-${b.bucketEnd}`}
-          >
-            <span className="text-[10px] font-medium tabular-nums text-muted-foreground">
-              {b.count > 0 ? b.count : ''}
-            </span>
-            <div className="flex w-full flex-1 flex-col justify-end rounded-t bg-muted/60">
-              <div
-                className="w-full rounded-t transition-[height]"
-                style={{ backgroundColor: color, height: `${pct}%` }}
-              />
-            </div>
-            <span className="w-full truncate text-center text-[10px] text-muted-foreground">
-              {fmtBucketLabel(b, t)}
-            </span>
-          </div>
-        );
-      })}
-    </div>
+    <BarColumns
+      className="gap-1.5"
+      columns={buckets.map(b => ({
+        color,
+        key: `${b.bucketStart}-${b.bucketEnd}`,
+        label: fmtBucketLabel(b, t),
+        value: b.count,
+      }))}
+    />
   );
 }
 

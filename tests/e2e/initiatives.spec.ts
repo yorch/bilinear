@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { ADMIN_STATE, openWorkspace } from '../fixtures/auth';
+import { gqlInPage } from '../fixtures/graphql';
 import { getWorkspaceKey } from '../fixtures/workspace';
 
 test.use({ storageState: ADMIN_STATE });
@@ -12,13 +13,7 @@ test.use({ storageState: ADMIN_STATE });
  * the toolbar button reveals a row with an input that submits on Enter or via
  * the "Create" button.
  *
- * Note: the initiatives feature does NOT have a separate detail page route.
- * Each initiative row is a button that expands inline to reveal linked
- * projects, an "+ Add project" affordance, and status-change buttons. There is
- * also no "updates timeline" feature on initiatives — see
- * src/app/(workspace)/[workspace]/initiatives/page.tsx and
- * src/server/services/initiative.service.ts. Tests below exercise the inline
- * UI rather than a dedicated detail page.
+ * Updates are posted from the initiative's own page, /initiatives/<id>.
  */
 test.describe('Initiatives', () => {
   test.beforeEach(async ({ page }) => {
@@ -154,16 +149,44 @@ test.describe('Initiatives', () => {
     await expect(expandedPanel.getByText(projectName)).toBeVisible({ timeout: 10_000 });
   });
 
-  /**
-   * The initiatives feature does not currently expose an "updates timeline".
-   * `initiative.service.ts` and the resolver have no `addUpdate` / "post
-   * update" mutation, and the inline detail panel has no update-input UI.
-   * Tracking this as a skipped test so the gap is visible.
-   */
-  test.skip('adding an initiative update appears in the updates timeline', () => {
-    // Skipped: initiative updates feature is not implemented.
-    // No corresponding GraphQL mutation, service method, or UI exists in
-    // src/app/(workspace)/[workspace]/initiatives/page.tsx.
+  test('adding an initiative update appears in the updates timeline', async ({ page }) => {
+    const name = `E2E Updates ${Date.now()}`;
+    await page
+      .getByRole('button', { name: /new initiative/i })
+      .first()
+      .click();
+    const input = page.getByPlaceholder(/initiative name/i);
+    await input.fill(name);
+    await input.press('Enter');
+    // The row only appears once the server has the initiative.
+    await expect(page.getByRole('button', { name: new RegExp(name) })).toBeVisible({
+      timeout: 10_000,
+    });
+
+    let id: string | undefined;
+    await expect
+      .poll(async () => {
+        const res = await gqlInPage<{ initiatives: Array<{ id: string; name: string }> }>(
+          page,
+          `{ initiatives { id name } }`,
+        );
+        id = res.data?.initiatives.find(i => i.name === name)?.id;
+        return id;
+      })
+      .toBeTruthy();
+
+    await page.goto(`/${getWorkspaceKey(page)}/initiatives/${id}`);
+    await page.getByRole('button', { name: /add update/i }).click();
+    const body = `Shipping on schedule ${Date.now()}`;
+    await page.getByRole('textbox', { name: 'Update text' }).fill(body);
+    await page.getByRole('button', { name: 'Post update' }).click();
+
+    await expect(page.getByText('Updates (1)')).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByText(body)).toBeVisible();
+
+    // Still there after a reload, so it was stored and not only rendered.
+    await page.reload();
+    await expect(page.getByText(body)).toBeVisible({ timeout: 10_000 });
   });
 
   /**

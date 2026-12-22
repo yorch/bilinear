@@ -271,3 +271,64 @@ describe('IssueListView project / cycle / label grouping', () => {
     expect(screen.getByText('issues.noLabel')).toBeTruthy();
   });
 });
+
+describe('IssueListView bulk selection', () => {
+  const abc = [issue('A'), issue('B'), issue('C', { stateId: 's2' })];
+  const view = (props: Partial<React.ComponentProps<typeof IssueListView>>) => (
+    <IssueListView
+      issues={abc}
+      labels={[]}
+      onBulkUpdate={() => {}}
+      onOpen={() => {}}
+      onSelect={() => {}}
+      onUpdate={() => {}}
+      selectedId="B"
+      states={states}
+      users={[]}
+      {...props}
+    />
+  );
+  const checked = () =>
+    screen
+      .getAllByTestId('row')
+      .filter(r => r.dataset.checked === 'true')
+      .map(r => r.textContent);
+
+  it('survives a re-sort and a new issue, and drops only rows that left', () => {
+    const { rerender } = render(view({}));
+    fireEvent.click(screen.getByLabelText('check-A'));
+    fireEvent.click(screen.getByLabelText('check-B'));
+    rerender(view({ issues: [issue('B'), issue('NEW'), issue('A'), issue('C')] }));
+    expect(checked()).toEqual(['B', 'A']);
+    rerender(view({ issues: [issue('B'), issue('C')] }));
+    expect(checked()).toEqual(['B']);
+    expect(barProps.current.count).toBe(1);
+  });
+
+  it('select-all takes only the rows on screen and skips a collapsed group', () => {
+    render(view({}));
+    const doneHeader = screen
+      .getAllByTestId('group-header')
+      .find(h => h.textContent?.includes('Done')) as HTMLElement;
+    fireEvent.click(doneHeader.querySelector('button') ?? doneHeader);
+    fireEvent.keyDown(window, { ctrlKey: true, key: 'a' });
+    expect(barProps.current.count).toBe(2);
+    expect(barProps.current.totalCount).toBe(2);
+  });
+
+  it('leaves the selection alone when Escape is meant for the detail panel', () => {
+    render(view({}));
+    fireEvent.click(screen.getByLabelText('check-A'));
+    const panel = document.createElement('div');
+    panel.setAttribute('role', 'dialog');
+    document.body.append(panel);
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(checked()).toEqual(['A']);
+    panel.remove();
+  });
+
+  it('keeps an issue whose state is unknown on screen next to the known groups', () => {
+    render(view({ issues: [issue('A'), issue('LOST', { stateId: 'gone' })] }));
+    expect(screen.getAllByTestId('row').map(r => r.textContent)).toEqual(['A', 'LOST']);
+  });
+});

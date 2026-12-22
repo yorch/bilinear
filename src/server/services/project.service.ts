@@ -6,11 +6,13 @@ import type {
   ProjectStatusType,
   ProjectUpdate,
 } from '../../generated/prisma';
+import { isValidProjectRange } from '../../lib/project-dates';
 import { assertMaxLength, MAX_RICH_TEXT_LENGTH } from '../lib/limits';
 import {
   applyStatusTransitionTimestamps,
   type StatusTimestampTransition,
 } from '../lib/status-timestamps';
+import { UUID_RE } from '../lib/uuid';
 
 export interface ProgressHistoryEntry {
   /** UTC date in YYYY-MM-DD form */
@@ -139,11 +141,45 @@ function assertValidDescription(description: string | undefined): void {
   );
 }
 
+function assertValidRange(start: Date | null | undefined, target: Date | null | undefined): void {
+  if (!isValidProjectRange(start?.toISOString(), target?.toISOString())) {
+    throw new ProjectValidationError('targetDate must be on or after startDate');
+  }
+}
+
 export class ProjectService {
   constructor(private prisma: PrismaClient) {}
 
+  /**
+   * `leadId` and `memberIds` are plain FKs to `users`, so without this a caller
+   * could attach — and then read the name and email of — any user on the
+   * platform, and an unknown id would surface as a 500.
+   */
+  private async assertUsersInOrg(orgId: string, userIds: readonly string[]): Promise<void> {
+    const ids = [...new Set(userIds)];
+    if (ids.length === 0) {
+      return;
+    }
+    const members = ids.every(id => UUID_RE.test(id))
+      ? await this.prisma.organizationMember.findMany({
+          select: { userId: true },
+          where: { organizationId: orgId, userId: { in: ids } },
+        })
+      : [];
+    if (members.length !== ids.length) {
+      throw new ProjectValidationError('Project lead and members must belong to this workspace');
+    }
+  }
+
   async create(orgId: string, creatorId: string, input: ProjectCreateInput): Promise<Project> {
     assertValidDescription(input.description);
+    const startDate = input.startDate ? new Date(input.startDate) : undefined;
+    const targetDate = input.targetDate ? new Date(input.targetDate) : undefined;
+    assertValidRange(startDate, targetDate);
+    await this.assertUsersInOrg(orgId, [
+      ...(input.leadId ? [input.leadId] : []),
+      ...(input.memberIds ?? []),
+    ]);
     return this.prisma.$transaction(async tx => {
       const slugId = await this.generateUniqueSlugId(
         tx as unknown as PrismaClient,
@@ -162,10 +198,10 @@ export class ProjectService {
           name: input.name,
           organizationId: orgId,
           slugId,
-          startDate: input.startDate ? new Date(input.startDate) : undefined,
+          startDate,
           startDateResolution: input.startDateResolution,
           statusType: input.statusType ?? 'planned',
-          targetDate: input.targetDate ? new Date(input.targetDate) : undefined,
+          targetDate,
           targetDateResolution: input.targetDateResolution,
         },
       });
@@ -226,6 +262,26 @@ export class ProjectService {
 
   async update(id: string, input: ProjectUpdateInput): Promise<Project> {
     assertValidDescription(input.description);
+    if (input.leadId || input.startDate || input.targetDate) {
+      const current = await this.prisma.project.findUnique({
+        select: { organizationId: true, startDate: true, targetDate: true },
+        where: { id },
+      });
+      if (current) {
+        if (input.startDate || input.targetDate) {
+          // Either end may come from the row when the caller sends only one.
+          const end = (value: string | null | undefined, stored: Date | null) =>
+            value === undefined ? stored : value ? new Date(value) : null;
+          assertValidRange(
+            end(input.startDate, current.startDate),
+            end(input.targetDate, current.targetDate),
+          );
+        }
+        if (input.leadId) {
+          await this.assertUsersInOrg(current.organizationId, [input.leadId]);
+        }
+      }
+    }
     const data: Record<string, unknown> = {};
 
     if (input.name !== undefined) {
@@ -611,32 +667,40 @@ export class ProjectService {
 
   // ─── Project Updates ─────────────────────────────────────────────────────────
 
-  async createProjectUpdate(input: ProjectUpdateCreateInput): Promise<ProjectUpdate> {
-    const update = await this.prisma.projectUpdate.create({
-      data: {
-        body: input.body,
-        bodyData: input.bodyData as object,
-        health: input.health,
-        id: input.id ?? undefined,
-        projectId: input.projectId,
-        reactionData: {},
-        userId: input.userId,
-      },
-    });
-
-    // Also update the project's health when a project update is created — but
-    // only when the author actually reported one. The form's "None" option
-    // submits an empty string, meaning "I'm not reporting health this time";
-    // writing it through would blank the project's health badge as a side
-    // effect of posting an update.
-    if (input.health) {
-      await this.prisma.project.update({
-        data: { health: input.health, healthUpdatedAt: new Date() },
-        where: { id: input.projectId },
+  /**
+   * Post a status update. When it reports a health, the project's own health
+   * moves with it, and the updated `project` row is returned so the caller can
+   * broadcast it — otherwise `project` is null.
+   */
+  async createProjectUpdate(
+    input: ProjectUpdateCreateInput,
+  ): Promise<{ project: Project | null; update: ProjectUpdate }> {
+    return this.prisma.$transaction(async tx => {
+      const update = await tx.projectUpdate.create({
+        data: {
+          body: input.body,
+          bodyData: input.bodyData as object,
+          health: input.health,
+          id: input.id ?? undefined,
+          projectId: input.projectId,
+          reactionData: {},
+          userId: input.userId,
+        },
       });
-    }
 
-    return update;
+      // Only when the author actually reported one. The form's "None" option
+      // submits an empty string, meaning "I'm not reporting health this time";
+      // writing it through would blank the project's health badge as a side
+      // effect of posting an update.
+      const project = input.health
+        ? await tx.project.update({
+            data: { health: input.health, healthUpdatedAt: new Date() },
+            where: { id: input.projectId },
+          })
+        : null;
+
+      return { project, update };
+    });
   }
 
   async findProjectUpdateById(id: string): Promise<ProjectUpdate | null> {
@@ -714,7 +778,7 @@ export class ProjectService {
   }
 }
 
-/** A description value violates the server-side input length cap. */
+/** Input the server refuses: an over-long description, a reversed date range, or a user outside the workspace. */
 export class ProjectValidationError extends Error {
   constructor(message: string) {
     super(message);

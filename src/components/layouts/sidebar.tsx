@@ -26,7 +26,7 @@ import {
 import { observer } from 'mobx-react-lite';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { useMemo, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import { AccentToggle } from '@/components/accent-toggle';
 import { getDocumentIdFromPath, isTeamDocsActive } from '@/components/documents/doc-route';
 import { LanguageToggle } from '@/components/language-toggle';
@@ -41,6 +41,7 @@ import { LoadingRegion, RowsSkeleton, Skeleton } from '@/components/ui/skeleton'
 import { UserAvatar } from '@/components/ui/user-avatar';
 import { useAuth } from '@/hooks/use-auth';
 import { useModKey } from '@/hooks/use-mod-key';
+import { useOrgRole } from '@/hooks/use-org-role';
 import { useRetryableFetch } from '@/hooks/use-retryable-fetch';
 import { useTranslations } from '@/hooks/use-translations';
 import { gql, gqlQuery } from '@/lib/graphql';
@@ -48,6 +49,7 @@ import { FAVORITE_DELETE_MUTATION, FAVORITES_QUERY } from '@/lib/graphql-queries
 import { isPathWithin } from '@/lib/issue-nav';
 import { toast } from '@/lib/toast';
 import { cn, TOUCH_ROW, TOUCH_ROW_SQUARE, TOUCH_TARGET, TOUCH_TARGET_SQUARE } from '@/lib/utils';
+import { isViewerTeamGuest } from '@/lib/viewer-team-roles';
 import { useAppName } from '@/providers/branding-provider';
 import { useStore } from '@/providers/store-provider';
 import { useMobileDrawer } from './use-mobile-drawer';
@@ -141,7 +143,7 @@ function favoriteHref(
     case 'Project':
       return `${base}/project/${e.slugId}`;
     case 'Initiative':
-      return `${base}/initiatives`;
+      return `${base}/initiatives/${e.id}`;
     // A workspace-scoped custom view has no team, and there is no team-less view
     // route — fall through to '#' the same way an unresolvable team does.
     case 'CustomView': {
@@ -150,7 +152,7 @@ function favoriteHref(
     }
     case 'Cycle': {
       const key = findTeamById(e.teamId)?.key;
-      return key ? `${base}/team/${key}/cycles` : '#';
+      return key ? `${base}/team/${key}/cycles/${e.id}` : '#';
     }
     case 'Document':
       return `${base}/docs/${e.id}`;
@@ -372,25 +374,28 @@ const SidebarTeamsSection = observer(function SidebarTeamsSection({
 }) {
   const { customViewStore, documentStore, issueStore, syncStore, teamStore, uiStore } = useStore();
   const t = useTranslations();
+  // `teamCreate` is owner/admin-only.
+  const { canManageOrg } = useOrgRole();
   // Until the first bootstrap lands the team pool is empty for everyone, so
   // "New team" would tell a user who has teams that they have none.
   const bootstrapping = syncStore.status === 'idle' || syncStore.status === 'bootstrapping';
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: pool.size is the intentional reactive trigger
-  const teams = useMemo(() => {
-    const allTeams = teamStore.all;
-    const rootTeams = allTeams.filter(t => !t.parentId);
-    const childTeamsByParent = allTeams.reduce<Record<string, typeof allTeams>>((acc, t) => {
-      if (t.parentId) {
-        if (!acc[t.parentId]) {
-          acc[t.parentId] = [];
-        }
-        acc[t.parentId].push(t);
+  // Computed in render, not memoized: a rename, re-parent or archive replaces a
+  // pool entry without changing the pool's size. `teamStore.all` is already a
+  // MobX computed, so the observer re-renders on every one of those.
+  const allTeams = teamStore.all;
+  const childTeamsByParent = allTeams.reduce<Record<string, typeof allTeams>>((acc, t) => {
+    if (t.parentId) {
+      if (!acc[t.parentId]) {
+        acc[t.parentId] = [];
       }
-      return acc;
-    }, {});
-    return rootTeams.flatMap(t => [t, ...(childTeamsByParent[t.id] ?? [])]);
-  }, [teamStore.pool.size]);
+      acc[t.parentId].push(t);
+    }
+    return acc;
+  }, {});
+  const teams = allTeams
+    .filter(t => !t.parentId)
+    .flatMap(t => [t, ...(childTeamsByParent[t.id] ?? [])]);
 
   /**
    * Which teams show their sub-links.
@@ -430,24 +435,26 @@ const SidebarTeamsSection = observer(function SidebarTeamsSection({
             <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
               {t('nav.teams')}
             </span>
-            <button
-              aria-label={t('nav.newTeam')}
-              className={cn(
-                'flex h-5 w-5 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-foreground',
-                TOUCH_TARGET_SQUARE,
-              )}
-              onClick={() => uiStore.openCreateTeamModal()}
-              title={t('nav.newTeam')}
-              type="button"
-            >
-              <Plus className="h-3 w-3" />
-            </button>
+            {canManageOrg && (
+              <button
+                aria-label={t('nav.newTeam')}
+                className={cn(
+                  'flex h-5 w-5 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-foreground',
+                  TOUCH_TARGET_SQUARE,
+                )}
+                onClick={() => uiStore.openCreateTeamModal()}
+                title={t('nav.newTeam')}
+                type="button"
+              >
+                <Plus className="h-3 w-3" />
+              </button>
+            )}
           </div>
           {bootstrapping && teams.length === 0 ? (
             <RowsSkeleton className="px-2 py-1" count={3} />
           ) : (
             <ul className="flex flex-col gap-0.5">
-              {teams.length === 0 ? (
+              {teams.length === 0 && canManageOrg ? (
                 <li>
                   <button
                     className={cn(
@@ -570,13 +577,16 @@ const SidebarTeamsSection = observer(function SidebarTeamsSection({
                             label={t('nav.cycles')}
                             onNavigate={onNavigate}
                           />
-                          <TeamSubLink
-                            active={isAnalyticsActive}
-                            href={analyticsHref}
-                            icon={<BarChart2 className="h-3 w-3" />}
-                            label={t('nav.analytics')}
-                            onNavigate={onNavigate}
-                          />
+                          {/* The server refuses team analytics to guests. */}
+                          {!isViewerTeamGuest(team.id) && (
+                            <TeamSubLink
+                              active={isAnalyticsActive}
+                              href={analyticsHref}
+                              icon={<BarChart2 className="h-3 w-3" />}
+                              label={t('nav.analytics')}
+                              onNavigate={onNavigate}
+                            />
+                          )}
                           <TeamSubLink
                             active={isDocsActive}
                             href={docsHref}

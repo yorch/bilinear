@@ -17,6 +17,7 @@ import { type ConfigReader, DEFAULTS_ONLY_CONFIG } from '../config/reader';
 import { env } from '../lib/env';
 import { MAX_WEBHOOK_NAME_LENGTH } from '../lib/limits';
 import { childLogger } from '../lib/logger';
+import { SYNC_PAYLOAD_OMITTED_FIELDS } from './sync.service';
 
 const log = childLogger({ module: 'webhook' });
 
@@ -102,6 +103,25 @@ const CREATE_TIME_DNS_TIMEOUT_MS = 2000;
 const RESPONSE_BODY_READ_BYTES = 4096;
 const RESPONSE_BODY_STORED_CHARS = 1000;
 
+/**
+ * Row fields no receiver may get: the Yjs blobs (editing history, many times
+ * the size of the text), and the sync-only marker naming the team an issue
+ * left, which may be private.
+ */
+const PAYLOAD_OMITTED_FIELDS: ReadonlySet<string> = new Set([
+  ...Object.values(SYNC_PAYLOAD_OMITTED_FIELDS).flat(),
+  'movedFromTeamId',
+]);
+
+/** One payload of a {@link WebhookService.dispatchEvents} call. */
+export interface WebhookEventItem {
+  data: object;
+  /** Omit for an org-level event, which only org-wide hooks receive. */
+  teamId?: string | null;
+  /** Deliver only to hooks scoped to `teamId`, even when that team is public. */
+  teamScopedOnly?: boolean;
+}
+
 export class WebhookService {
   constructor(
     private prisma: PrismaClient,
@@ -121,6 +141,7 @@ export class WebhookService {
     await this.assertResolvesPublic(input.url);
     this.validateEvents(input.events);
     this.validateName(input.name);
+    await this.assertTeamInOrg(orgId, input.teamId);
 
     const signingSecret = generateSigningSecret();
     return this.prisma.webhook.create({
@@ -148,6 +169,7 @@ export class WebhookService {
     if (input.name !== undefined) {
       this.validateName(input.name);
     }
+    await this.assertTeamInOrg(orgId, input.teamId);
     // Re-validate the stored URL when (re-)enabling a hook. A row created
     // when ALLOW_PRIVATE_WEBHOOK_URLS=1 was set could otherwise silently
     // re-enable in production with a private URL. The runtime
@@ -186,6 +208,20 @@ export class WebhookService {
       throw new WebhookNotFoundError();
     }
     return updated;
+  }
+
+  /** A hook scoped to a team outside the org would be stored and never fire. */
+  private async assertTeamInOrg(orgId: string, teamId: string | null | undefined): Promise<void> {
+    if (!teamId) {
+      return;
+    }
+    const team = await this.prisma.team.findFirst({
+      select: { id: true },
+      where: { id: teamId, organizationId: orgId },
+    });
+    if (!team) {
+      throw new WebhookInvalidTeamError();
+    }
   }
 
   async archive(orgId: string, id: string): Promise<Webhook> {
@@ -329,53 +365,54 @@ export class WebhookService {
     teamId?: string | null,
     opts: { teamScopedOnly?: boolean } = {},
   ): Promise<WebhookDelivery[]> {
-    // Private-team rule: an event from a PRIVATE team goes only to hooks scoped
-    // to that team. An org-wide hook has no per-team membership, so delivering
-    // a private team's rows to it would hand them to whoever owns the endpoint
-    // regardless of team membership (the same leak the sync filter closes).
-    // Deliberately conservative: a hook created by a team member is still
-    // org-wide unless it was scoped to the team.
-    const teamScopedOnly =
-      opts.teamScopedOnly === true || (teamId != null && (await this.isTeamPrivate(orgId, teamId)));
-    // Team-scoped filter:
-    //  - Team-level event (teamId passed): include org-wide hooks AND
-    //    hooks scoped to that specific team.
-    //  - Org-level event (teamId omitted): include only org-wide hooks.
-    //    A team-scoped hook must NOT receive cross-team org events — that
-    //    would leak data from teams the subscriber wasn't authorized for.
-    const subscribers = await this.prisma.webhook.findMany({
-      where: {
-        archivedAt: null,
-        enabled: true,
-        events: { has: event },
-        organizationId: orgId,
-        ...(teamId == null
-          ? { teamId: null }
-          : teamScopedOnly
-            ? { teamId }
-            : { OR: [{ teamId: null }, { teamId }] }),
-      },
-    });
-    if (subscribers.length === 0) {
-      return [];
-    }
+    return this.dispatchEvents(orgId, event, [{ data, teamId, ...opts }]);
+  }
 
+  /**
+   * {@link dispatchEvent} for many payloads of one event (a bulk edit).
+   * Subscribers are looked up once per team, not once per payload.
+   */
+  async dispatchEvents(
+    orgId: string,
+    event: WebhookEvent | string,
+    items: readonly WebhookEventItem[],
+  ): Promise<WebhookDelivery[]> {
+    const subscribersByScope = new Map<string, Promise<Webhook[]>>();
+    const now = new Date();
     // Pre-generate ids so the payload's `deliveryId` field matches the
     // row id and the X-Bilinear-Delivery header. createMany is one
     // round-trip vs. N for a per-subscriber `create` loop — meaningful
     // when the call sits on every issue/comment mutation hot path.
-    const now = new Date();
-    const rows = subscribers.map(webhook => {
-      const id = randomUUID();
-      return {
-        event,
-        id,
-        nextAttemptAt: now,
-        payload: this.buildPayload(id, orgId, event, data),
-        status: 'pending',
-        webhookId: webhook.id,
-      };
-    });
+    const rows: Array<{
+      event: string;
+      id: string;
+      nextAttemptAt: Date;
+      payload: ReturnType<WebhookService['buildPayload']>;
+      status: string;
+      webhookId: string;
+    }> = [];
+    for (const { data, teamId, teamScopedOnly } of items) {
+      const scope = `${teamId ?? ''}:${teamScopedOnly === true}`;
+      let pending = subscribersByScope.get(scope);
+      if (!pending) {
+        pending = this.findSubscribers(orgId, event, teamId, teamScopedOnly);
+        subscribersByScope.set(scope, pending);
+      }
+      for (const webhook of await pending) {
+        const id = randomUUID();
+        rows.push({
+          event,
+          id,
+          nextAttemptAt: now,
+          payload: this.buildPayload(id, orgId, event, data),
+          status: 'pending',
+          webhookId: webhook.id,
+        });
+      }
+    }
+    if (rows.length === 0) {
+      return [];
+    }
     await this.prisma.webhookDelivery.createMany({ data: rows });
 
     // Fire the first attempt for each delivery in parallel. Errors are
@@ -406,6 +443,41 @@ export class WebhookService {
       updatedAt: now,
       webhookId: r.webhookId,
     })) as WebhookDelivery[];
+  }
+
+  private async findSubscribers(
+    orgId: string,
+    event: string,
+    teamId?: string | null,
+    forceTeamScoped = false,
+  ): Promise<Webhook[]> {
+    // Private-team rule: an event from a PRIVATE team goes only to hooks scoped
+    // to that team. An org-wide hook has no per-team membership, so delivering
+    // a private team's rows to it would hand them to whoever owns the endpoint
+    // regardless of team membership (the same leak the sync filter closes).
+    // Deliberately conservative: a hook created by a team member is still
+    // org-wide unless it was scoped to the team.
+    const teamScopedOnly =
+      forceTeamScoped || (teamId != null && (await this.isTeamPrivate(orgId, teamId)));
+    // Team-scoped filter:
+    //  - Team-level event (teamId passed): include org-wide hooks AND
+    //    hooks scoped to that specific team.
+    //  - Org-level event (teamId omitted): include only org-wide hooks.
+    //    A team-scoped hook must NOT receive cross-team org events — that
+    //    would leak data from teams the subscriber wasn't authorized for.
+    return this.prisma.webhook.findMany({
+      where: {
+        archivedAt: null,
+        enabled: true,
+        events: { has: event },
+        organizationId: orgId,
+        ...(teamId == null
+          ? { teamId: null }
+          : teamScopedOnly
+            ? { teamId }
+            : { OR: [{ teamId: null }, { teamId }] }),
+      },
+    });
   }
 
   /**
@@ -810,7 +882,9 @@ export class WebhookService {
 
   private buildPayload(deliveryId: string, orgId: string, event: string, data: object) {
     return {
-      data,
+      data: Object.fromEntries(
+        Object.entries(data).filter(([field]) => !PAYLOAD_OMITTED_FIELDS.has(field)),
+      ),
       // Stable id matching the X-Bilinear-Delivery header. Receivers can
       // use it for at-least-once delivery deduplication (we may retry).
       deliveryId,
@@ -1259,6 +1333,13 @@ export class WebhookInvalidEventError extends Error {
   constructor(eventName: string) {
     super(`Unknown webhook event: ${eventName}`);
     this.name = 'WebhookInvalidEventError';
+  }
+}
+
+export class WebhookInvalidTeamError extends Error {
+  constructor() {
+    super('Team not found in this workspace');
+    this.name = 'WebhookInvalidTeamError';
   }
 }
 

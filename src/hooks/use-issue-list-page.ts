@@ -48,6 +48,23 @@ const ROW_HIDDEN_BELOW_LG: ReadonlySet<string> = new Set([
   'label',
 ]);
 
+/** Whether the row for `issueId` has a visible cell to anchor `property`'s picker to. */
+function rowCanShow(issueId: string, property: NonNullable<OpenProperty>): boolean {
+  if (property === 'project') {
+    return false;
+  }
+  if (!ROW_HIDDEN_BELOW_LG.has(property)) {
+    return true;
+  }
+  if (!isLargeViewport()) {
+    return false;
+  }
+  const row = document.querySelector(
+    `[data-testid="issue-row"][data-issue-id="${CSS.escape(issueId)}"]`,
+  );
+  return row === null || row.querySelector(`[data-property-cell="${property}"]`) !== null;
+}
+
 function isLargeViewport(): boolean {
   return (
     typeof window === 'undefined' ||
@@ -94,7 +111,7 @@ export function useIssueListPage({
 }: UseIssueListPageOptions) {
   const t = useTranslations();
 
-  const { issueStore, labelStore } = useStore();
+  const { issueStore, labelStore, teamStore } = useStore();
   const txQueue = useMemo(() => new TransactionQueue(), []);
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -107,14 +124,33 @@ export function useIssueListPage({
 
   const hasSelection = selectedId !== null;
 
+  const detailIssue: IssueDetail | null = (() => {
+    if (!detailIssueId) {
+      return null;
+    }
+    const raw = issueStore.findById(detailIssueId);
+    if (!raw) {
+      return null;
+    }
+    return toIssueDetail(raw, labelStore);
+  })();
+
+  // The panel covers the list, so row shortcuts (cursor, archive) stop while it is
+  // up: they would act on a row that can be another issue entirely. The property
+  // keys keep working and target the issue in the panel.
+  const listActive = detailIssue === null;
+  const [detailOpenProperty, setDetailOpenProperty] = useState<OpenProperty>(null);
+
   const closeDetail = useCallback(() => {
     setDetailIssueId(null);
+    setDetailOpenProperty(null);
     syncUrl(basePath);
   }, [basePath]);
 
   const handleOpen = useCallback(
-    (id: string) => {
+    (id: string, property: OpenProperty = null) => {
       setDetailIssueId(id);
+      setDetailOpenProperty(property);
       syncUrl(buildHref(id));
       onOpen?.(id);
     },
@@ -221,7 +257,7 @@ export function useIssueListPage({
           issues.map(i => i.id),
         ),
       ),
-    {},
+    { enabled: listActive },
     [selectedId, issues],
   );
   useHotkeys(
@@ -234,7 +270,7 @@ export function useIssueListPage({
           issues.map(i => i.id),
         ),
       ),
-    {},
+    { enabled: listActive },
     [selectedId, issues],
   );
 
@@ -243,11 +279,11 @@ export function useIssueListPage({
     'enter',
     () => {
       if (selectedId) {
-        setDetailIssueId(selectedId);
+        handleOpen(selectedId);
       }
     },
-    {},
-    [selectedId],
+    { enabled: listActive },
+    [selectedId, handleOpen],
   );
 
   // Escape — clear selection / close detail
@@ -256,48 +292,38 @@ export function useIssueListPage({
     closeDetail,
   ]);
 
-  // Issue context shortcuts — only active when an issue is selected.
+  // Issue context shortcuts — only active when an issue is selected or open.
   //
-  // Below `lg` the row hides the assignee / labels / due date / cycle / estimate
-  // cells (`max-lg:hidden`), so a popover forced open on one would open inside a
-  // `display:none` parent: nothing visible, focus lost, listeners armed. There
-  // the shortcut opens the detail panel instead, where every property is shown.
+  // The picker opens on the row when the row draws that cell. Otherwise (no
+  // project cell exists, the column is hidden, the board has no cells, or the
+  // viewport is below `lg`, where the cell is `display:none`) a forced popover
+  // would show nothing, so the detail panel opens with that picker instead.
   const openPropertyOrDetail = (property: NonNullable<OpenProperty>) => {
-    if (selectedId && ROW_HIDDEN_BELOW_LG.has(property) && !isLargeViewport()) {
-      handleOpen(selectedId);
-      return;
+    if (property === 'estimate') {
+      const target = issueStore.findById(detailIssue?.id ?? selectedId ?? '');
+      const scale = target && teamStore.findById(target.teamId)?.issueEstimationType;
+      if (!scale || scale === 'notUsed') {
+        return;
+      }
     }
-    setOpenProperty(property);
+    if (detailIssue) {
+      setDetailOpenProperty(property);
+    } else if (selectedId && (viewMode !== 'list' || !rowCanShow(selectedId, property))) {
+      handleOpen(selectedId, property);
+    } else {
+      setOpenProperty(property);
+    }
   };
-  useHotkeys('s', () => openPropertyOrDetail('status'), { enabled: hasSelection }, [hasSelection]);
-  useHotkeys('a', () => openPropertyOrDetail('assignee'), { enabled: hasSelection }, [
-    hasSelection,
-    selectedId,
-  ]);
-  useHotkeys('p', () => openPropertyOrDetail('priority'), { enabled: hasSelection }, [
-    hasSelection,
-  ]);
-  useHotkeys('l', () => openPropertyOrDetail('label'), { enabled: hasSelection }, [
-    hasSelection,
-    selectedId,
-  ]);
-  useHotkeys('d', () => openPropertyOrDetail('dueDate'), { enabled: hasSelection }, [
-    hasSelection,
-    selectedId,
-  ]);
-  useHotkeys('shift+e', () => openPropertyOrDetail('estimate'), { enabled: hasSelection }, [
-    hasSelection,
-    selectedId,
-  ]);
-  // Shift+P / Q — project and cycle pickers. Rows without a cycle cell (a
-  // page spanning teams) simply have nothing to open, so this is safe everywhere.
-  useHotkeys('shift+p', () => openPropertyOrDetail('project'), { enabled: hasSelection }, [
-    hasSelection,
-  ]);
-  useHotkeys('q', () => openPropertyOrDetail('cycle'), { enabled: hasSelection }, [
-    hasSelection,
-    selectedId,
-  ]);
+  const propertyKeys = { enabled: hasSelection || !listActive };
+  useHotkeys('s', () => openPropertyOrDetail('status'), propertyKeys);
+  useHotkeys('a', () => openPropertyOrDetail('assignee'), propertyKeys);
+  useHotkeys('p', () => openPropertyOrDetail('priority'), propertyKeys);
+  useHotkeys('l', () => openPropertyOrDetail('label'), propertyKeys);
+  useHotkeys('d', () => openPropertyOrDetail('dueDate'), propertyKeys);
+  useHotkeys('shift+e', () => openPropertyOrDetail('estimate'), propertyKeys);
+  // Shift+P / Q — project and cycle pickers.
+  useHotkeys('shift+p', () => openPropertyOrDetail('project'), propertyKeys);
+  useHotkeys('q', () => openPropertyOrDetail('cycle'), propertyKeys);
 
   // Backspace / Delete — archive the selected issue (undoable via toast)
   useHotkeys(
@@ -307,7 +333,7 @@ export function useIssueListPage({
         handleArchive(selectedId);
       }
     },
-    { enabled: hasSelection },
+    { enabled: hasSelection && listActive },
     [selectedId, handleArchive, hasSelection],
   );
 
@@ -316,23 +342,13 @@ export function useIssueListPage({
   useHotkeys('alt+2', () => setViewMode('board'), {}, []);
   useHotkeys('alt+3', () => setViewMode('timeline'), {}, []);
 
-  const detailIssue: IssueDetail | null = (() => {
-    if (!detailIssueId) {
-      return null;
-    }
-    const raw = issueStore.findById(detailIssueId);
-    if (!raw) {
-      return null;
-    }
-    return toIssueDetail(raw, labelStore);
-  })();
-
   return {
     boardGroupBy,
     closeDetail,
     deleteDialogProps,
     detailIssue,
     detailIssueId,
+    detailOpenProperty,
     handleArchive,
     handleArchiveMany,
     handleDeleteMany,
@@ -344,6 +360,7 @@ export function useIssueListPage({
     selectedId,
     setBoardGroupBy,
     setDetailIssueId,
+    setDetailOpenProperty,
     setOpenProperty,
     setSelectedId,
     setSwimlaneBy,

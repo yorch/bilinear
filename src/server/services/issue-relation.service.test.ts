@@ -143,61 +143,36 @@ describe('IssueRelationService', () => {
   });
 
   describe('delete', () => {
-    it('deletes the relation', async () => {
-      prisma.issueRelation.findUnique.mockResolvedValue(TEST_RELATION);
-      prisma.issueRelation.delete.mockResolvedValue(TEST_RELATION);
+    it.each([
+      ['blocks', 'blocked_by'],
+      ['duplicate', 'duplicate'],
+    ])('deletes a %s relation with its mirror row and reports both ids', async (type, inverse) => {
+      const relation = { ...TEST_RELATION, type };
+      prisma.issueRelation.findUnique
+        .mockResolvedValueOnce(relation)
+        .mockResolvedValueOnce({ id: 'mirror' });
 
-      await service.delete(TEST_RELATION.id);
+      const result = await service.delete(relation.id);
 
-      expect(prisma.issueRelation.delete).toHaveBeenCalledWith({
-        where: { id: TEST_RELATION.id },
-      });
-    });
-
-    it('also deletes the inverse blocked_by relation when deleting a blocks relation', async () => {
-      const blocksRelation = { ...TEST_RELATION, type: 'blocks' };
-      prisma.issueRelation.findUnique.mockResolvedValue(blocksRelation);
-      prisma.issueRelation.deleteMany.mockResolvedValue({ count: 1 });
-      prisma.issueRelation.delete.mockResolvedValue(blocksRelation);
-
-      await service.delete(blocksRelation.id);
-
-      expect(prisma.issueRelation.deleteMany).toHaveBeenCalledWith({
+      expect(prisma.issueRelation.findUnique).toHaveBeenLastCalledWith({
         where: {
-          issueId: blocksRelation.relatedIssueId,
-          relatedIssueId: blocksRelation.issueId,
-          type: 'blocked_by',
+          issueId_relatedIssueId_type: {
+            issueId: relation.relatedIssueId,
+            relatedIssueId: relation.issueId,
+            type: inverse,
+          },
         },
       });
-      expect(prisma.issueRelation.delete).toHaveBeenCalledWith({
-        where: { id: blocksRelation.id },
-      });
-    });
-
-    it('also deletes the inverse duplicate relation when deleting a duplicate relation', async () => {
-      const dupRelation = { ...TEST_RELATION, type: 'duplicate' };
-      prisma.issueRelation.findUnique.mockResolvedValue(dupRelation);
-      prisma.issueRelation.deleteMany.mockResolvedValue({ count: 1 });
-      prisma.issueRelation.delete.mockResolvedValue(dupRelation);
-
-      await service.delete(dupRelation.id);
-
       expect(prisma.issueRelation.deleteMany).toHaveBeenCalledWith({
-        where: {
-          issueId: dupRelation.relatedIssueId,
-          relatedIssueId: dupRelation.issueId,
-          type: 'duplicate',
-        },
+        where: { id: { in: [relation.id, 'mirror'] } },
       });
+      expect(result).toEqual({ removedIds: [relation.id, 'mirror'] });
     });
 
-    it('does NOT call deleteMany for related type (no directed inverse)', async () => {
+    it('deletes only the row itself for the related type (no directed inverse)', async () => {
       prisma.issueRelation.findUnique.mockResolvedValue(TEST_RELATION);
-      prisma.issueRelation.delete.mockResolvedValue(TEST_RELATION);
-
-      await service.delete(TEST_RELATION.id);
-
-      expect(prisma.issueRelation.deleteMany).not.toHaveBeenCalled();
+      expect(await service.delete(TEST_RELATION.id)).toEqual({ removedIds: [TEST_RELATION.id] });
+      expect(prisma.issueRelation.findUnique).toHaveBeenCalledTimes(1);
     });
 
     it('throws IssueRelationNotFoundError when not found', async () => {

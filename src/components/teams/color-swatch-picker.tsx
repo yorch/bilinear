@@ -1,6 +1,7 @@
 'use client';
 
 import { Check } from 'lucide-react';
+import { useTranslations } from '@/hooks/use-translations';
 import { cn } from '@/lib/utils';
 
 /**
@@ -49,18 +50,19 @@ export function ColorSwatchPicker({
   onChange,
   value,
 }: ColorSwatchPickerProps) {
+  const t = useTranslations();
   const current = value.toLowerCase();
   return (
     <fieldset
       aria-label={ariaLabel}
       className={cn('flex flex-wrap items-center gap-1.5 border-0 p-0 m-0', className)}
     >
-      {ENTITY_SWATCH_VARS.map(varName => {
+      {ENTITY_SWATCH_VARS.map((varName, index) => {
         const resolved = resolveCssVar(varName);
         const selected = resolved !== null && resolved.toLowerCase() === current;
         return (
           <button
-            aria-label={varName}
+            aria-label={t('common.colorSwatch', { number: index + 1 })}
             aria-pressed={selected}
             className={cn(
               'flex h-5 w-5 items-center justify-center rounded-full border border-transparent transition-transform hover:scale-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
@@ -81,7 +83,7 @@ export function ColorSwatchPicker({
         );
       })}
       <input
-        aria-label={`${ariaLabel} (custom)`}
+        aria-label={t('common.customColor', { label: ariaLabel })}
         className="h-5 w-7 cursor-pointer rounded border border-input bg-transparent p-0"
         onChange={e => onChange(e.target.value)}
         type="color"

@@ -3,10 +3,12 @@
 import { observer } from 'mobx-react-lite';
 import { useParams } from 'next/navigation';
 import { useMemo, useState } from 'react';
+import { BarColumns } from '@/components/analytics/bar-columns';
 import { CycleVelocitySection } from '@/components/analytics/cycle-velocity-section';
 import { InsightsSection } from '@/components/analytics/insights-section';
 import { StatCard } from '@/components/analytics/stat-card';
 import { InlineRetry } from '@/components/shared/inline-retry';
+import { SyncErrorState } from '@/components/shared/sync-error-state';
 import { ColorDot } from '@/components/ui/color-dot';
 import { EmptyState } from '@/components/ui/empty-state';
 import { PageHeader } from '@/components/ui/page-header';
@@ -20,6 +22,7 @@ import { formatAvgCycleDays } from '@/lib/format-cycle-days';
 import { gqlQuery } from '@/lib/graphql';
 import { stateChartColor } from '@/lib/planning-utils';
 import { cn } from '@/lib/utils';
+import { isViewerTeamGuest } from '@/lib/viewer-team-roles';
 import { useStore } from '@/providers/store-provider';
 
 // ---------------------------------------------------------------------------
@@ -69,66 +72,28 @@ const TEAM_HEALTH_QUERY = `
 interface BarChartProps {
   data: Array<{ label: string; value: number; color?: string }>;
   emptyMessage?: string;
-  maxValue?: number;
   unit?: string;
 }
 
-/**
- * A column chart that actually has columns.
- *
- * The previous version put `height: <pct>%` on a bar inside a column whose own
- * height was `auto` — a percentage height against an auto-height parent
- * resolves to nothing, so every bar collapsed to its 4px `minHeight` floor and
- * the chart rendered as a row of numbers floating above thin coloured
- * underlines, regardless of the values. The fix is structural: the column is
- * `h-full`, the bar sits in a `flex-1` track that justifies to the end, and the
- * percentage finally has something to be a percentage of. The 4% floor is gone
- * with it — a bar's height is now the only thing encoding its value, so a floor
- * would be a lie about small numbers.
- */
-function BarChart({ data, maxValue, unit = '', emptyMessage }: BarChartProps) {
+function BarChart({ data, unit = '', emptyMessage }: BarChartProps) {
   const t = useTranslations();
-  const max = maxValue ?? Math.max(...data.map(d => d.value), 1);
 
   if (data.length === 0 || data.every(d => d.value === 0)) {
     return <EmptyState size="compact" title={emptyMessage ?? t('analytics.team.noData')} />;
   }
 
   return (
-    <div className="flex h-40 items-stretch gap-2">
-      {data.map(item => {
-        const pct = max > 0 ? (item.value / max) * 100 : 0;
-        return (
-          <div
-            aria-label={`${item.label}: ${item.value}${unit}`}
-            className="flex min-w-0 flex-1 flex-col items-center gap-1"
-            key={item.label}
-            role="img"
-          >
-            <span className="text-xs font-medium tabular-nums text-muted-foreground">
-              {item.value > 0 ? `${item.value}${unit}` : ''}
-            </span>
-            {/* The track makes an empty column read as "zero" rather than as a
-                missing bar, and gives the columns a shared baseline. */}
-            <div className="flex w-full flex-1 flex-col justify-end rounded-t bg-muted/60">
-              <div
-                className="w-full rounded-t transition-[height]"
-                style={{
-                  backgroundColor: item.color ?? 'var(--chart-primary)',
-                  height: `${pct}%`,
-                }}
-              />
-            </div>
-            <span
-              className="max-w-full truncate text-[10px] text-muted-foreground"
-              title={item.label}
-            >
-              {item.label}
-            </span>
-          </div>
-        );
-      })}
-    </div>
+    <BarColumns
+      className="h-40"
+      columns={data.map(d => ({
+        ariaLabel: `${d.label}: ${d.value}${unit}`,
+        color: d.color,
+        key: d.label,
+        label: d.label,
+        value: d.value,
+        valueText: `${d.value}${unit}`,
+      }))}
+    />
   );
 }
 
@@ -292,11 +257,9 @@ const TeamAnalyticsPage = observer(function TeamAnalyticsPage() {
 
   // ── Raw data ─────────────────────────────────────────────────────────────
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: pool.size is the intentional reactive trigger
-  const issues = useMemo(
-    () => (teamId ? issueStore.findByTeamId(teamId) : []),
-    [teamId, issueStore.pool.size],
-  );
+  // Read directly, not memoised on `pool.size`: an in-place update (state,
+  // assignee) does not change the size, and `observer` tracks these reads.
+  const issues = teamId ? issueStore.findByTeamId(teamId) : [];
 
   // Issues filtered by date range (created or completed within the window).
   // Workload (open issues) is intentionally kept all-time below.
@@ -311,17 +274,8 @@ const TeamAnalyticsPage = observer(function TeamAnalyticsPage() {
     });
   }, [issues, cutoff]);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: pool.size is the intentional reactive trigger
-  const states = useMemo(
-    () => (teamId ? workflowStateStore.findByTeamId(teamId) : []),
-    [teamId, workflowStateStore.pool.size],
-  );
+  const states = teamId ? workflowStateStore.findByTeamId(teamId) : [];
 
-  // A plain read of the MobX computed — `observer` tracks it, and the computed is
-  // cached while observed, so a memo would add nothing. Deliberately NOT keyed on
-  // `pool.size` like `issues`/`states` above: those wrap a prototype *method*
-  // whose identity never changes, whereas `all` already changes identity on an
-  // in-place row update such as a rename.
   const users = userStore.all;
 
   // ── Issues by state ───────────────────────────────────────────────────────
@@ -502,11 +456,25 @@ const TeamAnalyticsPage = observer(function TeamAnalyticsPage() {
     return <PageSkeleton />;
   }
 
+  if (syncStore.status === 'error') {
+    return <SyncErrorState message={t('analytics.workspace.failedToLoad')} />;
+  }
+
   if (!team) {
     return (
       <div className="flex flex-1 items-center justify-center text-sm text-muted-foreground">
         {t('analytics.team.teamNotFound')}
       </div>
+    );
+  }
+
+  if (isViewerTeamGuest(team.id)) {
+    return (
+      <EmptyState
+        className="flex-1"
+        description={t('analytics.team.guestDescription')}
+        title={t('analytics.team.guestTitle')}
+      />
     );
   }
 

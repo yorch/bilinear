@@ -87,3 +87,14 @@ describe('CreateCycleModal', () => {
     expect(onClose).not.toHaveBeenCalled();
   });
 });
+
+describe('CreateCycleModal reopen', () => {
+  it('starts clean after a cancel', () => {
+    const props = { onClose: () => {}, onCreated: () => {}, teamId: 'team-1' };
+    const { rerender } = render(<CreateCycleModal {...props} open />);
+    fireEvent.change(screen.getByLabelText(/cycles.create.name/), { target: { value: 'Old' } });
+    rerender(<CreateCycleModal {...props} open={false} />);
+    rerender(<CreateCycleModal {...props} open />);
+    expect(screen.getByLabelText(/cycles.create.name/)).toHaveValue('');
+  });
+});

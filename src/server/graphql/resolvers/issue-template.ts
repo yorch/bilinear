@@ -1,11 +1,27 @@
 import { GraphQLError } from 'graphql';
 import type { IssueTemplate } from '../../../generated/prisma';
-import { requireAuth, requireTeamMember } from '../../middleware/auth';
+import { requireAuth, requireTeamMember, requireTeamMemberNotGuest } from '../../middleware/auth';
 import type {
   IssueTemplateCreateInput,
   IssueTemplateUpdateInput,
 } from '../../services/issue-template.service';
 import type { GraphQLContext } from '../context';
+
+/** Setting a new default clears the flag on its siblings; tell every client. */
+async function broadcastUndefaulted(
+  ctx: GraphQLContext & { orgId: string },
+  templates: IssueTemplate[],
+): Promise<void> {
+  for (const template of templates) {
+    await ctx.services.sync.createSyncAction(
+      ctx.orgId,
+      'U',
+      'IssueTemplate',
+      template.id,
+      template,
+    );
+  }
+}
 
 export const issueTemplateResolvers = {
   IssueTemplate: {
@@ -33,7 +49,7 @@ export const issueTemplateResolvers = {
           extensions: { code: 'NOT_FOUND' },
         });
       }
-      await requireTeamMember(ctx.prisma, existing.teamId, ctx.userId, ctx.orgId);
+      await requireTeamMemberNotGuest(ctx.prisma, existing.teamId, ctx.userId, ctx.orgId);
       const template = await ctx.services.issueTemplate.archive(id);
       const sync = await ctx.services.sync.createSyncAction(
         ctx.orgId,
@@ -54,14 +70,15 @@ export const issueTemplateResolvers = {
       ctx: GraphQLContext,
     ) => {
       requireAuth(ctx);
-      await requireTeamMember(ctx.prisma, input.teamId, ctx.userId, ctx.orgId);
+      await requireTeamMemberNotGuest(ctx.prisma, input.teamId, ctx.userId, ctx.orgId);
       const team = await ctx.services.team.findById(input.teamId);
       if (!team || team.organizationId !== ctx.orgId) {
         throw new GraphQLError('Team not found', {
           extensions: { code: 'NOT_FOUND' },
         });
       }
-      const template = await ctx.services.issueTemplate.create(input, ctx.userId);
+      const { template, undefaulted } = await ctx.services.issueTemplate.create(input, ctx.userId);
+      await broadcastUndefaulted(ctx, undefaulted);
       const sync = await ctx.services.sync.createSyncAction(
         ctx.orgId,
         'I',
@@ -89,7 +106,7 @@ export const issueTemplateResolvers = {
           extensions: { code: 'NOT_FOUND' },
         });
       }
-      await requireTeamMember(ctx.prisma, existing.teamId, ctx.userId, ctx.orgId);
+      await requireTeamMemberNotGuest(ctx.prisma, existing.teamId, ctx.userId, ctx.orgId);
       await ctx.services.issueTemplate.delete(id);
       const sync = await ctx.services.sync.createSyncAction(
         ctx.orgId,
@@ -118,8 +135,9 @@ export const issueTemplateResolvers = {
           extensions: { code: 'NOT_FOUND' },
         });
       }
-      await requireTeamMember(ctx.prisma, existing.teamId, ctx.userId, ctx.orgId);
-      const template = await ctx.services.issueTemplate.update(id, input);
+      await requireTeamMemberNotGuest(ctx.prisma, existing.teamId, ctx.userId, ctx.orgId);
+      const { template, undefaulted } = await ctx.services.issueTemplate.update(id, input);
+      await broadcastUndefaulted(ctx, undefaulted);
       const sync = await ctx.services.sync.createSyncAction(
         ctx.orgId,
         'U',

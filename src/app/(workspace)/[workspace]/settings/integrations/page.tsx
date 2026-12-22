@@ -15,7 +15,7 @@ import { useFormatters } from '@/hooks/use-formatters';
 import { useOrigin } from '@/hooks/use-origin';
 import { useRetryableFetch } from '@/hooks/use-retryable-fetch';
 import { useTranslations } from '@/hooks/use-translations';
-import { gqlMutate, gqlQuery } from '@/lib/graphql';
+import { gqlMutate, gqlQuery, isPermissionError } from '@/lib/graphql';
 import { toast } from '@/lib/toast';
 import { getErrorMessage } from '@/lib/utils';
 import { useStore } from '@/providers/store-provider';
@@ -137,6 +137,7 @@ const IntegrationsSettingsPage = observer(function IntegrationsSettingsPage() {
 
   const {
     data: githubData,
+    cause: githubCause,
     error: githubLoadError,
     loading,
     refetch: loadGithub,
@@ -145,12 +146,20 @@ const IntegrationsSettingsPage = observer(function IntegrationsSettingsPage() {
     () => gqlQuery<GitHubIntegration | null>(GITHUB_INTEGRATION_QUERY, {}, 'githubIntegration'),
     [],
     null,
-    { onError: () => toast.error(t('settings.integrations.loadGithubError')) },
+    {
+      onError: err => {
+        if (!isPermissionError(err)) {
+          toast.error(t('settings.integrations.loadGithubError'));
+        }
+      },
+    },
   );
 
   const {
     data: slackData,
+    cause: slackCause,
     error: slackLoadError,
+    loading: slackLoading,
     refetch: loadSlack,
     setData: setSlack,
   } = useRetryableFetch<SlackIntegration | null>(
@@ -167,6 +176,9 @@ const IntegrationsSettingsPage = observer(function IntegrationsSettingsPage() {
   // renders outside the error branch — from showing a stale connection.
   const integration = githubLoadError ? null : githubData;
   const slack = slackLoadError ? null : slackData;
+  // Both integrations are owner/admin-only, so for anyone else a retry can
+  // never succeed.
+  const forbidden = isPermissionError(githubCause) || isPermissionError(slackCause);
 
   async function handleSlackDisconnect() {
     setSaving(true);
@@ -257,211 +269,223 @@ const IntegrationsSettingsPage = observer(function IntegrationsSettingsPage() {
         title={t('settings.integrations.title')}
       />
       <div className="mx-auto w-full max-w-2xl space-y-8 px-4 py-6 md:p-8">
-        {/* GitHub */}
-        <section className="space-y-4 rounded-lg border border-border bg-card p-4 md:p-6">
-          <div className="flex items-center gap-3">
-            {/* GitHub mark SVG */}
-            <svg aria-hidden="true" className="h-6 w-6" fill="currentColor" viewBox="0 0 24 24">
-              <path d="M12 0C5.37 0 0 5.37 0 12c0 5.31 3.435 9.795 8.205 11.385.6.105.825-.255.825-.57 0-.285-.015-1.23-.015-2.235-3.015.555-3.795-.735-4.035-1.41-.135-.345-.72-1.41-1.23-1.695-.42-.225-1.02-.78-.015-.795.945-.015 1.62.87 1.845 1.23 1.08 1.815 2.805 1.305 3.495.99.105-.78.42-1.305.765-1.605-2.67-.3-5.46-1.335-5.46-5.925 0-1.305.465-2.385 1.23-3.225-.12-.3-.54-1.53.12-3.18 0 0 1.005-.315 3.3 1.23.96-.27 1.98-.405 3-.405s2.04.135 3 .405c2.295-1.56 3.3-1.23 3.3-1.23.66 1.65.24 2.88.12 3.18.765.84 1.23 1.905 1.23 3.225 0 4.605-2.805 5.625-5.475 5.925.435.375.81 1.095.81 2.22 0 1.605-.015 2.895-.015 3.3 0 .315.225.69.825.57A12.02 12.02 0 0 0 24 12c0-6.63-5.37-12-12-12z" />
-            </svg>
-            <div>
-              <h2 className="font-medium">{t('settings.integrations.github')}</h2>
-              <p className="text-sm text-muted-foreground">
-                {t('settings.integrations.githubDescription')}
-              </p>
-            </div>
-            {integration && (
-              <span className="ml-auto rounded-full bg-success-subtle px-2.5 py-0.5 text-xs font-medium text-success-subtle-foreground">
-                {t('settings.integrations.connected')}
-              </span>
-            )}
-          </div>
+        {forbidden && (
+          <p className="text-sm text-muted-foreground">{t('settings.integrations.forbidden')}</p>
+        )}
 
-          {loading ? (
-            <RowsSkeleton count={3} />
-          ) : githubLoadError ? (
-            <InlineRetry
-              message={t('settings.integrations.loadGithubError')}
-              onRetry={() => void loadGithub()}
-            />
-          ) : integration ? (
-            <div className="space-y-4">
-              <div className="rounded-md bg-muted/50 px-4 py-3 text-sm">
-                <p>
-                  {t('settings.integrations.connectedAs', { login: integration.githubLogin })}{' '}
-                  {formatDate(integration.createdAt)}
-                </p>
-                <p className="mt-2 text-muted-foreground">
-                  {t('settings.integrations.webhookUrlHint')}
-                </p>
-                <div className="mt-1">
-                  <ReadOnlyField
-                    label={t('settings.integrations.webhookUrlLabel')}
-                    onCopy={() => copyUrl(webhookUrl)}
-                    value={webhookUrl}
-                  />
+        {!forbidden && (
+          <>
+            {/* GitHub */}
+            <section className="space-y-4 rounded-lg border border-border bg-card p-4 md:p-6">
+              <div className="flex items-center gap-3">
+                {/* GitHub mark SVG */}
+                <svg aria-hidden="true" className="h-6 w-6" fill="currentColor" viewBox="0 0 24 24">
+                  <path d="M12 0C5.37 0 0 5.37 0 12c0 5.31 3.435 9.795 8.205 11.385.6.105.825-.255.825-.57 0-.285-.015-1.23-.015-2.235-3.015.555-3.795-.735-4.035-1.41-.135-.345-.72-1.41-1.23-1.695-.42-.225-1.02-.78-.015-.795.945-.015 1.62.87 1.845 1.23 1.08 1.815 2.805 1.305 3.495.99.105-.78.42-1.305.765-1.605-2.67-.3-5.46-1.335-5.46-5.925 0-1.305.465-2.385 1.23-3.225-.12-.3-.54-1.53.12-3.18 0 0 1.005-.315 3.3 1.23.96-.27 1.98-.405 3-.405s2.04.135 3 .405c2.295-1.56 3.3-1.23 3.3-1.23.66 1.65.24 2.88.12 3.18.765.84 1.23 1.905 1.23 3.225 0 4.605-2.805 5.625-5.475 5.925.435.375.81 1.095.81 2.22 0 1.605-.015 2.895-.015 3.3 0 .315.225.69.825.57A12.02 12.02 0 0 0 24 12c0-6.63-5.37-12-12-12z" />
+                </svg>
+                <div>
+                  <h2 className="font-medium">{t('settings.integrations.github')}</h2>
+                  <p className="text-sm text-muted-foreground">
+                    {t('settings.integrations.githubDescription')}
+                  </p>
                 </div>
+                {integration && (
+                  <span className="ml-auto rounded-full bg-success-subtle px-2.5 py-0.5 text-xs font-medium text-success-subtle-foreground">
+                    {t('settings.integrations.connected')}
+                  </span>
+                )}
               </div>
 
-              {revealedSecret && (
-                <ReadOnlyField
-                  label={t('settings.integrations.webhookSecretLabel')}
-                  onCopy={() => copyUrl(revealedSecret)}
-                  value={revealedSecret}
+              {loading ? (
+                <RowsSkeleton count={3} />
+              ) : githubLoadError ? (
+                <InlineRetry
+                  message={t('settings.integrations.loadGithubError')}
+                  onRetry={() => void loadGithub()}
                 />
-              )}
+              ) : integration ? (
+                <div className="space-y-4">
+                  <div className="rounded-md bg-muted/50 px-4 py-3 text-sm">
+                    <p>
+                      {t('settings.integrations.connectedAs', { login: integration.githubLogin })}{' '}
+                      {formatDate(integration.createdAt)}
+                    </p>
+                    <p className="mt-2 text-muted-foreground">
+                      {t('settings.integrations.webhookUrlHint')}
+                    </p>
+                    <div className="mt-1">
+                      <ReadOnlyField
+                        label={t('settings.integrations.webhookUrlLabel')}
+                        onCopy={() => copyUrl(webhookUrl)}
+                        value={webhookUrl}
+                      />
+                    </div>
+                  </div>
 
-              <div className="flex flex-wrap gap-2">
-                <Button
-                  disabled={saving}
-                  onClick={() => void handleRevealSecret()}
-                  size="sm"
-                  type="button"
-                  variant="outline"
-                >
-                  {t('settings.integrations.showWebhookSecret')}
-                </Button>
-                <Button
-                  disabled={saving}
-                  onClick={() => setPendingDisconnect('rotateSecret')}
-                  size="sm"
-                  type="button"
-                  variant="outline"
-                >
-                  {t('settings.integrations.rotateWebhookSecret')}
-                </Button>
-                <Button
-                  className="border-danger/40 text-danger-subtle-foreground"
-                  disabled={saving}
-                  onClick={() => setPendingDisconnect('github')}
-                  size="sm"
-                  type="button"
-                  variant="outline"
-                >
-                  {t('settings.integrations.disconnect')}
-                </Button>
-              </div>
-            </div>
-          ) : (
-            <div className="space-y-3">
-              {availability && !availability.githubConfigured ? (
-                <NotConfiguredRow
-                  envVars="GITHUB_CLIENT_ID / GITHUB_CLIENT_SECRET"
-                  provider={t('settings.integrations.github')}
-                />
+                  {revealedSecret && (
+                    <ReadOnlyField
+                      label={t('settings.integrations.webhookSecretLabel')}
+                      onCopy={() => copyUrl(revealedSecret)}
+                      value={revealedSecret}
+                    />
+                  )}
+
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      disabled={saving}
+                      onClick={() => void handleRevealSecret()}
+                      size="sm"
+                      type="button"
+                      variant="outline"
+                    >
+                      {t('settings.integrations.showWebhookSecret')}
+                    </Button>
+                    <Button
+                      disabled={saving}
+                      onClick={() => setPendingDisconnect('rotateSecret')}
+                      size="sm"
+                      type="button"
+                      variant="outline"
+                    >
+                      {t('settings.integrations.rotateWebhookSecret')}
+                    </Button>
+                    <Button
+                      className="border-danger/40 text-danger-subtle-foreground"
+                      disabled={saving}
+                      onClick={() => setPendingDisconnect('github')}
+                      size="sm"
+                      type="button"
+                      variant="outline"
+                    >
+                      {t('settings.integrations.disconnect')}
+                    </Button>
+                  </div>
+                </div>
               ) : (
-                <>
-                  <p className="text-sm text-muted-foreground">
-                    {t('settings.integrations.webhookSecretInstructions')}
-                  </p>
-                  <Button asChild disabled={!availability} size="sm">
-                    <a href="/api/integrations/github">
-                      {t('settings.integrations.connectGithub')}
-                    </a>
-                  </Button>
-                  <p className="text-xs text-muted-foreground">
-                    {t('settings.integrations.afterConnectingHint')}
-                  </p>
-                  <ReadOnlyField
-                    label={t('settings.integrations.webhookUrlLabel')}
-                    onCopy={() => copyUrl(webhookUrl)}
-                    value={webhookUrl}
+                <div className="space-y-3">
+                  {availability && !availability.githubConfigured ? (
+                    <NotConfiguredRow
+                      envVars="GITHUB_CLIENT_ID / GITHUB_CLIENT_SECRET"
+                      provider={t('settings.integrations.github')}
+                    />
+                  ) : (
+                    <>
+                      <p className="text-sm text-muted-foreground">
+                        {t('settings.integrations.webhookSecretInstructions')}
+                      </p>
+                      <Button asChild disabled={!availability} size="sm">
+                        <a href="/api/integrations/github">
+                          {t('settings.integrations.connectGithub')}
+                        </a>
+                      </Button>
+                      <p className="text-xs text-muted-foreground">
+                        {t('settings.integrations.afterConnectingHint')}
+                      </p>
+                      <ReadOnlyField
+                        label={t('settings.integrations.webhookUrlLabel')}
+                        onCopy={() => copyUrl(webhookUrl)}
+                        value={webhookUrl}
+                      />
+                    </>
+                  )}
+                </div>
+              )}
+            </section>
+
+            {/* Slack */}
+            <section className="space-y-4 rounded-lg border border-border bg-card p-4 md:p-6">
+              <div className="flex items-center gap-3">
+                <svg aria-hidden="true" className="h-6 w-6" viewBox="0 0 24 24">
+                  <path
+                    d="M6 15a2 2 0 1 1-2-2h2v2zm1 0a2 2 0 0 1 4 0v5a2 2 0 1 1-4 0v-5zm2-8a2 2 0 1 1 2-2v2H9zm0 1a2 2 0 0 1 0 4H4a2 2 0 1 1 0-4h5zm8 2a2 2 0 1 1 2 2h-2v-2zm-1 0a2 2 0 0 1-4 0V5a2 2 0 1 1 4 0v5zm-2 8a2 2 0 1 1-2 2v-2h2zm0-1a2 2 0 0 1 0-4h5a2 2 0 1 1 0 4h-5z"
+                    fill="currentColor"
                   />
-                </>
-              )}
-            </div>
-          )}
-        </section>
-
-        {/* Slack */}
-        <section className="space-y-4 rounded-lg border border-border bg-card p-4 md:p-6">
-          <div className="flex items-center gap-3">
-            <svg aria-hidden="true" className="h-6 w-6" viewBox="0 0 24 24">
-              <path
-                d="M6 15a2 2 0 1 1-2-2h2v2zm1 0a2 2 0 0 1 4 0v5a2 2 0 1 1-4 0v-5zm2-8a2 2 0 1 1 2-2v2H9zm0 1a2 2 0 0 1 0 4H4a2 2 0 1 1 0-4h5zm8 2a2 2 0 1 1 2 2h-2v-2zm-1 0a2 2 0 0 1-4 0V5a2 2 0 1 1 4 0v5zm-2 8a2 2 0 1 1-2 2v-2h2zm0-1a2 2 0 0 1 0-4h5a2 2 0 1 1 0 4h-5z"
-                fill="currentColor"
-              />
-            </svg>
-            <div>
-              <h2 className="font-medium">{t('settings.integrations.slack')}</h2>
-              <p className="text-sm text-muted-foreground">
-                {t('settings.integrations.slackDescriptionPrefix')}{' '}
-                <code className="font-mono">/bilinear</code>{' '}
-                {t('settings.integrations.slackDescriptionSuffix')}
-              </p>
-            </div>
-            {slack && (
-              <span className="ml-auto rounded-full bg-success-subtle px-2.5 py-0.5 text-xs font-medium text-success-subtle-foreground">
-                {t('settings.integrations.connected')}
-              </span>
-            )}
-          </div>
-
-          {slackLoadError ? (
-            <InlineRetry
-              message={t('common.somethingWentWrong')}
-              onRetry={() => void loadSlack()}
-            />
-          ) : slack ? (
-            <div className="space-y-4">
-              <div className="rounded-md bg-muted/50 px-4 py-3 text-sm">
-                <p>
-                  {t('settings.integrations.connectedTo', { name: slack.slackTeamName })}{' '}
-                  {formatDate(slack.createdAt)}
-                </p>
-              </div>
-              <div>
-                <label className="block text-sm font-medium mb-1" htmlFor="slack-default-team">
-                  {t('settings.integrations.defaultTeamForNewIssues')}
-                </label>
-                <SimpleSelect
-                  id="slack-default-team"
-                  onChange={value => void handleSetDefaultTeam(value)}
-                  options={[
-                    { label: t('settings.integrations.chooseATeam'), value: '' },
-                    ...teams.map(team => ({ label: team.name, value: team.id })),
-                  ]}
-                  value={slack.defaultTeamId ?? ''}
-                />
-              </div>
-              <Button
-                className="border-danger/40 text-danger-subtle-foreground"
-                disabled={saving}
-                onClick={() => setPendingDisconnect('slack')}
-                size="sm"
-                type="button"
-                variant="outline"
-              >
-                {t('settings.integrations.disconnect')}
-              </Button>
-            </div>
-          ) : (
-            <div className="space-y-3">
-              {availability && !availability.slackConfigured ? (
-                <NotConfiguredRow
-                  envVars="SLACK_CLIENT_ID / SLACK_CLIENT_SECRET"
-                  provider={t('settings.integrations.slack')}
-                />
-              ) : (
-                <>
+                </svg>
+                <div>
+                  <h2 className="font-medium">{t('settings.integrations.slack')}</h2>
                   <p className="text-sm text-muted-foreground">
-                    {t('settings.integrations.connectSlackHintPrefix')}{' '}
+                    {t('settings.integrations.slackDescriptionPrefix')}{' '}
                     <code className="font-mono">/bilinear</code>{' '}
-                    {t('settings.integrations.connectSlackHintSuffix')}
+                    {t('settings.integrations.slackDescriptionSuffix')}
                   </p>
-                  <ReadOnlyField
-                    label={t('settings.integrations.slackRequestUrlLabel')}
-                    onCopy={() => copyUrl(`${appUrl}/api/integrations/slack/commands`)}
-                    value={`${appUrl}/api/integrations/slack/commands`}
-                  />
-                  <Button asChild disabled={!availability} size="sm">
-                    <a href="/api/integrations/slack">{t('settings.integrations.connectSlack')}</a>
+                </div>
+                {slack && (
+                  <span className="ml-auto rounded-full bg-success-subtle px-2.5 py-0.5 text-xs font-medium text-success-subtle-foreground">
+                    {t('settings.integrations.connected')}
+                  </span>
+                )}
+              </div>
+
+              {slackLoading ? (
+                <RowsSkeleton count={2} />
+              ) : slackLoadError ? (
+                <InlineRetry
+                  message={t('common.somethingWentWrong')}
+                  onRetry={() => void loadSlack()}
+                />
+              ) : slack ? (
+                <div className="space-y-4">
+                  <div className="rounded-md bg-muted/50 px-4 py-3 text-sm">
+                    <p>
+                      {t('settings.integrations.connectedTo', { name: slack.slackTeamName })}{' '}
+                      {formatDate(slack.createdAt)}
+                    </p>
+                  </div>
+                  <div>
+                    <label className="block text-sm font-medium mb-1" htmlFor="slack-default-team">
+                      {t('settings.integrations.defaultTeamForNewIssues')}
+                    </label>
+                    <SimpleSelect
+                      id="slack-default-team"
+                      onChange={value => void handleSetDefaultTeam(value)}
+                      options={[
+                        { label: t('settings.integrations.chooseATeam'), value: '' },
+                        ...teams.map(team => ({ label: team.name, value: team.id })),
+                      ]}
+                      value={slack.defaultTeamId ?? ''}
+                    />
+                  </div>
+                  <Button
+                    className="border-danger/40 text-danger-subtle-foreground"
+                    disabled={saving}
+                    onClick={() => setPendingDisconnect('slack')}
+                    size="sm"
+                    type="button"
+                    variant="outline"
+                  >
+                    {t('settings.integrations.disconnect')}
                   </Button>
-                </>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {availability && !availability.slackConfigured ? (
+                    <NotConfiguredRow
+                      envVars="SLACK_CLIENT_ID / SLACK_CLIENT_SECRET"
+                      provider={t('settings.integrations.slack')}
+                    />
+                  ) : (
+                    <>
+                      <p className="text-sm text-muted-foreground">
+                        {t('settings.integrations.connectSlackHintPrefix')}{' '}
+                        <code className="font-mono">/bilinear</code>{' '}
+                        {t('settings.integrations.connectSlackHintSuffix')}
+                      </p>
+                      <ReadOnlyField
+                        label={t('settings.integrations.slackRequestUrlLabel')}
+                        onCopy={() => copyUrl(`${appUrl}/api/integrations/slack/commands`)}
+                        value={`${appUrl}/api/integrations/slack/commands`}
+                      />
+                      <Button asChild disabled={!availability} size="sm">
+                        <a href="/api/integrations/slack">
+                          {t('settings.integrations.connectSlack')}
+                        </a>
+                      </Button>
+                    </>
+                  )}
+                </div>
               )}
-            </div>
-          )}
-        </section>
+            </section>
+          </>
+        )}
 
         <ConfirmDialog
           confirmLabel={

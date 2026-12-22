@@ -1,6 +1,7 @@
 import { GraphQLError } from 'graphql';
-import { requireAuth, requireTeamMember, requireTeamOwner } from '../../middleware/auth';
+import { requireAuth } from '../../middleware/auth';
 import type { GraphQLContext } from '../context';
+import { requireTeamManager } from '../team-access';
 
 export const teamMembershipResolvers = {
   Mutation: {
@@ -27,7 +28,15 @@ export const teamMembershipResolvers = {
         });
       }
 
-      await requireTeamOwner(ctx.prisma, input.teamId, ctx.userId, ctx.orgId);
+      await requireTeamManager(ctx, input.teamId);
+
+      // The FK only proves the user exists somewhere on the platform; without
+      // this a foreign user id would join the roster and leak its name/email.
+      if (!(await ctx.services.organization.isMember(ctx.orgId, input.userId))) {
+        throw new GraphQLError('User is not a member of this workspace', {
+          extensions: { code: 'BAD_USER_INPUT' },
+        });
+      }
 
       try {
         const teamMembership = await ctx.services.team.addMember(
@@ -71,17 +80,17 @@ export const teamMembershipResolvers = {
 
       const isSelf = membership.userId === ctx.userId;
       if (!isSelf) {
-        await requireTeamOwner(ctx.prisma, membership.teamId, ctx.userId, ctx.orgId);
+        await requireTeamManager(ctx, membership.teamId);
       }
 
       await ctx.services.team.removeMember(id);
-      const sync = await ctx.services.sync.createSyncAction(
-        ctx.orgId,
-        'D',
-        'TeamMembership',
+      // The payload names the member so their own client can recognise that it
+      // just lost the team and drop the team's cached data.
+      const sync = await ctx.services.sync.createSyncAction(ctx.orgId, 'D', 'TeamMembership', id, {
         id,
-        null,
-      );
+        teamId: membership.teamId,
+        userId: membership.userId,
+      });
       return { lastSyncId: sync.id.toString(), success: true };
     },
 
@@ -105,10 +114,13 @@ export const teamMembershipResolvers = {
         });
       }
 
-      if (input.isOwner !== undefined) {
-        await requireTeamOwner(ctx.prisma, membership.teamId, ctx.userId, ctx.orgId);
-      } else {
-        await requireTeamMember(ctx.prisma, membership.teamId, ctx.userId, ctx.orgId);
+      // Members (guests included) may only reorder their own row. Anything that
+      // changes what someone can do — `role` as much as `isOwner` — is the
+      // manager's: a guest who could write `role` would simply promote itself.
+      const isSelfReorder =
+        membership.userId === ctx.userId && input.isOwner === undefined && input.role === undefined;
+      if (!isSelfReorder) {
+        await requireTeamManager(ctx, membership.teamId);
       }
 
       const teamMembership = await ctx.services.team.updateMembership(id, input);

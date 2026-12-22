@@ -17,6 +17,7 @@ import { UserAvatar } from '@/components/ui/user-avatar';
 import { useTranslations } from '@/hooks/use-translations';
 import { getCycleDisplayName } from '@/lib/cycle-utils';
 import { cn, TOUCH_TARGET, TOUCH_TARGET_SQUARE } from '@/lib/utils';
+import { canWriteToTeam } from '@/lib/viewer-team-roles';
 import { useStore } from '@/providers/store-provider';
 import type { IssueLabel, IssueUser, WorkflowState } from '@/types/issues';
 
@@ -229,7 +230,7 @@ export const BulkActionBar = observer(function BulkActionBar({
   const cycles = cycleTeamId ? cycleStore.findByTeamId(cycleTeamId) : [];
   const projects = projectStore.all;
   const otherTeams = teamStore.all
-    .filter(team => team.id !== cycleTeamId)
+    .filter(team => team.id !== cycleTeamId && canWriteToTeam(team.id))
     .sort((a, b) => a.name.localeCompare(b.name));
 
   const renderLabel = (close: () => void) =>
@@ -238,7 +239,7 @@ export const BulkActionBar = observer(function BulkActionBar({
         className={POPOVER_ITEM_CLASS}
         key={l.id}
         onClick={() => {
-          onUpdate({ labelIds: [l.id] });
+          onUpdate({ addLabelIds: [l.id] });
           close();
         }}
         type="button"
@@ -300,7 +301,7 @@ export const BulkActionBar = observer(function BulkActionBar({
           type="button"
         >
           <RefreshCw className="h-3 w-3 shrink-0 text-muted-foreground" />
-          <span className="truncate">{getCycleDisplayName(c)}</span>
+          <span className="truncate">{getCycleDisplayName(c, t)}</span>
         </button>
       ))}
     </>

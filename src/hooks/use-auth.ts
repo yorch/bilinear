@@ -1,9 +1,13 @@
 'use client';
 
-import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useState } from 'react';
-import { GqlError, gql, gqlQuery, isGqlErrorCode } from '@/lib/graphql';
-import { TransactionQueue } from '@/lib/transaction-queue';
+import { signOut } from '@/lib/auth-session';
+import { GqlError, gqlQuery, isGqlErrorCode } from '@/lib/graphql';
+import { createClientLogger } from '@/lib/logger';
+import { toast } from '@/lib/toast';
+import { useTranslations } from './use-translations';
+
+const log = createClientLogger('useAuth');
 
 interface AuthUser {
   displayName: string;
@@ -28,7 +32,7 @@ const VIEWER_QUERY = `
 `;
 
 export function useAuth() {
-  const router = useRouter();
+  const t = useTranslations();
   const [state, setState] = useState<AuthState>({
     error: null,
     loading: true,
@@ -60,15 +64,17 @@ export function useAuth() {
   }, [fetchViewer]);
 
   const logout = useCallback(async () => {
-    await gql('mutation { logout { success } }');
-    await fetch('/api/auth/session', { method: 'DELETE' });
-
-    // Drop the previous user's session reference so any racing enqueue
-    // can't stamp a new transaction with stale ids before page navigation.
-    TransactionQueue.clearActiveSession();
-    setState({ error: null, loading: false, user: null });
-    router.push('/login');
-  }, [router]);
+    try {
+      await signOut();
+    } catch (err) {
+      log.error('Sign out failed', err);
+      toast.error(t('common.somethingWentWrong'));
+      return;
+    }
+    // A full document load, not a client-side navigation: the store singleton
+    // and the sync engine live as long as the document does.
+    window.location.assign('/login');
+  }, [t]);
 
   return { ...state, logout, refetch: fetchViewer };
 }

@@ -11,6 +11,10 @@ const cycles = [
 ];
 let teamList = teams;
 
+vi.mock('@/hooks/use-translations', () => ({
+  useTranslations: () => (key: string, params?: { number: number }) =>
+    key === 'cycles.defaultName' ? `Ciclo ${params?.number}` : key,
+}));
 vi.mock('@/providers/store-provider', () => ({
   useStore: () => ({
     cycleStore: { all: cycles, findByTeamId: (id: string) => cycles.filter(c => c.teamId === id) },
@@ -24,16 +28,16 @@ const { hasMixedEstimationScales, qualifyCycleLabel, useFilterLookups } = await 
 );
 
 describe('useFilterLookups across teams', () => {
-  it('qualifies cycle labels with the team key so "Cycle 3" is not ambiguous', () => {
+  it('qualifies localized cycle labels with the team key so "Cycle 3" is not ambiguous', () => {
     teamList = teams;
     const { result } = renderHook(() => useFilterLookups());
-    expect(result.current.cycles?.map(c => c.label)).toEqual(['ENG · Cycle 3', 'OPS · Cycle 3']);
+    expect(result.current.cycles?.map(c => c.label)).toEqual(['ENG · Ciclo 3', 'OPS · Ciclo 3']);
   });
 
   it('leaves labels bare for a single team and flags mixed estimate scales for several', () => {
     teamList = teams;
     const single = renderHook(() => useFilterLookups('t1')).result.current;
-    expect(single.cycles?.map(c => c.label)).toEqual(['Cycle 3']);
+    expect(single.cycles?.map(c => c.label)).toEqual(['Ciclo 3']);
     expect(single.estimateScaleMixed).toBe(false);
     expect(renderHook(() => useFilterLookups()).result.current.estimateScaleMixed).toBe(true);
   });

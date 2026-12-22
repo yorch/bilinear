@@ -13,7 +13,9 @@ import {
   hashRoadmapPassword,
   isRoadmapOrgLive,
   isRoadmapUnlockTokenValid,
+  MAX_ROADMAP_PASSWORD_LENGTH,
   RoadmapPasswordError,
+  RoadmapPasswordTooLongError,
   RoadmapService,
   RoadmapSlugConflictError,
   RoadmapSlugInvalidError,
@@ -85,14 +87,25 @@ describe('RoadmapService', () => {
     });
   });
 
-  describe('findBySlug', () => {
-    it('finds by slug', async () => {
-      prisma.publicRoadmap.findUnique.mockResolvedValue(TEST_ROADMAP);
-      const result = await service.findBySlug(URL_KEY);
-      expect(result).toEqual(TEST_ROADMAP);
-      expect(prisma.publicRoadmap.findUnique).toHaveBeenCalledWith({
-        where: { slug: URL_KEY },
-      });
+  describe('findLiveBySlug', () => {
+    const LIVE = { archivedAt: null, suspendedAt: null };
+
+    it('returns an enabled roadmap of a live workspace, without the workspace row', async () => {
+      prisma.publicRoadmap.findUnique.mockResolvedValue({ ...TEST_ROADMAP, organization: LIVE });
+      expect(await service.findLiveBySlug(URL_KEY)).toEqual(TEST_ROADMAP);
+    });
+
+    it('hides a missing, disabled, suspended or archived one', async () => {
+      const hidden = [
+        null,
+        { ...TEST_ROADMAP, enabled: false, organization: LIVE },
+        { ...TEST_ROADMAP, organization: { ...LIVE, suspendedAt: new Date() } },
+        { ...TEST_ROADMAP, organization: { ...LIVE, archivedAt: new Date() } },
+      ];
+      for (const row of hidden) {
+        prisma.publicRoadmap.findUnique.mockResolvedValue(row);
+        expect(await service.findLiveBySlug(URL_KEY)).toBeNull();
+      }
     });
   });
 
@@ -146,6 +159,13 @@ describe('RoadmapService', () => {
 
       const createCall = prisma.publicRoadmap.create.mock.calls[0][0];
       expect(createCall.data.passwordHash).toMatch(/^[0-9a-f]+:[0-9a-f]+$/);
+    });
+
+    it('refuses a password longer than verification accepts', async () => {
+      await expect(
+        service.upsert(ORG_ID, URL_KEY, { password: 'x'.repeat(MAX_ROADMAP_PASSWORD_LENGTH + 1) }),
+      ).rejects.toThrow(RoadmapPasswordTooLongError);
+      expect(prisma.publicRoadmap.create).not.toHaveBeenCalled();
     });
 
     it('clears the password when empty string is passed', async () => {
@@ -226,10 +246,12 @@ describe('RoadmapService', () => {
       prisma.issue.groupBy
         .mockResolvedValueOnce([{ _count: 4, projectId: 'proj-1' }])
         .mockResolvedValueOnce([{ _count: 1, projectId: 'proj-1' }]);
+      prisma.projectMilestone.groupBy.mockResolvedValue([{ _count: 2, projectId: 'proj-1' }]);
 
       const projects = await service.getRoadmapProjects(ORG_ID);
       expect(projects).toHaveLength(1);
       expect(projects[0]).toMatchObject({
+        completedMilestoneCount: 2,
         id: 'proj-1',
         name: 'Alpha',
         progress: 0.25,

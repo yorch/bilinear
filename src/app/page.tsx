@@ -1,4 +1,5 @@
 import { redirect } from 'next/navigation';
+import { ssoLoginPath } from '@/lib/sso-login';
 import { readSessionClaim } from '@/server/lib/session-claim';
 import { UserService } from '@/server/services/user.service';
 import { prisma } from '../server/lib/prisma';
@@ -24,15 +25,25 @@ export default async function RootPage() {
 
   const userService = new UserService(prisma);
 
-  // Both lookups filter out archived/suspended orgs, so whichever wins is a
-  // workspace the session can enter.
+  // Both lookups filter out orgs this session may not enter (archived,
+  // suspended, or behind SSO), so whichever wins is a workspace that opens.
   const org =
     (claim.orgId
-      ? (await userService.findUsableMembership(claim.userId, claim.orgId))?.organization
-      : null) ?? (await userService.getOrganizationForUser(claim.userId));
+      ? (await userService.findUsableMembership(claim.userId, claim.orgId, claim))?.organization
+      : null) ?? (await userService.getOrganizationForUser(claim.userId, claim));
 
   if (org) {
     redirect(`/${org.urlKey}`);
+  }
+
+  // An SSO session is only good for its own workspace, so losing that one means
+  // signing in again, not onboarding.
+  if (claim.ssoOrgId) {
+    redirect(ssoLoginPath({ reason: 'bound' }));
+  }
+  const gate = claim.impersonatorId ? null : await userService.findSsoGate(claim.userId);
+  if (gate) {
+    redirect(ssoLoginPath({ org: gate.urlKey, reason: 'required' }));
   }
 
   // Authenticated but no workspace they can enter — send to onboarding

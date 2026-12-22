@@ -10,8 +10,9 @@ exist against a real database.
 
 ## When to run this
 
-Any change to `prisma/schema.prisma` or `prisma/migrations/**`. Also before
-deploying, since none of it is covered by CI.
+Any change to `prisma/schema.prisma` or `prisma/migrations/**`. CI runs the
+same verifiers, plus the drift check through `scripts/check-schema-drift.mjs`;
+running them here first is quicker than waiting for it.
 
 ## The policy that governs where a change goes
 
@@ -60,8 +61,8 @@ the `xact_id` statement** — it is what makes the commit-order fence's
 `ORDER BY (xact_id, id)` read cheap. Treat *any other* statement as real drift
 and fold it into the baseline.
 
-Because of this, `--exit-code` will not return 0. Do not wire it into CI
-expecting green.
+Because of this, `--exit-code` will not return 0. CI uses
+`scripts/check-schema-drift.mjs`, which allows exactly those two statements.
 
 **2. `migrate diff` is blind to the entire custom migration.** It compares the
 database against `schema.prisma`, and everything in the custom file is by

@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { feedTokenOrgId } from '@/server/lib/calendar-feed-token';
 import { prisma } from '@/server/lib/prisma';
 
 export const runtime = 'nodejs';
@@ -27,18 +28,28 @@ export async function GET(
   const rawToken = token.replace(/\.ics$/, '');
 
   const user = await prisma.user.findUnique({
-    select: { id: true, name: true },
+    select: { active: true, id: true, name: true },
     where: { calendarFeedToken: rawToken },
   });
 
-  if (!user) {
+  if (!user?.active) {
     return new NextResponse('Not found', { status: 404 });
   }
 
-  // Fetch every upcoming cycle for every team the user is a member of.
+  // Fetch every upcoming cycle for every live team the user is a member of.
+  // The URL outlives sessions, so it re-checks what a session would: a
+  // suspended or archived workspace (or an archived team) stops publishing.
+  const orgId = feedTokenOrgId(rawToken);
   const memberships = await prisma.teamMembership.findMany({
     select: { teamId: true },
-    where: { userId: user.id },
+    where: {
+      team: {
+        archivedAt: null,
+        organization: { archivedAt: null, suspendedAt: null },
+        ...(orgId ? { organizationId: orgId } : {}),
+      },
+      userId: user.id,
+    },
   });
   const teamIds = memberships.map(m => m.teamId);
 

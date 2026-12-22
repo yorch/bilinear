@@ -9,13 +9,14 @@ import { cn, TOUCH_TARGET } from '@/lib/utils';
 import { useStore } from '@/providers/store-provider';
 
 interface ProjectSelectProps {
+  /** Open the picker immediately (keyboard shortcut); clicking the trigger still works. */
+  forceOpen?: boolean;
   /** Text shown beside the icon while no project is set. */
   label?: string;
   /** Show `label` only below `lg`, where the detail view hides its row labels. */
   labelBelowLg?: boolean;
   onChange: (projectId: string | null) => void;
   onClose?: () => void;
-  open?: boolean;
   value: string | null;
 }
 
@@ -23,8 +24,8 @@ export const ProjectSelect = observer(function ProjectSelect({
   value,
   label,
   labelBelowLg,
+  forceOpen,
   onChange,
-  open,
   onClose,
 }: ProjectSelectProps) {
   const t = useTranslations();
@@ -41,6 +42,7 @@ export const ProjectSelect = observer(function ProjectSelect({
         </>
       }
       emptyText={t('properties.project.noProjectsFound')}
+      forceOpen={forceOpen}
       getKey={project => project.id}
       isSelected={project => project.id === value}
       items={projects}
@@ -48,7 +50,6 @@ export const ProjectSelect = observer(function ProjectSelect({
       onClear={value ? () => onChange(null) : undefined}
       onClose={onClose}
       onSelect={project => onChange(project.id)}
-      open={open}
       renderItem={project => (
         <>
           <span

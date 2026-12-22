@@ -2,6 +2,7 @@
 
 import type { FilterLookups } from '@/components/issues/filter-builder';
 import { SCALE_OPTIONS } from '@/components/properties/estimate-picker';
+import { useTranslations } from '@/hooks/use-translations';
 import { getCycleDisplayName } from '@/lib/cycle-utils';
 import type { FilterContext } from '@/lib/filter-engine';
 import { useStore } from '@/providers/store-provider';
@@ -12,6 +13,7 @@ import { useStore } from '@/providers/store-provider';
  * Pass `teamId` to restrict cycles to one team; omit it (My Issues) for all.
  */
 export function useFilterLookups(teamId?: string | null): FilterLookups {
+  const t = useTranslations();
   const { cycleStore, projectStore, teamStore } = useStore();
   const cycles = teamId ? cycleStore.findByTeamId(teamId) : cycleStore.all;
   // Across teams ("Cycle 3" exists in each), qualify the label with the team key.
@@ -21,7 +23,7 @@ export function useFilterLookups(teamId?: string | null): FilterLookups {
     cycles: cycles.map(c => ({
       id: c.id,
       label: qualifyCycleLabel(
-        getCycleDisplayName(c),
+        getCycleDisplayName(c, t),
         qualify ? teamStore.findById(c.teamId)?.key : undefined,
       ),
       number: c.number,

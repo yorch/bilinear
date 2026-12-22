@@ -78,3 +78,21 @@ export function stampCoversRequiredCollections(stamp: unknown): boolean {
   const present = new Set(stamp.filter((name): name is string => typeof name === 'string'));
   return CACHED_COLLECTIONS.every(name => present.has(name));
 }
+
+interface ClearableTable {
+  clear(): PromiseLike<void>;
+}
+
+/**
+ * Empty everything replicated from the server, cursor and ownership stamps
+ * included. `pendingTransactions` is spared: its rows exist nowhere else and
+ * carry their own owner (see `TransactionQueue`).
+ */
+export async function clearCachedData(database: {
+  pendingTransactions: ClearableTable;
+  tables: readonly ClearableTable[];
+}): Promise<void> {
+  await Promise.all(
+    database.tables.filter(t => t !== database.pendingTransactions).map(t => t.clear()),
+  );
+}

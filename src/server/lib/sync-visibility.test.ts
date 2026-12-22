@@ -30,10 +30,20 @@ describe('getSyncVisibilityBatch', () => {
     expect(isUnrestricted(bob)).toBe(false);
     expect(prisma.team.findMany).toHaveBeenCalledTimes(1);
     expect(prisma.teamMemberRole.findMany).toHaveBeenCalledTimes(1);
-    // Only private, live teams are consulted — public teams never hide anything.
+    // Public teams never hide anything. Archived ones do: archiving a private
+    // team must not reveal it, nor lift a guest's restriction.
     expect(prisma.team.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { archivedAt: null, organizationId: { in: ['org-1'] }, private: true },
+        where: { organizationId: { in: ['org-1'] }, private: true },
+      }),
+    );
+    expect(prisma.teamMemberRole.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          role: 'guest',
+          team: { organizationId: { in: ['org-1'] } },
+          userId: { in: ['alice', 'bob'] },
+        },
       }),
     );
   });

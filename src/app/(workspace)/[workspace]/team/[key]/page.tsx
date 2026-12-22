@@ -20,6 +20,7 @@ import { SyncErrorState } from '@/components/shared/sync-error-state';
 import { Button } from '@/components/ui/button';
 import { PageHeader, Toolbar } from '@/components/ui/page-header';
 import { IssueListSkeleton } from '@/components/ui/skeleton';
+import { createCustomView } from '@/components/views/create-custom-view';
 import { type SaveViewInput, SaveViewModal } from '@/components/views/save-view-modal';
 import { type ListOrderBy, orderByToSort } from '@/components/views/view-layout';
 import { useDocumentTitle } from '@/hooks/use-document-title';
@@ -39,7 +40,6 @@ import {
   createEmptyFilterSet,
   type FilterSet,
 } from '@/lib/filter-engine';
-import { gql } from '@/lib/graphql';
 import {
   type CompletedIssuesMode,
   effectiveCompletedMode,
@@ -49,24 +49,11 @@ import {
 } from '@/lib/issue-list-visibility';
 import { toIssueDetail, toIssueLabels, toIssueUsers } from '@/lib/issue-mappers';
 import { buildIssueHref } from '@/lib/issue-nav';
+import { compareManualOrder } from '@/lib/issue-order';
 import { toast } from '@/lib/toast';
 import { cn, TOUCH_TARGET, TOUCH_TARGET_SQUARE } from '@/lib/utils';
 import { useStore } from '@/providers/store-provider';
 import type { IssueDetail, IssueLabel, IssueUser } from '@/types/issues';
-
-// ---------------------------------------------------------------------------
-// GraphQL mutations
-// ---------------------------------------------------------------------------
-
-const CUSTOM_VIEW_CREATE_MUTATION = `
-  mutation CustomViewCreate($input: CustomViewCreateInput!) {
-    customViewCreate(input: $input) {
-      success
-      lastSyncId
-      customView { id name }
-    }
-  }
-`;
 
 // ---------------------------------------------------------------------------
 // Page component (observer so it re-renders on MobX store changes)
@@ -164,7 +151,7 @@ const TeamIssues = observer(function TeamIssues() {
         if (posA !== posB) {
           return posA - posB;
         }
-        return a.sortOrder - b.sortOrder;
+        return compareManualOrder(a, b);
       });
   };
 
@@ -212,6 +199,7 @@ const TeamIssues = observer(function TeamIssues() {
     closeDetail,
     deleteDialogProps,
     detailIssue,
+    detailOpenProperty,
     handleArchive,
     handleArchiveMany,
     handleDeleteMany,
@@ -221,6 +209,7 @@ const TeamIssues = observer(function TeamIssues() {
     requestDelete,
     selectedId,
     setBoardGroupBy,
+    setDetailOpenProperty,
     setOpenProperty,
     setSelectedId,
     setSwimlaneBy,
@@ -474,8 +463,11 @@ const TeamIssues = observer(function TeamIssues() {
         ) : (
           <BoardView
             groupBy={boardGroupBy}
+            hasActiveFilters={filterSet.conditions.length > 0}
             issues={issues}
             labels={labels}
+            onBulkUpdate={handleBulkUpdate}
+            onClearFilters={() => setFilterSet(createEmptyFilterSet())}
             onOpen={handleOpen}
             onSelect={setSelectedId}
             onUpdate={handleUpdate}
@@ -492,7 +484,9 @@ const TeamIssues = observer(function TeamIssues() {
         issue={detailIssue}
         labels={labels}
         onClose={closeDetail}
+        onPropertyClose={() => setDetailOpenProperty(null)}
         onUpdate={handleUpdate}
+        openProperty={detailOpenProperty}
         states={states}
         users={users}
       />
@@ -510,18 +504,11 @@ const TeamIssues = observer(function TeamIssues() {
         initialSort={orderByToSort(orderBy)}
         onClose={() => setSaveViewOpen(false)}
         onSubmit={async (input: SaveViewInput) => {
-          const res = await gql(CUSTOM_VIEW_CREATE_MUTATION, {
-            input: { ...input, teamId },
-          });
-          if (res.errors?.length) {
-            throw new Error((res.errors[0] as { message: string }).message);
-          }
-          const created = (res.data as { customViewCreate?: { customView?: { id?: string } } })
-            ?.customViewCreate?.customView;
+          const createdId = await createCustomView(input, teamId);
           toast.success(t('issues.viewSaved'));
           // Land on the view that was just made, so the save is visible.
-          if (created?.id) {
-            router.push(`/${workspace}/team/${teamKey}/view/${created.id}`);
+          if (createdId) {
+            router.push(`/${workspace}/team/${teamKey}/view/${createdId}`);
           }
         }}
         open={saveViewOpen}

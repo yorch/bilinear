@@ -12,8 +12,7 @@ test.describe('Team Management', () => {
   });
 
   test('sidebar shows teams', async ({ page }) => {
-    // At least one team navigation link should be present
-    await expect(page.locator('aside nav')).toBeVisible();
+    await expect(page.locator('aside nav a[href*="/team/"]').first()).toBeVisible();
   });
 
   test('navigating to a team shows its issues', async ({ page }) => {

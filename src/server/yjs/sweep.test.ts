@@ -18,14 +18,17 @@ const DOC_ID = '00000000-0000-0000-0000-00000000d0c1';
 
 const state = vi.hoisted(() => ({
   active: new Set<string>(),
+  orgRoles: {} as Record<string, string>,
   roles: {} as Record<string, string>,
+  saml: null as { enabled: boolean; ssoEnforced: boolean } | null,
   teamMembers: new Set<string>(),
 }));
 
 vi.mock('@/server/lib/jwt', () => ({
   verifyWsTicket: async (t: string) => ({
     orgId: '00000000-0000-0000-0000-0000000000f0',
-    userId: t,
+    ssoExempt: t.endsWith('+sso'),
+    userId: t.replace('+sso', ''),
   }),
 }));
 vi.mock('@/server/lib/prisma', () => ({
@@ -39,10 +42,16 @@ vi.mock('@/server/lib/prisma', () => ({
       update: async () => undefined,
     },
     issue: { findFirst: async () => null, update: async () => undefined },
-    organization: { findUnique: async () => ({ archivedAt: null, suspendedAt: null }) },
+    organization: {
+      findUnique: async () => ({
+        archivedAt: null,
+        samlConfiguration: state.saml,
+        suspendedAt: null,
+      }),
+    },
     organizationMember: {
       findMany: async ({ where }: { where: { userId: { in: string[] } } }) =>
-        where.userId.in.map(userId => ({ role: 'member', userId })),
+        where.userId.in.map(userId => ({ role: state.orgRoles[userId] ?? 'member', userId })),
       findUnique: async () => ({ role: 'member' }),
     },
     teamMemberRole: {
@@ -135,6 +144,8 @@ describe('yjs periodic access sweep', () => {
     state.active = new Set(['member', 'other']);
     state.teamMembers = new Set(['member', 'other']);
     state.roles = { member: 'member', other: 'member' };
+    state.orgRoles = {};
+    state.saml = null;
     // The previous test's clients are destroyed in afterEach; wait for the
     // server to unload their room so a stale connection cannot be spied on.
     await vi.waitFor(() => expect(server.hocuspocus.documents.size).toBe(0), { timeout: 5000 });
@@ -199,5 +210,26 @@ describe('yjs periodic access sweep', () => {
     await sweepRevokedYjsConnections();
     expect(gone.closeSpy).toHaveBeenCalledTimes(1);
     expect(kept.closeSpy).not.toHaveBeenCalled();
+  });
+
+  it('closes only ordinary sessions, owners excepted, once the org enforces SSO', async () => {
+    state.active.add('boss');
+    state.teamMembers.add('boss');
+    state.roles.boss = 'member';
+    state.orgRoles.boss = 'owner';
+    const all = [connect('member'), connect('other+sso'), connect('boss')];
+    await Promise.all(all.map(c => c.synced));
+    const [ordinary] = serverConnections('member');
+    const [sso] = serverConnections('other');
+    const [owner] = serverConnections('boss');
+
+    await sweepRevokedYjsConnections();
+    expect(ordinary.closeSpy).not.toHaveBeenCalled();
+
+    state.saml = { enabled: true, ssoEnforced: true };
+    await sweepRevokedYjsConnections();
+    expect(ordinary.closeSpy).toHaveBeenCalledTimes(1);
+    expect(sso.closeSpy).not.toHaveBeenCalled();
+    expect(owner.closeSpy).not.toHaveBeenCalled();
   });
 });

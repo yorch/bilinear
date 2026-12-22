@@ -25,7 +25,7 @@ export async function generateMetadata() {
  * The token is in the URL, which means it lands in browser history and any
  * referrer. That's the standard tradeoff for emailed links (magic-link
  * sign-in has it too), and it's bounded here by the invitation being
- * single-use, 7-day, and — unlike a bearer link — useless without a session
+ * single-use, expiring, and — unlike a bearer link — useless without a session
  * whose email matches.
  */
 export default async function InvitePage({ params }: { params: Promise<{ token: string }> }) {
@@ -68,6 +68,7 @@ export default async function InvitePage({ params }: { params: Promise<{ token: 
       organizationName={invite.organization.name}
       role={invite.role}
       token={token}
+      viewerBoundBySso={Boolean(claim?.ssoOrgId)}
       viewerEmail={viewer?.email ?? null}
     />
   );

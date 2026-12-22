@@ -1,7 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createStubConfig } from '../../test/config-mock';
 import { TEST_ORG } from '../../test/fixtures';
 import { createMockPrisma, type MockPrismaClient } from '../../test/prisma-mock';
-import { AiDisabledError, AiRequestError, AiService } from './ai.service';
+import { checkFixedWindow } from '../middleware/rate-limit';
+import { AiDisabledError, AiRateLimitedError, AiRequestError, AiService } from './ai.service';
+
+vi.mock('../middleware/rate-limit', () => ({ checkFixedWindow: vi.fn() }));
 
 // Build a fake Anthropic Messages API response with a single text block.
 function anthropicResponse(text: string, ok = true, status = 200) {
@@ -49,6 +53,42 @@ describe('AiService', () => {
     it('resolves when both key and org toggle are present', async () => {
       prisma.organization.findUnique.mockResolvedValue({ aiEnabled: true });
       await expect(svc.assertEnabled(TEST_ORG.id)).resolves.toBeUndefined();
+    });
+  });
+
+  describe('consumeAllowance', () => {
+    const limited = vi.mocked(checkFixedWindow);
+
+    it('checks the configured per-user, then per-workspace hourly limit', async () => {
+      limited.mockReset().mockResolvedValue({ count: 1, exceeded: false });
+      svc = new AiService(
+        prisma as never,
+        search as never,
+        createStubConfig({ 'ai.maxRequestsPerOrgPerHour': 9, 'ai.maxRequestsPerUserPerHour': 3 }),
+      );
+      await svc.consumeAllowance('o', 'u');
+      expect(limited.mock.calls).toEqual([
+        ['rl:ai:org:o:user:u', 3, 3600],
+        ['rl:ai:org:o', 9, 3600],
+      ]);
+    });
+
+    it('a user over their limit does not spend the workspace allowance', async () => {
+      limited.mockReset().mockResolvedValue({ count: 61, exceeded: true });
+      await expect(svc.consumeAllowance('o', 'u')).rejects.toBeInstanceOf(AiRateLimitedError);
+      expect(limited).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('provider timeout', () => {
+    it('sends an abort signal and reports an aborted body as a provider error', async () => {
+      fetchMock.mockResolvedValue({
+        json: () => Promise.reject(new DOMException('timed out', 'TimeoutError')),
+        ok: true,
+        status: 200,
+      });
+      await expect(svc.suggestTitle('something')).rejects.toBeInstanceOf(AiRequestError);
+      expect(fetchMock.mock.calls[0][1].signal).toBeInstanceOf(AbortSignal);
     });
   });
 

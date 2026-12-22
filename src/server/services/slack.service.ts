@@ -1,7 +1,11 @@
 import crypto from 'node:crypto';
 import type { PrismaClient, SlackIntegration } from '../../generated/prisma';
 import { childLogger } from '../lib/logger';
+import type { AutomationService } from './automation.service';
 import type { IssueService } from './issue.service';
+import type { SyncActionRow, SyncService } from './sync.service';
+import { ORG_USABLE_WHERE } from './user.service';
+import type { WebhookService } from './webhook.service';
 
 const log = childLogger({ module: 'slack' });
 
@@ -11,7 +15,7 @@ const MAX_REQUEST_AGE_SECONDS = 60 * 5;
 
 export class SlackIntegrationNotFoundError extends Error {
   constructor() {
-    super('Slack integration not found');
+    super('Slack is not connected');
     this.name = 'SlackIntegrationNotFoundError';
   }
 }
@@ -37,6 +41,17 @@ export interface SlackSlashPayload {
   team_id: string;
   text: string;
   user_name: string;
+}
+
+/**
+ * What creating an issue owes the rest of the system besides the row itself.
+ * A required argument of `handleSlashCommand`, not an optional constructor
+ * dependency: a caller that forgot it would create issues no open client sees.
+ */
+export interface SlackCommandDeps {
+  automation: Pick<AutomationService, 'evaluateForIssue'>;
+  sync: Pick<SyncService, 'publish' | 'recordSyncAction'>;
+  webhook: Pick<WebhookService, 'dispatchEvent'>;
 }
 
 export class SlackService {
@@ -126,14 +141,18 @@ export class SlackService {
    */
   async handleSlashCommand(
     payload: SlackSlashPayload,
+    deps: SlackCommandDeps,
   ): Promise<{ text: string; response_type: 'ephemeral' | 'in_channel' }> {
     const integration = await this.prisma.slackIntegration.findUnique({
-      where: { slackTeamId: payload.team_id },
+      include: { defaultTeam: { select: { archivedAt: true } } },
+      where: { organization: ORG_USABLE_WHERE, slackTeamId: payload.team_id },
     });
     if (!integration) {
       return { response_type: 'ephemeral', text: 'This Slack workspace is not connected.' };
     }
-    if (!integration.defaultTeamId) {
+    // Archiving a team leaves this reference in place (SetNull only covers a
+    // hard delete), so an archived default counts as none.
+    if (!integration.defaultTeamId || integration.defaultTeam?.archivedAt) {
       return {
         response_type: 'ephemeral',
         text: 'No default team is configured. Ask an admin to set one in Settings → Integrations.',
@@ -143,16 +162,39 @@ export class SlackService {
     if (!title) {
       return { response_type: 'ephemeral', text: 'Usage: `/bilinear <issue title>`' };
     }
+    const orgId = integration.organizationId;
+    const actorId = integration.createdById;
     try {
+      let issueSync: SyncActionRow | undefined;
       const issue = await this.issueService.create(
-        integration.organizationId,
-        integration.createdById,
+        orgId,
+        actorId,
         {
           description: `Created from Slack by @${payload.user_name}`,
           teamId: integration.defaultTeamId,
           title,
         },
+        async (tx, created) => {
+          issueSync = await deps.sync.recordSyncAction(
+            tx,
+            orgId,
+            'I',
+            'Issue',
+            created.id,
+            created,
+          );
+        },
       );
+      // Publish only after the transaction has committed.
+      if (issueSync) {
+        deps.sync.publish(issueSync);
+      }
+      void deps.webhook
+        .dispatchEvent(orgId, 'issue.created', issue, issue.teamId)
+        .catch(err => log.error({ err }, 'webhook dispatch failed: issue.created (slack)'));
+      void deps.automation
+        .evaluateForIssue(orgId, { issue, type: 'issue_created' }, actorId)
+        .catch(err => log.error({ err }, 'automation evaluate failed: issue_created (slack)'));
       return { response_type: 'in_channel', text: `Created *${issue.identifier}*: ${issue.title}` };
     } catch (err) {
       log.error({ err }, 'Slack slash command issue create failed');

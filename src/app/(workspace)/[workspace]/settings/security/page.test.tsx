@@ -1,0 +1,93 @@
+import { act, render, screen } from '@testing-library/react';
+import { runInAction } from 'mobx';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { RootStore } from '@/stores/root-store';
+import SecuritySettingsPage from './page';
+
+vi.mock('@/hooks/use-translations', () => ({ useTranslations: () => (key: string) => key }));
+vi.mock('@/hooks/use-document-title', () => ({ useDocumentTitle: () => {} }));
+const { gqlQuery, nav, storeHolder } = vi.hoisted(() => ({
+  gqlQuery: vi.fn(),
+  nav: { search: '' },
+  storeHolder: {} as { current: RootStore },
+}));
+vi.mock('next/navigation', () => ({
+  useParams: () => ({ workspace: 'acme' }),
+  useSearchParams: () => new URLSearchParams(nav.search),
+}));
+vi.mock('@/providers/store-provider', () => ({ useStore: () => storeHolder.current }));
+vi.mock('@/hooks/use-formatters', () => ({ useFormatters: () => ({ formatDate: String }) }));
+vi.mock('@/lib/graphql', () => ({ gqlMutate: vi.fn(), gqlQuery, isGqlErrorCode: () => false }));
+
+const CONFIG = {
+  emailAttribute: 'email',
+  enabled: true,
+  id: 's',
+  idpEntityId: 'https://idp.test/entity',
+  idpMetadataUrl: null,
+  idpSsoUrl: 'https://idp.test/sso',
+  jitProvisioning: true,
+  nameAttribute: 'name',
+  ssoEnforced: false,
+  updatedAt: '2026-01-01T00:00:00Z',
+};
+
+async function renderAs(role: string) {
+  runInAction(() => {
+    storeHolder.current.userStore.upsertMany([{ id: 'me' } as never]);
+    storeHolder.current.userStore.setCurrentUserId('me');
+    storeHolder.current.organizationMemberStore.pool.set('m1', {
+      id: 'm1',
+      role,
+      userId: 'me',
+    } as never);
+  });
+  await act(async () => {
+    render(<SecuritySettingsPage />);
+  });
+}
+
+const button = (name: string) => screen.queryByRole('button', { name });
+
+describe('security settings', () => {
+  beforeEach(() => {
+    nav.search = '';
+    storeHolder.current = new RootStore();
+    gqlQuery.mockReset();
+    gqlQuery.mockImplementation(async (_q, _v, field) =>
+      field === 'samlConfiguration' ? CONFIG : [],
+    );
+  });
+
+  it('shows an admin the SAML settings, but nothing to change them with', async () => {
+    await renderAs('admin');
+    expect(screen.getByText('settings.security.samlOwnerOnly')).toBeInTheDocument();
+    expect(screen.getByDisplayValue(CONFIG.idpSsoUrl)).toBeDisabled();
+    for (const toggle of screen.getAllByRole('switch')) {
+      expect(toggle).toBeDisabled();
+    }
+    expect(button('settings.security.saveConfiguration')).toBeNull();
+    expect(button('settings.security.remove')).toBeNull();
+    expect(screen.getByRole('link', { name: 'settings.security.testSso' })).toBeInTheDocument();
+  });
+
+  it('lets an owner edit, and tests without signing in', async () => {
+    await renderAs('owner');
+    expect(screen.queryByText('settings.security.samlOwnerOnly')).toBeNull();
+    expect(screen.getByDisplayValue(CONFIG.idpSsoUrl)).toBeEnabled();
+    expect(button('settings.security.saveConfiguration')).toBeEnabled();
+    expect(screen.getByRole('link', { name: 'settings.security.testSso' })).toHaveAttribute(
+      'href',
+      '/api/auth/saml/initiate?org=acme&test=1',
+    );
+  });
+
+  it.each([
+    ['member', 'settings.security.testSsoPassed'],
+    ['stranger', 'settings.security.testSsoStranger'],
+  ])('reports a test that found a %s', async (result, message) => {
+    nav.search = `ssoTest=${result}`;
+    await renderAs('owner');
+    expect(screen.getByText(message)).toBeInTheDocument();
+  });
+});

@@ -51,6 +51,37 @@ describe('triageResolvers', () => {
     });
   });
 
+  describe('issueTriageAccept', () => {
+    const accept = (assigneeId: string | null) => {
+      vi.spyOn(ctx.services.triage, 'accept').mockResolvedValue({ ...ISSUE, assigneeId } as never);
+      return triageResolvers.Mutation.issueTriageAccept(
+        {},
+        { input: { assigneeId, stateId: 's' }, issueId: ISSUE.id },
+        ctx as never,
+      );
+    };
+
+    it('subscribes and notifies someone assigned while accepting', async () => {
+      const notify = vi
+        .spyOn(ctx.services.notification, 'createForIssueAssignment')
+        .mockResolvedValue(null);
+      const subscribe = vi
+        .spyOn(ctx.services.notification, 'autoSubscribe')
+        .mockResolvedValue(undefined);
+
+      await accept('new-assignee');
+
+      expect(notify).toHaveBeenCalledWith(TEST_ORG.id, ISSUE.id, 'new-assignee', TEST_USER.id);
+      expect(subscribe).toHaveBeenCalledWith('new-assignee', ISSUE.id);
+    });
+
+    it('stays quiet when the assignee did not change', async () => {
+      const notify = vi.spyOn(ctx.services.notification, 'createForIssueAssignment');
+      await accept(ISSUE.assigneeId);
+      expect(notify).not.toHaveBeenCalled();
+    });
+  });
+
   describe('issueTriageRevert', () => {
     it('reverts, emits a D SyncAction per removed relation plus the issue update', async () => {
       const restored = { ...ISSUE, triagedAt: null };

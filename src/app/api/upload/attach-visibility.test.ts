@@ -46,10 +46,12 @@ import { POST } from './route';
 
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
-function upload() {
+const ISSUE_ID = '00000000-0000-4000-8000-000000000001';
+
+function upload(issueId = ISSUE_ID) {
   const form = new FormData();
   form.append('file', new File([PNG], 'a.png', { type: 'image/png' }));
-  form.append('issueId', 'issue-1');
+  form.append('issueId', issueId);
   return POST(new NextRequest('http://localhost:3000/api/upload', { body: form, method: 'POST' }));
 }
 
@@ -64,6 +66,34 @@ describe('POST /api/upload issue attachment visibility', () => {
   it('allows a member on a visible issue', async () => {
     expect((await upload()).status).toBe(200);
     expect(db.files).toHaveLength(1);
+  });
+
+  it('answers 400 to an id that is not a UUID instead of failing in the database', async () => {
+    expect((await upload('issue-1')).status).toBe(400);
+    expect(db.files).toHaveLength(0);
+  });
+
+  it('stops reading a body with no declared length once it passes the cap', async () => {
+    let sent = 0;
+    const chunk = new Uint8Array(1024 * 1024);
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        sent += 1;
+        controller.enqueue(chunk);
+        // Far past the cap: an unbounded reader would drain all of it.
+        if (sent === 60) {
+          controller.close();
+        }
+      },
+    });
+    const req = new NextRequest('http://localhost:3000/api/upload', {
+      body,
+      duplex: 'half',
+      headers: { 'Content-Type': 'multipart/form-data; boundary=x' },
+      method: 'POST',
+    } as never);
+    expect((await POST(req)).status).toBe(413);
+    expect(sent).toBeLessThan(35);
   });
 
   it('denies a non-member of the issue private team and stores nothing', async () => {

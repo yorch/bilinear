@@ -64,6 +64,21 @@ export class WorkflowStateService {
   }
 
   async archive(state: WorkflowState): Promise<WorkflowState> {
+    const team = await this.prisma.team.findUnique({
+      select: { defaultIssueStateId: true, triageEnabled: true },
+      where: { id: state.teamId },
+    });
+    // New issues are routed to these states by id/type with no archived check,
+    // so archiving one would put them in a state no board column shows.
+    if (team?.defaultIssueStateId === state.id) {
+      throw new WorkflowStateInUseError(
+        "This is the team's default state. Choose another default first.",
+      );
+    }
+    if (state.type === 'triage' && team?.triageEnabled) {
+      throw new WorkflowStateInUseError('Turn off triage before archiving the triage state.');
+    }
+
     if (REQUIRED_TYPES.includes(state.type)) {
       const siblingCount = await this.prisma.workflowState.count({
         where: {
@@ -96,6 +111,13 @@ export class InvalidStateTypeError extends Error {
   constructor(type: string) {
     super(`Invalid workflow state type: ${type}. Must be one of: ${VALID_TYPES.join(', ')}`);
     this.name = 'InvalidStateTypeError';
+  }
+}
+
+export class WorkflowStateInUseError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'WorkflowStateInUseError';
   }
 }
 

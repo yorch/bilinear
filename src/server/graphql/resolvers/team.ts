@@ -7,17 +7,30 @@ import {
   requireAuth,
   requireOrgRole,
   requireTeamMember,
-  requireTeamMemberNotGuest,
-  requireTeamOwner,
 } from '../../middleware/auth';
 import type {
   TeamCreateInput,
   TeamDeleteInput,
   TeamUpdateInput,
+  TeamUpdateResult,
 } from '../../services/team.service';
 import type { GraphQLContext } from '../context';
+import { canSeeTeam, requireTeamManager } from '../team-access';
 
 const log = childLogger({ module: 'resolver/team' });
+
+/**
+ * A private team the caller can't see must be refused exactly like one that does
+ * not exist (the service answers the latter), or `parentId` becomes an oracle.
+ */
+async function requireVisibleParent(ctx: GraphQLContext, parentId: string): Promise<void> {
+  const parent = await ctx.services.team.findById(parentId);
+  if (!parent || !(await canSeeTeam(ctx, parent))) {
+    throw new GraphQLError('parentId must be a team in this workspace', {
+      extensions: { code: 'BAD_USER_INPUT' },
+    });
+  }
+}
 
 export const teamResolvers = {
   Mutation: {
@@ -69,7 +82,7 @@ export const teamResolvers = {
         };
       } catch (err) {
         const error = err as Error & { code?: string };
-        if (error.name === 'TeamKeyInvalidError') {
+        if (error.name === 'TeamKeyInvalidError' || error.name === 'TeamInvalidSettingError') {
           throw new GraphQLError(error.message, {
             extensions: { code: 'BAD_USER_INPUT' },
           });
@@ -159,18 +172,16 @@ export const teamResolvers = {
         });
       }
 
-      // A plain requireTeamMember let ANY team member — including guests —
-      // rename the team or flip triage/cycle settings. Require org
-      // admin/owner (same bar as teamCreate/teamDelete), or a non-guest
-      // team owner.
-      if (!isOrgAdmin(ctx)) {
-        await requireTeamOwner(ctx.prisma, id, ctx.userId, ctx.orgId);
-        await requireTeamMemberNotGuest(ctx.prisma, id, ctx.userId, ctx.orgId);
+      await requireTeamManager(ctx, id);
+
+      if (input.parentId && input.parentId !== existing.parentId) {
+        await requireVisibleParent(ctx, input.parentId);
       }
 
-      let team: Awaited<ReturnType<typeof ctx.services.team.update>>;
+      let team: Team;
+      let triageState: TeamUpdateResult['triageState'];
       try {
-        team = await ctx.services.team.update(id, input);
+        ({ team, triageState } = await ctx.services.team.update(id, input));
       } catch (err) {
         if ((err as Error).name === 'TeamInvalidSettingError') {
           throw new GraphQLError((err as Error).message, {
@@ -180,6 +191,15 @@ export const teamResolvers = {
         throw err;
       }
       let sync = await ctx.services.sync.createSyncAction(ctx.orgId, 'U', 'Team', id, team);
+      if (triageState) {
+        sync = await ctx.services.sync.createSyncAction(
+          ctx.orgId,
+          triageState.action,
+          'WorkflowState',
+          triageState.state.id,
+          triageState.state,
+        );
+      }
 
       // Turning cycles on (or re-tuning their length while they're on) is
       // what makes upcoming cycles exist at all — nothing else ever calls
@@ -236,11 +256,19 @@ export const teamResolvers = {
 
       return allTeams.filter(t => !t.private || memberTeamIds.has(t.id));
     },
+
+    viewerTeamMemberships: async (_parent: unknown, _args: unknown, ctx: GraphQLContext) => {
+      requireAuth(ctx);
+      return ctx.services.team.findMembershipsOfUser(ctx.orgId, ctx.userId);
+    },
   },
 
   Team: {
-    children: async (team: Team, _args: unknown, ctx: GraphQLContext) =>
-      ctx.services.team.findChildren(team.id),
+    children: async (team: Team, _args: unknown, ctx: GraphQLContext) => {
+      const children = await ctx.services.team.findChildren(team.id);
+      const visible = await Promise.all(children.map(child => canSeeTeam(ctx, child)));
+      return children.filter((_, i) => visible[i]);
+    },
 
     issues: async (team: Team, _args: unknown, ctx: GraphQLContext) => {
       requireAuth(ctx);
@@ -263,7 +291,8 @@ export const teamResolvers = {
       if (!team.parentId) {
         return null;
       }
-      return ctx.services.team.findById(team.parentId);
+      const parent = await ctx.services.team.findById(team.parentId);
+      return parent && (await canSeeTeam(ctx, parent)) ? parent : null;
     },
 
     states: async (team: Team, _args: unknown, ctx: GraphQLContext) =>

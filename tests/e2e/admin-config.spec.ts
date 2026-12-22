@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { ADMIN_STATE, MEMBER_STATE, openWorkspace } from '../fixtures/auth';
+import { E2E_JWT_SECRET } from '../fixtures/env';
 import { gqlInPage } from '../fixtures/graphql';
 
 /**
@@ -157,7 +158,7 @@ test.describe('Configuration console — as a platform admin', () => {
     expect(res.data?.setting.value).toBeNull();
     // The whole response, not just the field: a secret must not ride along
     // anywhere in the payload.
-    expect(JSON.stringify(res)).not.toContain(process.env.JWT_SECRET ?? '__unset__');
+    expect(JSON.stringify(res)).not.toContain(E2E_JWT_SECRET);
   });
 
   test('an out-of-bounds value is refused by the registry, not stored', async ({ page }) => {

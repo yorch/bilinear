@@ -8,10 +8,12 @@ import { CreateProjectModal } from '@/components/projects/create-project-modal';
 import { ProjectArchivedView } from '@/components/projects/project-archived-view';
 import { ProjectListView } from '@/components/projects/project-list-view';
 import { ProjectRoadmapView } from '@/components/projects/project-roadmap-view';
+import { SyncErrorState } from '@/components/shared/sync-error-state';
 import { TabSwitcher, tabPanelProps } from '@/components/shared/tab-switcher';
 import { Button } from '@/components/ui/button';
 import { PageHeader } from '@/components/ui/page-header';
 import { useDocumentTitle } from '@/hooks/use-document-title';
+import { useOrgRole } from '@/hooks/use-org-role';
 import { useTranslations } from '@/hooks/use-translations';
 import { gql } from '@/lib/graphql';
 import { useStore } from '@/providers/store-provider';
@@ -38,7 +40,8 @@ export default observer(function ProjectsPage() {
   const t = useTranslations();
   useDocumentTitle(t('nav.projects'));
   const { workspace } = useParams<{ workspace: string }>();
-  const { projectStore, uiStore } = useStore();
+  const { projectStore, syncStore, uiStore } = useStore();
+  const { canWriteContent } = useOrgRole();
   // Starts as 'list' on both server and first client render; the stored layout
   // is applied in an effect so hydration never sees a different tree.
   const [layout, setLayout] = useState<ProjectsLayout>('list');
@@ -125,17 +128,21 @@ export default observer(function ProjectsPage() {
               size="md"
               value={layout}
             />
-            <Button onClick={() => uiStore.openCreateProjectModal()} size="sm" type="button">
-              <Plus className="h-3.5 w-3.5" />
-              {t('projects.newProject')}
-            </Button>
+            {canWriteContent && (
+              <Button onClick={() => uiStore.openCreateProjectModal()} size="sm" type="button">
+                <Plus className="h-3.5 w-3.5" />
+                {t('projects.newProject')}
+              </Button>
+            )}
           </>
         }
         count={projectStore.all.length}
         title={t('projects.title')}
       />
       <div {...tabPanelProps('projects-view', layout)} className="flex min-h-0 flex-1 flex-col">
-        {layout === 'list' ? (
+        {syncStore.status === 'error' && layout !== 'archived' ? (
+          <SyncErrorState message={t('projects.failedToLoad')} />
+        ) : layout === 'list' ? (
           <ProjectListView workspaceKey={workspace} />
         ) : layout === 'archived' ? (
           <ProjectArchivedView />
@@ -146,7 +153,7 @@ export default observer(function ProjectsPage() {
       <CreateProjectModal
         onClose={() => uiStore.closeCreateProjectModal()}
         onSubmit={handleCreateProject}
-        open={uiStore.createProjectModalOpen}
+        open={canWriteContent && uiStore.createProjectModalOpen}
       />
     </>
   );

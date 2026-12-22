@@ -76,9 +76,9 @@ ENV NEXT_TELEMETRY_DISABLED=1
 
 # Prisma needs the schema, prisma.config.ts (datasource URL lives there in
 # Prisma 7), and a real node_modules (CLI + engines) to run `migrate deploy` on
-# boot. This overlays the slimmer node_modules that .next/standalone bundles —
-# deliberately, because the standalone trace only covers the Next app and this
-# image also runs the WS server (see below).
+# boot. The full production tree is needed because the slimmer node_modules that
+# .next/standalone bundles only covers the Next app and this image also runs the
+# WS server (see below). The standalone copy further down lands on top of it.
 #
 # It comes from `prod-deps`, not `builder`: the runtime needs `prisma` and `tsx`
 # (both now declared as dependencies rather than devDependencies, which is what

@@ -56,6 +56,13 @@ describe('OrganizationService.createWithOwner', () => {
     expect(prisma.$transaction).not.toHaveBeenCalled();
   });
 
+  it.each(['   ', 'x'.repeat(256)])('rejects the unusable name "%s"', async name => {
+    await expect(
+      svc.createWithOwner(TEST_USER.id, { name, urlKey: 'acme' }),
+    ).rejects.toBeInstanceOf(InvalidOrganizationNameError);
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+  });
+
   it.each(['admin', 'login', 'roadmap', 'api'])(
     'rejects the reserved route key "%s" as taken without touching the DB',
     async key => {
@@ -265,6 +272,13 @@ describe('OrganizationService.removeMember', () => {
       where: { organizationId: TEST_ORG.id, userId: TARGET },
     });
     expect(prisma.$transaction).toHaveBeenCalled();
+  });
+
+  it("drops the member's issue subscriptions in that workspace only", async () => {
+    await svc.removeMember(TEST_ORG.id, TARGET, ACTOR);
+    expect(prisma.notificationSubscription.deleteMany).toHaveBeenCalledWith({
+      where: { issue: { organizationId: TEST_ORG.id }, userId: TARGET },
+    });
   });
 
   it('never touches the global user.active flag', async () => {

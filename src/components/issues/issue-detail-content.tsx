@@ -1,8 +1,11 @@
 'use client';
 
-import { Check, Copy, CornerLeftUp, X } from 'lucide-react';
+import { Check, Copy, CornerLeftUp, Pencil, X } from 'lucide-react';
+import { computed } from 'mobx';
 import { observer } from 'mobx-react-lite';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import Link from 'next/link';
+import { useParams } from 'next/navigation';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { CustomFieldsEditor } from '@/components/custom-fields/custom-fields-editor';
 import { TipTapEditor } from '@/components/editor/tiptap-editor.lazy';
 import { AssigneeSelect } from '@/components/properties/assignee-select';
@@ -20,6 +23,7 @@ import { SegmentedControl } from '@/components/ui/segmented-control';
 import { useFormatters } from '@/hooks/use-formatters';
 import { useTranslations } from '@/hooks/use-translations';
 import { collectDescendantIds } from '@/lib/issue-hierarchy';
+import { buildIssueHref } from '@/lib/issue-nav';
 import { getBranchName } from '@/lib/issue-utils';
 import { toast } from '@/lib/toast';
 import { cn, TOUCH_TARGET } from '@/lib/utils';
@@ -82,6 +86,7 @@ export const IssueDetailContent = observer(function IssueDetailContent({
   openProperty = null,
 }: IssueDetailContentProps) {
   const t = useTranslations();
+  const { workspace } = useParams<{ workspace: string }>();
   const { formatDate } = useFormatters();
   const { userStore, teamStore, issueStore } = useStore();
   const currentUserId = userStore.currentUser?.id;
@@ -96,18 +101,9 @@ export const IssueDetailContent = observer(function IssueDetailContent({
   const [titleDraft, setTitleDraft] = useState('');
   const [editingDesc, setEditingDesc] = useState(false);
   const [descDraft, setDescDraft] = useState('');
-  const [activityKey, setActivityKey] = useState(0);
   const [branchCopied, setBranchCopied] = useState(false);
   const [tab, setTab] = useState<DiscussionTab>('comments');
   const titleRef = useRef<HTMLTextAreaElement>(null);
-
-  const handleUpdate = useCallback(
-    (id: string, patch: Record<string, unknown>) => {
-      onUpdate(id, patch);
-      setActivityKey(k => k + 1);
-    },
-    [onUpdate],
-  );
 
   // Tracks the previously-rendered issue id so the effect below can tell an
   // actual issue switch apart from an in-place field update on the same
@@ -169,17 +165,33 @@ export const IssueDetailContent = observer(function IssueDetailContent({
 
   const saveTitle = () => {
     if (titleDraft.trim() && titleDraft.trim() !== issue.title) {
-      handleUpdate(issue.id, { title: titleDraft.trim() });
+      onUpdate(issue.id, { title: titleDraft.trim() });
     }
     setEditingTitle(false);
   };
 
-  const saveDesc = () => {
+  const commitDesc = () => {
     if (descDraft !== (issue.description ?? '')) {
-      handleUpdate(issue.id, { description: descDraft || null });
+      onUpdate(issue.id, { description: descDraft || null });
     }
+  };
+  const saveDesc = () => {
+    commitDesc();
     setEditingDesc(false);
   };
+
+  // Leaving the window (another tab, a native file chooser) keeps the editor
+  // open, so it has to save here: the user may never come back to blur it.
+  const commitDescRef = useRef(commitDesc);
+  commitDescRef.current = commitDesc;
+  useEffect(() => {
+    if (!editingDesc) {
+      return;
+    }
+    const onWindowBlur = () => commitDescRef.current();
+    window.addEventListener('blur', onWindowBlur);
+    return () => window.removeEventListener('blur', onWindowBlur);
+  }, [editingDesc]);
 
   const title = editingTitle ? (
     <textarea
@@ -241,29 +253,35 @@ export const IssueDetailContent = observer(function IssueDetailContent({
   const parentIssue = parentId ? issueStore.findById(parentId) : null;
   // A parent can't be the issue itself or anything beneath it (a loop); the
   // server refuses those too.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: pool.size is the reactive trigger per repo convention
+  // A `computed`, not a memo on `pool.size`: re-parenting changes the answer
+  // without changing the size, and typing in here must not re-walk the pool.
   const parentExcluded = useMemo(
-    () => collectDescendantIds(issueStore.pool.values(), issue.id),
-    [issue.id, issueStore.pool.size],
-  );
+    () => computed(() => collectDescendantIds(issueStore.pool.values(), issue.id)),
+    [issue.id, issueStore],
+  ).get();
   const parentField = (
     <div className="flex min-w-0 items-center gap-1">
+      {parentIssue && (
+        <Link
+          className="flex min-w-0 items-center gap-1.5 rounded px-1 py-0.5 text-xs hover:bg-accent"
+          href={buildIssueHref(workspace, parentIssue.id)}
+          title={parentIssue.title}
+        >
+          <CornerLeftUp className="h-3 w-3 shrink-0 text-muted-foreground" />
+          <span className="shrink-0 font-mono text-muted-foreground">{parentIssue.identifier}</span>
+          <span className="max-w-[10rem] truncate text-foreground-secondary">
+            {parentIssue.title}
+          </span>
+        </Link>
+      )}
       <IssuePicker
         align="right"
         excludeId={issue.id}
         excludeIds={parentExcluded}
-        onSelect={picked => handleUpdate(issue.id, { parentId: picked.id })}
+        onSelect={picked => onUpdate(issue.id, { parentId: picked.id })}
         triggerChildren={
           parentIssue ? (
-            <span className="flex min-w-0 items-center gap-1.5 text-xs">
-              <CornerLeftUp className="h-3 w-3 shrink-0 text-muted-foreground" />
-              <span className="shrink-0 font-mono text-muted-foreground">
-                {parentIssue.identifier}
-              </span>
-              <span className="max-w-[10rem] truncate text-foreground-secondary">
-                {parentIssue.title}
-              </span>
-            </span>
+            <Pencil className="h-3 w-3 text-muted-foreground" />
           ) : (
             <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
               <CornerLeftUp className="h-3 w-3" />
@@ -272,7 +290,9 @@ export const IssueDetailContent = observer(function IssueDetailContent({
           )
         }
         triggerClassName={cn('rounded px-1 py-0.5 hover:bg-accent', TOUCH_TARGET)}
-        triggerTitle={t('issueDetail.properties.setParent')}
+        triggerTitle={t(
+          parentIssue ? 'issueDetail.properties.changeParent' : 'issueDetail.properties.setParent',
+        )}
       />
       {parentIssue && (
         <button
@@ -281,7 +301,7 @@ export const IssueDetailContent = observer(function IssueDetailContent({
             'shrink-0 rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground',
             TOUCH_TARGET,
           )}
-          onClick={() => handleUpdate(issue.id, { parentId: null })}
+          onClick={() => onUpdate(issue.id, { parentId: null })}
           title={t('issueDetail.properties.removeParent')}
           type="button"
         >
@@ -306,7 +326,7 @@ export const IssueDetailContent = observer(function IssueDetailContent({
       <span className={labelClass}>{t('issueDetail.properties.status')}</span>
       <StatusSelect
         forceOpen={openProperty === 'status'}
-        onChange={stateId => handleUpdate(issue.id, { stateId })}
+        onChange={stateId => onUpdate(issue.id, { stateId })}
         onClose={closeOpened}
         states={states}
         value={issue.stateId}
@@ -316,7 +336,7 @@ export const IssueDetailContent = observer(function IssueDetailContent({
       <div className="flex min-w-0 items-center gap-1.5">
         <PrioritySelect
           forceOpen={openProperty === 'priority'}
-          onChange={priority => handleUpdate(issue.id, { priority })}
+          onChange={priority => onUpdate(issue.id, { priority })}
           onClose={closeOpened}
           value={issue.priority}
         />
@@ -329,7 +349,7 @@ export const IssueDetailContent = observer(function IssueDetailContent({
       <div className="flex min-w-0 items-center gap-1.5">
         <AssigneeSelect
           forceOpen={openProperty === 'assignee'}
-          onChange={assigneeId => handleUpdate(issue.id, { assigneeId })}
+          onChange={assigneeId => onUpdate(issue.id, { assigneeId })}
           onClose={closeOpened}
           users={users}
           value={issue.assigneeId}
@@ -344,7 +364,7 @@ export const IssueDetailContent = observer(function IssueDetailContent({
         <LabelSelect
           forceOpen={openProperty === 'label'}
           labels={labels}
-          onChange={labelIds => handleUpdate(issue.id, { labelIds })}
+          onChange={labelIds => onUpdate(issue.id, { labelIds })}
           onClose={closeOpened}
           showNames
           teamId={issue.teamId}
@@ -354,14 +374,14 @@ export const IssueDetailContent = observer(function IssueDetailContent({
 
       <span className={labelClass}>{t('issueDetail.properties.project')}</span>
       <ProjectSelect
+        forceOpen={openProperty === 'project'}
         label={isPage ? t('issueDetail.properties.project') : undefined}
         labelBelowLg={isPage}
         onChange={projectId =>
           // A milestone belongs to its project, so moving projects clears it.
-          handleUpdate(issue.id, { projectId, projectMilestoneId: null })
+          onUpdate(issue.id, { projectId, projectMilestoneId: null })
         }
         onClose={closeOpened}
-        open={openProperty === 'project'}
         value={issue.projectId ?? null}
       />
 
@@ -370,7 +390,7 @@ export const IssueDetailContent = observer(function IssueDetailContent({
         <>
           <span className={labelClass}>{t('issueDetail.properties.milestone')}</span>
           <MilestoneSelect
-            onChange={projectMilestoneId => handleUpdate(issue.id, { projectMilestoneId })}
+            onChange={projectMilestoneId => onUpdate(issue.id, { projectMilestoneId })}
             projectId={issue.projectId}
             value={storeRow?.projectMilestoneId ?? null}
           />
@@ -380,11 +400,11 @@ export const IssueDetailContent = observer(function IssueDetailContent({
       <span className={labelClass}>{t('issueDetail.properties.cycle')}</span>
       <div className="flex min-w-0 items-center gap-1.5">
         <CycleSelect
+          forceOpen={openProperty === 'cycle'}
           label={isPage ? t('issueDetail.properties.cycle') : undefined}
           labelBelowLg={isPage}
-          onChange={cycleId => handleUpdate(issue.id, { cycleId })}
+          onChange={cycleId => onUpdate(issue.id, { cycleId })}
           onClose={closeOpened}
-          open={openProperty === 'cycle'}
           teamId={issue.teamId}
           value={issue.cycleId ?? null}
         />
@@ -399,7 +419,7 @@ export const IssueDetailContent = observer(function IssueDetailContent({
         kind="start"
         labelBelowLg={isPage ? t('issueDetail.properties.startDate') : undefined}
         max={issue.dueDate?.slice(0, 10)}
-        onChange={startDate => handleUpdate(issue.id, { startDate })}
+        onChange={startDate => onUpdate(issue.id, { startDate })}
         tone="neutral"
         value={issue.startDate}
       />
@@ -411,7 +431,7 @@ export const IssueDetailContent = observer(function IssueDetailContent({
           iconBelowLg={isPage}
           labelBelowLg={isPage ? t('issueDetail.properties.dueDate') : undefined}
           min={issue.startDate?.slice(0, 10)}
-          onChange={dueDate => handleUpdate(issue.id, { dueDate })}
+          onChange={dueDate => onUpdate(issue.id, { dueDate })}
           onClose={closeOpened}
           stateType={states.find(st => st.id === issue.stateId)?.type}
           value={issue.dueDate}
@@ -427,7 +447,7 @@ export const IssueDetailContent = observer(function IssueDetailContent({
             forceOpen={openProperty === 'estimate'}
             iconBelowLg={isPage}
             labelBelowLg={isPage ? t('issueDetail.properties.estimate') : undefined}
-            onChange={estimate => handleUpdate(issue.id, { estimate: estimate ?? undefined })}
+            onChange={estimate => onUpdate(issue.id, { estimate })}
             onClose={closeOpened}
             value={issue.estimate}
           />
@@ -468,6 +488,7 @@ export const IssueDetailContent = observer(function IssueDetailContent({
       {editingDesc ? (
         <div className="rounded-md border border-brand bg-transparent p-2 transition-colors">
           <TipTapEditor
+            autofocus="end"
             className="text-sm"
             collabDocId={`issue:${issue.id}`}
             collabUserName={currentUserName}
@@ -499,8 +520,6 @@ export const IssueDetailContent = observer(function IssueDetailContent({
             <TipTapEditor
               className="text-sm"
               content={descDraft}
-              onBlur={saveDesc}
-              onChange={html => setDescDraft(html)}
               readOnly={true}
               showToolbar={false}
             />
@@ -538,7 +557,7 @@ export const IssueDetailContent = observer(function IssueDetailContent({
           teamId={issue.teamId}
         />
       ) : (
-        <ActivityTimeline issueId={issue.id} refetchKey={activityKey} />
+        <ActivityTimeline issueId={issue.id} refetchKey={storeRow?.updatedAt} />
       )}
     </div>
   );

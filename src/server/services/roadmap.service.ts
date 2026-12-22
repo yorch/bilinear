@@ -37,6 +37,13 @@ export class RoadmapSlugInvalidError extends Error {
   }
 }
 
+export class RoadmapPasswordTooLongError extends Error {
+  constructor() {
+    super(`Password must be ${MAX_ROADMAP_PASSWORD_LENGTH} characters or fewer`);
+    this.name = 'RoadmapPasswordTooLongError';
+  }
+}
+
 export class RoadmapSlugConflictError extends Error {
   constructor() {
     super('A roadmap with this slug already exists');
@@ -158,8 +165,22 @@ export class RoadmapService {
     });
   }
 
-  async findBySlug(slug: string): Promise<PublicRoadmap | null> {
-    return this.prisma.publicRoadmap.findUnique({ where: { slug } });
+  /**
+   * The roadmap an anonymous visitor may be served, or null when it does not
+   * exist, is switched off, or its workspace is suspended or archived. Every
+   * public entry point (page, metadata, unlock, GraphQL) goes through this so
+   * they cannot disagree on what is public.
+   */
+  async findLiveBySlug(slug: string): Promise<PublicRoadmap | null> {
+    const row = await this.prisma.publicRoadmap.findUnique({
+      include: { organization: { select: { archivedAt: true, suspendedAt: true } } },
+      where: { slug },
+    });
+    if (!row?.enabled || !isRoadmapOrgLive(row.organization)) {
+      return null;
+    }
+    const { organization: _organization, ...roadmap } = row;
+    return roadmap;
   }
 
   async getRoadmapProjects(orgId: string, password?: string) {
@@ -192,13 +213,15 @@ export class RoadmapService {
     // `Project.progress` is a stored column that nothing ever writes — the real
     // value is computed from the issue set. Reading the column shipped 0% for
     // every project on the public roadmap. `ProjectService` owns the rule.
-    const progressById = await new ProjectService(this.prisma).getProgressBatch(
-      projects.map(p => p.id),
-    );
+    const projectIds = projects.map(p => p.id);
+    const [progressById, completedByProject] = await Promise.all([
+      new ProjectService(this.prisma).getProgressBatch(projectIds),
+      this.countCompletedMilestones(projectIds),
+    ]);
 
     return projects.map(p => ({
       color: p.color,
-      completedMilestoneCount: 0,
+      completedMilestoneCount: completedByProject.get(p.id) ?? 0,
       health: p.health,
       icon: p.icon,
       id: p.id,
@@ -209,6 +232,31 @@ export class RoadmapService {
       statusType: p.statusType,
       targetDate: p.targetDate,
     }));
+  }
+
+  /**
+   * Finished milestones per project. A milestone has no status of its own: it
+   * is finished once it has a completed issue and none left open (canceled
+   * issues don't hold it back).
+   */
+  private async countCompletedMilestones(projectIds: string[]): Promise<Map<string, number>> {
+    if (projectIds.length === 0) {
+      return new Map();
+    }
+    const live = { archivedAt: null, trashed: false };
+    const rows = await this.prisma.projectMilestone.groupBy({
+      _count: true,
+      by: ['projectId'],
+      where: {
+        archivedAt: null,
+        issues: {
+          none: { ...live, canceledAt: null, completedAt: null },
+          some: { ...live, completedAt: { not: null } },
+        },
+        projectId: { in: projectIds },
+      },
+    });
+    return new Map(rows.map(row => [row.projectId, row._count]));
   }
 
   /**
@@ -248,6 +296,11 @@ export class RoadmapService {
   async upsert(orgId: string, urlKey: string, input: RoadmapUpsertInput): Promise<PublicRoadmap> {
     if (input.slug !== undefined && !isValidRoadmapSlug(input.slug)) {
       throw new RoadmapSlugInvalidError();
+    }
+    // `verifyPassword` refuses anything longer, so saving it would lock every
+    // visitor out of the page.
+    if (input.password && input.password.length > MAX_ROADMAP_PASSWORD_LENGTH) {
+      throw new RoadmapPasswordTooLongError();
     }
     // Check slug uniqueness if provided
     if (input.slug) {

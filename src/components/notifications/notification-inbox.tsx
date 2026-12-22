@@ -15,7 +15,7 @@ import {
 import { observer } from 'mobx-react-lite';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
   type InboxLane,
   partitionByLane,
@@ -383,16 +383,23 @@ export const NotificationInbox = observer(function NotificationInbox() {
   const [snoozingId, setSnoozingId] = useState<string | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
   const [snoozedLoadFailed, setSnoozedLoadFailed] = useState(false);
+  const [snoozedLoading, setSnoozedLoading] = useState(false);
+
+  const loadSnoozed = useCallback(() => {
+    setSnoozedLoadFailed(false);
+    setSnoozedLoading(true);
+    fetchSnoozedNotifications(notificationStore)
+      .catch(() => setSnoozedLoadFailed(true))
+      .finally(() => setSnoozedLoading(false));
+  }, [notificationStore]);
 
   // Snoozed rows are hidden from the default list server-side, so the tab
   // fetches them when it opens (and the store keeps them across refreshes).
   useEffect(() => {
-    if (tab !== 'snoozed') {
-      return;
+    if (tab === 'snoozed') {
+      loadSnoozed();
     }
-    setSnoozedLoadFailed(false);
-    fetchSnoozedNotifications(notificationStore).catch(() => setSnoozedLoadFailed(true));
-  }, [tab, notificationStore]);
+  }, [tab, loadSnoozed]);
 
   const handleLoadMore = async () => {
     setLoadingMore(true);
@@ -638,39 +645,42 @@ export const NotificationInbox = observer(function NotificationInbox() {
         )}
 
         {tab === 'snoozed' && snoozedLoadFailed && (
-          <InlineRetry
-            message={t('notifications.toasts.loadFailed')}
-            onRetry={() => {
-              setSnoozedLoadFailed(false);
-              fetchSnoozedNotifications(notificationStore).catch(() => setSnoozedLoadFailed(true));
-            }}
-          />
+          <InlineRetry message={t('notifications.toasts.loadFailed')} onRetry={loadSnoozed} />
         )}
 
-        {!loading && !loadError && visible.length === 0 && (
-          <EmptyState
-            description={
-              tab === 'snoozed'
-                ? t('notifications.emptyState.snoozedDetail')
-                : tab === 'unread'
-                  ? t('notifications.emptyState.unreadDetail')
-                  : lane === 'priority'
-                    ? t('notifications.emptyState.priorityDetail')
-                    : t('notifications.emptyState.otherDetail')
-            }
-            icon={<Bell className="h-5 w-5" />}
-            testId="empty-state"
-            title={
-              tab === 'snoozed'
-                ? t('notifications.emptyState.snoozedTitle')
-                : tab === 'unread'
-                  ? t('notifications.emptyState.unreadTitle')
-                  : lane === 'priority'
-                    ? t('notifications.emptyState.priorityTitle')
-                    : t('notifications.emptyState.otherTitle')
-            }
-          />
+        {/* Snoozed rows are fetched on demand: until they arrive, or if the
+            read fails, an empty list does not mean "nothing snoozed". */}
+        {!loading && tab === 'snoozed' && snoozedLoading && visible.length === 0 && (
+          <RowsSkeleton className="px-4 py-4" count={3} />
         )}
+
+        {!loading &&
+          !loadError &&
+          visible.length === 0 &&
+          !(tab === 'snoozed' && (snoozedLoading || snoozedLoadFailed)) && (
+            <EmptyState
+              description={
+                tab === 'snoozed'
+                  ? t('notifications.emptyState.snoozedDetail')
+                  : tab === 'unread'
+                    ? t('notifications.emptyState.unreadDetail')
+                    : lane === 'priority'
+                      ? t('notifications.emptyState.priorityDetail')
+                      : t('notifications.emptyState.otherDetail')
+              }
+              icon={<Bell className="h-5 w-5" />}
+              testId="empty-state"
+              title={
+                tab === 'snoozed'
+                  ? t('notifications.emptyState.snoozedTitle')
+                  : tab === 'unread'
+                    ? t('notifications.emptyState.unreadTitle')
+                    : lane === 'priority'
+                      ? t('notifications.emptyState.priorityTitle')
+                      : t('notifications.emptyState.otherTitle')
+              }
+            />
+          )}
 
         {!loading &&
           (tab === 'snoozed' ? (

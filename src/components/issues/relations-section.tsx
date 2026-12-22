@@ -3,6 +3,7 @@
 import { ChevronDown, Trash2, X } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
 import { useMemo, useRef, useState } from 'react';
+import { IssueLink } from '@/components/issues/issue-link';
 import { IssuePicker } from '@/components/issues/issue-picker';
 import { InlineRetry } from '@/components/shared/inline-retry';
 import { SectionAddButton, SectionHeader } from '@/components/shared/section-header';
@@ -220,16 +221,21 @@ export const RelationsSection = observer(function RelationsSection({
                         className="group flex items-center gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-accent"
                         key={`${rel.otherId}-${rel.type}`}
                       >
-                        <span className="shrink-0 font-mono text-xs text-muted-foreground">
-                          {other?.identifier ?? '—'}
-                        </span>
-                        <span className="flex-1 truncate text-foreground-secondary">
-                          {other?.title ?? t('issueDetail.relations.unknownIssue')}
-                        </span>
+                        {other ? (
+                          <IssueLink
+                            identifier={other.identifier}
+                            issueId={other.id}
+                            title={other.title}
+                          />
+                        ) : (
+                          <span className="flex-1 truncate text-muted-foreground">
+                            {t('issueDetail.relations.unknownIssue')}
+                          </span>
+                        )}
                         <button
                           aria-label={t('issueDetail.relations.removeRelation')}
                           className={cn(
-                            'hidden items-center rounded p-0.5 text-muted-foreground hover:text-danger-subtle-foreground group-hover:flex',
+                            'flex items-center rounded p-0.5 text-muted-foreground opacity-0 transition-opacity hover:text-danger-subtle-foreground focus-visible:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100 max-md:opacity-100',
                             TOUCH_TARGET,
                           )}
                           onClick={() => handleDelete(rel.id)}

@@ -7,7 +7,9 @@ import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { env } from '@/server/lib/env';
 import { prisma } from '@/server/lib/prisma';
+import { readBodyCapped } from '@/server/lib/request-security';
 import { getUploadDir } from '@/server/lib/upload-dir';
+import { UUID_RE } from '@/server/lib/uuid';
 import { requireAuthContext } from '@/server/middleware/auth';
 import { checkFixedWindow } from '@/server/middleware/rate-limit';
 import { apiScopesAllowWrite } from '@/server/services/auth.service';
@@ -71,18 +73,6 @@ export async function POST(req: NextRequest) {
   }
   const { userId, orgId } = authCtx;
 
-  // `req.formData()` materialises the whole multipart body before the
-  // per-file size check below can run, so reject oversized requests on the
-  // declared length first — the multipart framing adds a little, hence the
-  // slack. A body without a Content-Length is chunked; the streaming guard
-  // in `pipeline` below still bounds what reaches disk.
-  const declaredLength = Number(req.headers.get('content-length') ?? '0');
-  if (Number.isFinite(declaredLength) && declaredLength > MAX_FILE_SIZE + MULTIPART_SLACK) {
-    return NextResponse.json(
-      { error: `File exceeds ${MAX_FILE_SIZE / 1024 / 1024} MB limit` },
-      { status: 413 },
-    );
-  }
   const { exceeded } = await checkFixedWindow(`rl:upload:${userId}`, UPLOADS_PER_MINUTE, 60);
   if (exceeded) {
     return NextResponse.json(
@@ -91,9 +81,22 @@ export async function POST(req: NextRequest) {
     );
   }
 
+  // `req.formData()` materialises the whole multipart body before the
+  // per-file size check below can run, and a chunked body declares no length to
+  // reject on — so read it under a hard cap first. The multipart framing adds a
+  // little, hence the slack.
   let formData: FormData;
   try {
-    formData = await req.formData();
+    const body = await readBodyCapped(req, MAX_FILE_SIZE + MULTIPART_SLACK);
+    if (!body) {
+      return NextResponse.json(
+        { error: `File exceeds ${MAX_FILE_SIZE / 1024 / 1024} MB limit` },
+        { status: 413 },
+      );
+    }
+    formData = await new Response(new Uint8Array(body), {
+      headers: { 'Content-Type': req.headers.get('content-type') ?? '' },
+    }).formData();
   } catch {
     return NextResponse.json({ error: 'Invalid form data' }, { status: 400 });
   }
@@ -120,6 +123,12 @@ export async function POST(req: NextRequest) {
 
   const issueId = isAvatar ? null : formData.get('issueId');
   const projectId = isAvatar ? null : formData.get('projectId');
+
+  for (const parentId of [issueId, projectId]) {
+    if (parentId !== null && !(typeof parentId === 'string' && UUID_RE.test(parentId))) {
+      return NextResponse.json({ error: 'Invalid issueId or projectId' }, { status: 400 });
+    }
+  }
 
   // Verify the caller can attach to the given issue/project (parallel lookups).
   // The issue check is the same visibility rule reads apply (private team,

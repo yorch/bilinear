@@ -1,6 +1,7 @@
 'use client';
 
 import { CheckCircle, CornerDownRight, MoreHorizontal, Smile } from 'lucide-react';
+import { useParams, useRouter } from 'next/navigation';
 import { useState } from 'react';
 import type { MentionItem } from '@/components/editor/mention-list';
 import { TipTapEditor } from '@/components/editor/tiptap-editor.lazy';
@@ -14,6 +15,7 @@ import { useReactionCounts } from '@/hooks/use-reaction-counts';
 import { useTranslations } from '@/hooks/use-translations';
 import { gqlMutate } from '@/lib/graphql';
 import { COMMENT_UPDATE_MUTATION, CONVERT_TO_SUB_ISSUE_MUTATION } from '@/lib/graphql-queries';
+import { buildIssueHref } from '@/lib/issue-nav';
 import { toast } from '@/lib/toast';
 import { cn, getErrorMessage, TOUCH_TARGET } from '@/lib/utils';
 import { CommentComposer } from './comment-composer';
@@ -60,11 +62,11 @@ export function CommentCard({
   onDelete,
   onToggleResolve,
   onToggleReaction,
-  onReply,
+  onCloseReply,
+  onOpenReply,
   showReplyTo,
   onSubmitReply,
   onUpdate,
-  onConvertToSubIssue,
 }: {
   comment: CommentItem;
   currentUserId?: string;
@@ -76,7 +78,8 @@ export function CommentCard({
   onDelete: (id: string) => void;
   onToggleResolve: (comment: CommentItem) => void;
   onToggleReaction: (commentId: string, emoji: string, hasReacted: boolean) => void;
-  onReply: (id: string) => void;
+  onCloseReply: () => void;
+  onOpenReply: (id: string) => void;
   showReplyTo: string | null;
   /** Resolves `false` when the reply was rejected — the composer then keeps the body. */
   onSubmitReply: (
@@ -84,9 +87,10 @@ export function CommentCard({
     parentId?: string,
   ) => boolean | undefined | Promise<boolean | undefined>;
   onUpdate: (comment: CommentItem) => void;
-  onConvertToSubIssue: (id: string) => void;
 }) {
   const t = useTranslations();
+  const router = useRouter();
+  const { workspace } = useParams<{ workspace: string }>();
   const { formatRelativeTime } = useFormatters();
   const [editing, setEditing] = useState(false);
   const [editBody, setEditBody] = useState(comment.body);
@@ -123,11 +127,9 @@ export function CommentCard({
 
   const handleQuoteReply = () => {
     const quoted = `<blockquote>${comment.body}</blockquote><p></p>`;
-    onReply(comment.id);
-    // Use a microtask so the reply box is mounted before we set its content
-    setTimeout(() => {
-      setReplyBody(quoted);
-    }, 50);
+    // Quoting again while a reply is being written adds to it.
+    setReplyBody(prev => (showReplyTo === comment.id ? prev + quoted : quoted));
+    onOpenReply(comment.id);
   };
 
   const handleConvertToSubIssue = async () => {
@@ -138,9 +140,8 @@ export function CommentCard({
     const text = new DOMParser().parseFromString(comment.body, 'text/html').body.textContent ?? '';
     const title = text.trim().slice(0, 255) || t('issueDetail.comments.subIssueFromComment');
     try {
-      // Must throw on rejection: `onConvertToSubIssue` removes the comment from
-      // the thread, so an unchecked failure made it vanish with no sub-issue.
-      await gqlMutate(CONVERT_TO_SUB_ISSUE_MUTATION, {
+      // The comment stays: it is part of the discussion the sub-issue came from.
+      const data = await gqlMutate(CONVERT_TO_SUB_ISSUE_MUTATION, {
         input: {
           description: comment.body,
           parentId: issueId,
@@ -148,8 +149,15 @@ export function CommentCard({
           title,
         },
       });
-      toast.success(t('issueDetail.comments.convertedToSubIssue'));
-      onConvertToSubIssue(comment.id);
+      const created = (data as { issueCreate?: { issue?: { id: string; identifier: string } } })
+        .issueCreate?.issue;
+      toast.success(
+        t('issueDetail.comments.convertedToSubIssue'),
+        created && {
+          label: t('issueDetail.comments.openSubIssue', { identifier: created.identifier }),
+          onClick: () => router.push(buildIssueHref(workspace, created.id)),
+        },
+      );
     } catch (err) {
       toast.error(getErrorMessage(err, t('issueDetail.comments.failedToConvert')));
     }
@@ -265,6 +273,9 @@ export function CommentCard({
                     <button
                       className="w-full px-3 py-1.5 text-left text-xs text-foreground-secondary hover:bg-muted"
                       onClick={() => {
+                        // Always from the current text: a draft abandoned earlier
+                        // could otherwise overwrite a newer edit.
+                        setEditBody(comment.body);
                         setEditing(true);
                         close();
                       }}
@@ -311,6 +322,8 @@ export function CommentCard({
               autofocus
               className="rounded border border-brand p-1 text-sm"
               content={editBody}
+              mentionIssues={mentionIssues}
+              mentionUsers={mentionUsers}
               onChange={setEditBody}
               showToolbar
               uploadIssueId={issueId}
@@ -374,9 +387,9 @@ export function CommentCard({
               key={reply.id}
               mentionIssues={mentionIssues}
               mentionUsers={mentionUsers}
-              onConvertToSubIssue={onConvertToSubIssue}
+              onCloseReply={onCloseReply}
               onDelete={onDelete}
-              onReply={onReply}
+              onOpenReply={onOpenReply}
               onSubmitReply={onSubmitReply}
               onToggleReaction={onToggleReaction}
               onToggleResolve={onToggleResolve}
@@ -396,6 +409,10 @@ export function CommentCard({
             issueId={issueId}
             mentionIssues={mentionIssues}
             mentionUsers={mentionUsers}
+            onCancel={() => {
+              setReplyBody('');
+              onCloseReply();
+            }}
             onChange={setReplyBody}
             onSubmit={async body => {
               setReplySubmitting(true);

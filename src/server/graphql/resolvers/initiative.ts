@@ -1,12 +1,13 @@
 import { GraphQLError } from 'graphql';
 import type { Initiative, InitiativeUpdate } from '../../../generated/prisma';
 import { logger } from '../../lib/logger';
-import { requireAuth } from '../../middleware/auth';
+import { isOrgAdmin, requireAuth, requireOrgNotGuest } from '../../middleware/auth';
 import type {
   InitiativeCreateInput,
   InitiativeUpdateInput,
 } from '../../services/initiative.service';
 import type { GraphQLContext } from '../context';
+import { syncInitiativeRollups } from '../initiative-rollup';
 import { mapServiceError } from '../types/errors';
 
 const INITIATIVE_ERROR_MAP = {
@@ -97,7 +98,7 @@ export const initiativeResolvers = {
       { initiativeId, projectId }: { initiativeId: string; projectId: string },
       ctx: GraphQLContext,
     ) => {
-      requireAuth(ctx);
+      requireOrgNotGuest(ctx);
 
       try {
         const link = await ctx.services.initiative.addProject(ctx.orgId, initiativeId, projectId);
@@ -150,17 +151,19 @@ export const initiativeResolvers = {
     },
 
     initiativeArchive: async (_parent: unknown, { id }: { id: string }, ctx: GraphQLContext) => {
-      requireAuth(ctx);
+      requireOrgNotGuest(ctx);
 
       try {
         const initiative = await ctx.services.initiative.archive(ctx.orgId, id);
-        const sync = await ctx.services.sync.createSyncAction(
+        let sync = await ctx.services.sync.createSyncAction(
           ctx.orgId,
           'A',
           'Initiative',
           id,
           initiative,
         );
+        // Children count toward their parent's progress, archived ones don't.
+        sync = await syncInitiativeRollups(ctx, ctx.orgId, [initiative.parentId], sync);
         return { initiative, lastSyncId: sync.id.toString(), success: true };
       } catch (err) {
         mapServiceError(err, INITIATIVE_ERROR_MAP);
@@ -172,7 +175,7 @@ export const initiativeResolvers = {
       { input }: { input: InitiativeCreateInput },
       ctx: GraphQLContext,
     ) => {
-      requireAuth(ctx);
+      requireOrgNotGuest(ctx);
 
       try {
         const initiative = await ctx.services.initiative.create(ctx.orgId, ctx.userId, input);
@@ -204,6 +207,7 @@ export const initiativeResolvers = {
             );
           }
         }
+        sync = await syncInitiativeRollups(ctx, ctx.orgId, [initiative.parentId], sync);
         void ctx.services.webhook
           .dispatchEvent(ctx.orgId, 'initiative.created', initiative)
           .catch(err => logger.error({ err }, 'webhook dispatch failed: initiative.created'));
@@ -214,17 +218,23 @@ export const initiativeResolvers = {
     },
 
     initiativeDelete: async (_parent: unknown, { id }: { id: string }, ctx: GraphQLContext) => {
-      requireAuth(ctx);
+      requireOrgNotGuest(ctx);
 
       try {
-        await ctx.services.initiative.delete(ctx.orgId, id);
-        const sync = await ctx.services.sync.createSyncAction(
-          ctx.orgId,
-          'D',
-          'Initiative',
-          id,
-          null,
-        );
+        const { deleted, orphans } = await ctx.services.initiative.delete(ctx.orgId, id);
+        let sync = await ctx.services.sync.createSyncAction(ctx.orgId, 'D', 'Initiative', id, null);
+        // The FK re-roots the children; without their own action other clients
+        // keep showing them under a parent that no longer exists.
+        for (const child of orphans) {
+          sync = await ctx.services.sync.createSyncAction(
+            ctx.orgId,
+            'U',
+            'Initiative',
+            child.id,
+            child,
+          );
+        }
+        sync = await syncInitiativeRollups(ctx, ctx.orgId, [deleted.parentId], sync);
         return { lastSyncId: sync.id.toString(), success: true };
       } catch (err) {
         mapServiceError(err, INITIATIVE_ERROR_MAP);
@@ -236,7 +246,7 @@ export const initiativeResolvers = {
       { initiativeId, projectId }: { initiativeId: string; projectId: string },
       ctx: GraphQLContext,
     ) => {
-      requireAuth(ctx);
+      requireOrgNotGuest(ctx);
 
       const initiative = await ctx.services.initiative.findById(ctx.orgId, initiativeId);
       if (!initiative) {
@@ -286,19 +296,23 @@ export const initiativeResolvers = {
     },
 
     initiativeUnarchive: async (_parent: unknown, { id }: { id: string }, ctx: GraphQLContext) => {
-      requireAuth(ctx);
+      requireOrgNotGuest(ctx);
 
       try {
         const initiative = await ctx.services.initiative.unarchive(ctx.orgId, id);
         // 'U', not 'A': clients apply both by upserting the row, but 'A' reads
         // as "archived" in the sync log and this is the opposite.
-        const sync = await ctx.services.sync.createSyncAction(
+        let sync = await ctx.services.sync.createSyncAction(
           ctx.orgId,
           'U',
           'Initiative',
           id,
           initiative,
         );
+        // Its own value too: project changes skip archived initiatives, so it
+        // may have gone stale. The parent is listed separately because a
+        // cascade stops at the first level that did not move.
+        sync = await syncInitiativeRollups(ctx, ctx.orgId, [id, initiative.parentId], sync);
         return { initiative, lastSyncId: sync.id.toString(), success: true };
       } catch (err) {
         mapServiceError(err, INITIATIVE_ERROR_MAP);
@@ -310,17 +324,28 @@ export const initiativeResolvers = {
       { id, input }: { id: string; input: InitiativeUpdateInput },
       ctx: GraphQLContext,
     ) => {
-      requireAuth(ctx);
+      requireOrgNotGuest(ctx);
 
       try {
+        const previous =
+          'parentId' in input ? await ctx.services.initiative.findById(ctx.orgId, id) : null;
         const initiative = await ctx.services.initiative.update(ctx.orgId, id, input);
-        const sync = await ctx.services.sync.createSyncAction(
+        let sync = await ctx.services.sync.createSyncAction(
           ctx.orgId,
           'U',
           'Initiative',
           id,
           initiative,
         );
+        // Re-parenting moves this initiative's share from one rollup to another.
+        if (previous && previous.parentId !== initiative.parentId) {
+          sync = await syncInitiativeRollups(
+            ctx,
+            ctx.orgId,
+            [previous.parentId, initiative.parentId],
+            sync,
+          );
+        }
         void ctx.services.webhook
           .dispatchEvent(ctx.orgId, 'initiative.updated', initiative)
           .catch(err => logger.error({ err }, 'webhook dispatch failed: initiative.updated'));
@@ -345,7 +370,7 @@ export const initiativeResolvers = {
       },
       ctx: GraphQLContext,
     ) => {
-      requireAuth(ctx);
+      requireOrgNotGuest(ctx);
 
       const initiative = await ctx.services.initiative.findById(ctx.orgId, input.initiativeId);
       if (!initiative) {
@@ -377,7 +402,7 @@ export const initiativeResolvers = {
       { id }: { id: string },
       ctx: GraphQLContext,
     ) => {
-      requireAuth(ctx);
+      requireOrgNotGuest(ctx);
 
       const existing = await ctx.services.initiative.findInitiativeUpdateById(id);
       if (!existing) {
@@ -391,8 +416,8 @@ export const initiativeResolvers = {
           extensions: { code: 'NOT_FOUND' },
         });
       }
-      if (existing.userId !== ctx.userId) {
-        throw new GraphQLError('Only the author can delete this update', {
+      if (existing.userId !== ctx.userId && !isOrgAdmin(ctx)) {
+        throw new GraphQLError('Only the author or an admin can delete this update', {
           extensions: { code: 'FORBIDDEN' },
         });
       }
@@ -423,7 +448,7 @@ export const initiativeResolvers = {
       },
       ctx: GraphQLContext,
     ) => {
-      requireAuth(ctx);
+      requireOrgNotGuest(ctx);
 
       const existing = await ctx.services.initiative.findInitiativeUpdateById(id);
       if (!existing) {

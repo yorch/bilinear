@@ -5,6 +5,7 @@ import {
   requireIssueAccessNotGuestOrOwn,
   requireOrgRole,
   requireTeamMember,
+  requireTeamMemberNotGuest,
 } from '../../middleware/auth';
 import type {
   CustomFieldDefinitionCreateInput,
@@ -36,9 +37,11 @@ const CUSTOM_FIELD_ERRORS = {
   NOT_FOUND: ['CustomFieldDefinitionNotFoundError'],
 } as const;
 
-async function loadDefinitionForMutation(
+/** `write` also refuses team guests: definitions are team configuration. */
+async function loadDefinition(
   id: string,
   ctx: GraphQLContext,
+  access: 'read' | 'write',
 ): Promise<CustomFieldDefinition> {
   requireAuth(ctx);
   const existing = await ctx.services.customField.findDefinitionById(id);
@@ -51,7 +54,8 @@ async function loadDefinitionForMutation(
     // Workspace-scoped: only owners/admins can manage.
     requireOrgRole(ctx, ['owner', 'admin']);
   } else {
-    await requireTeamMember(ctx.prisma, existing.teamId, ctx.userId, ctx.orgId);
+    const guard = access === 'write' ? requireTeamMemberNotGuest : requireTeamMember;
+    await guard(ctx.prisma, existing.teamId, ctx.userId, ctx.orgId);
   }
   return existing;
 }
@@ -76,7 +80,7 @@ export const customFieldResolvers = {
       ctx: GraphQLContext,
     ) => {
       requireAuth(ctx);
-      await loadDefinitionForMutation(id, ctx);
+      await loadDefinition(id, ctx, 'write');
       try {
         const def = await ctx.services.customField.archiveDefinition(id);
         const sync = await ctx.services.sync.createSyncAction(
@@ -104,7 +108,7 @@ export const customFieldResolvers = {
       // teamId is `String` (nullable) in the SDL: clients can pass null
       // (workspace-scope) or a UUID. Omitting the key entirely arrives
       // as undefined — surface that as BAD_USER_INPUT instead of letting
-      // undefined fall through into requireTeamMember and crash with an
+      // undefined fall through into the team guard and crash with an
       // internal error.
       if (input.teamId === undefined) {
         throw new GraphQLError('teamId is required; pass null for a workspace-scoped definition', {
@@ -120,7 +124,7 @@ export const customFieldResolvers = {
         // Workspace-scoped: owner/admin only — these fields show on every team.
         requireOrgRole(ctx, ['owner', 'admin']);
       } else {
-        await requireTeamMember(ctx.prisma, input.teamId, ctx.userId, ctx.orgId);
+        await requireTeamMemberNotGuest(ctx.prisma, input.teamId, ctx.userId, ctx.orgId);
         const team = await ctx.services.team.findById(input.teamId);
         if (!team || team.organizationId !== ctx.orgId) {
           throw new GraphQLError('Team not found', {
@@ -155,7 +159,7 @@ export const customFieldResolvers = {
       ctx: GraphQLContext,
     ) => {
       requireAuth(ctx);
-      await loadDefinitionForMutation(id, ctx);
+      await loadDefinition(id, ctx, 'write');
       try {
         await ctx.services.customField.deleteDefinition(id);
         const sync = await ctx.services.sync.createSyncAction(
@@ -176,7 +180,7 @@ export const customFieldResolvers = {
       ctx: GraphQLContext,
     ) => {
       requireAuth(ctx);
-      await loadDefinitionForMutation(id, ctx);
+      await loadDefinition(id, ctx, 'write');
       try {
         const def = await ctx.services.customField.updateDefinition(id, input);
         const sync = await ctx.services.sync.createSyncAction(
@@ -230,7 +234,7 @@ export const customFieldResolvers = {
   Query: {
     customFieldDefinition: async (_p: unknown, { id }: { id: string }, ctx: GraphQLContext) => {
       requireAuth(ctx);
-      return loadDefinitionForMutation(id, ctx);
+      return loadDefinition(id, ctx, 'read');
     },
     customFieldDefinitions: async (
       _p: unknown,

@@ -138,7 +138,22 @@ export function isOverlayOpen(): boolean {
   );
 }
 
+/**
+ * Whether a modal surface has made the rest of the page inert. Narrower than
+ * `isOverlayOpen`: the issue detail panel is a dialog but not a modal one, and
+ * shortcuts must keep working while it is up.
+ */
+function isModalOpen(): boolean {
+  return document.querySelector('dialog[open], [aria-modal="true"]') !== null;
+}
+
 export interface HotkeyOptions {
+  /**
+   * When true, the shortcut also fires while a modal dialog is open. For the
+   * key that toggles that very dialog; everything else on the page is behind it.
+   * @default false
+   */
+  allowInDialog?: boolean;
   /**
    * When true, the shortcut fires even when focus is inside an input,
    * textarea, or contenteditable element. Useful for Cmd+K style shortcuts
@@ -160,6 +175,13 @@ export interface HotkeyOptions {
    * @default false
    */
   ignoreRepeat?: boolean;
+  /**
+   * When true, the shortcut is ignored while any overlay owns the keyboard: a
+   * dialog, the issue detail panel or an expanded popover. For shortcuts that
+   * act on the list underneath.
+   * @default false
+   */
+  skipUnderOverlay?: boolean;
 }
 
 /**
@@ -174,6 +196,10 @@ export interface HotkeyOptions {
  *
  * By default, shortcuts are suppressed when focus is inside an input element.
  * Pass `{ allowInInput: true }` to override this for global shortcuts like Cmd+K.
+ *
+ * They are also suppressed while a modal dialog is open, unless `allowInInput`
+ * or `allowInDialog` says otherwise: the keydown of a focused dialog button
+ * still reaches `window`, so Backspace there would act on the page behind.
  */
 export function useHotkeys(
   key: string | string[],
@@ -181,7 +207,13 @@ export function useHotkeys(
   options: HotkeyOptions = {},
   deps: unknown[] = [],
 ) {
-  const { allowInInput = false, enabled = true, ignoreRepeat = false } = options;
+  const {
+    allowInDialog = false,
+    allowInInput = false,
+    enabled = true,
+    ignoreRepeat = false,
+    skipUnderOverlay = false,
+  } = options;
   const keys = Array.isArray(key) ? key : [key];
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: keys tracked via join; keys.some is stable
@@ -218,6 +250,13 @@ export function useHotkeys(
         return;
       }
 
+      if (!allowInInput && !allowInDialog && isModalOpen()) {
+        return;
+      }
+      if (skipUnderOverlay && isOverlayOpen()) {
+        return;
+      }
+
       // A chord (G then I, …) owns the next bare keypress; a standalone
       // single-key binding must not also fire on its second key.
       if (chordPending && !e.metaKey && !e.ctrlKey && !e.altKey) {
@@ -251,7 +290,16 @@ export function useHotkeys(
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [keys.join(','), enabled, allowInInput, ignoreRepeat, handler, ...deps]);
+  }, [
+    keys.join(','),
+    enabled,
+    allowInDialog,
+    allowInInput,
+    ignoreRepeat,
+    skipUnderOverlay,
+    handler,
+    ...deps,
+  ]);
 }
 
 /**
@@ -259,7 +307,7 @@ export function useHotkeys(
  *
  * The first key starts a 1-second window during which the second key must
  * be pressed. Both keys are single characters (no modifiers). The chord is
- * suppressed when focus is inside an input.
+ * suppressed when focus is inside an input or a modal dialog is open.
  *
  * While a chord is pending, plain `useHotkeys` bindings skip the next bare
  * keypress (see `chordPending`), so `G` then `I` never also triggers a
@@ -278,10 +326,19 @@ export function useChord(
 
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement;
-      if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable) {
-        awaitingSecond = false;
+      if (
+        target.tagName === 'INPUT' ||
+        target.tagName === 'TEXTAREA' ||
+        target.isContentEditable ||
+        isModalOpen()
+      ) {
         if (timer) {
           clearTimeout(timer);
+        }
+        if (awaitingSecond) {
+          // The timer just cleared was what would have released the flag.
+          awaitingSecond = false;
+          releaseChordPending();
         }
         return;
       }

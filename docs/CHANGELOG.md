@@ -17,6 +17,232 @@ Conventions elsewhere live in [`PATTERNS.md`](PATTERNS.md); open findings live i
 
 ---
 
+## Recently shipped (2026-12-22, full platform review and remediation)
+
+Nine reviewers read the whole codebase by area, ten fixers worked on disjoint
+file sets, and fresh reviewers then read the combined diff. The entries below are
+grouped by area; each says why, and the traps left for the next person.
+
+Product decisions behind it: SSO admits only members and invitees and its session
+stays in one workspace; SAML settings are owner-only; "Enforce SSO" is real, with
+owners as break-glass; workspace guests are read-only on projects, initiatives and
+team configuration; publishing to the public roadmap is owner/admin; a team's own
+members skip triage in the New issue dialog; auto-close and auto-archive run.
+**Teams that already saved an auto-close or auto-archive period are swept from the
+first deploy.**
+
+### Sign-in, SSO and sessions
+
+#### SSO sign-in is limited to members and invitees, and its session to one workspace
+Any workspace owner can configure an identity provider that asserts any email address, and the callback
+attached whoever was asserted and issued them an ordinary session. Now `SamlService.resolveSsoUser` admits
+only a current member, a pending invitee of that org (the invite is spent, at its role), or, with JIT on,
+an email with no account at all. The session carries `ssoOrgId` in both JWTs.
+
+- Why the binding as well as the membership check: an owner can add a victim to their own org over SCIM and
+  then assert them. The binding is what contains that. Such a session cannot switch, create or join another
+  org, use the platform admin console, or make account-wide edits when the user belongs elsewhere.
+- Trap: anything that re-issues a session must pass `ctx.ssoOrgId` on (`reissueTokens`' required third
+  argument); dropping it launders the session into an ordinary one.
+- No schema change: the marker lives in the signed tokens. WS/Yjs tickets are unaffected.
+
+#### "Enforce SSO" works
+Non-SSO sessions are refused at login, switch, refresh AND on each request, so a token issued before
+enforcement stops at once. Exempt: org owners (break-glass), org-scoped API keys, platform impersonation.
+Effective only while SAML is enabled. The user lands on `/login?sso=required&org=…` with the workspace's SSO
+form open. `/login` renders for a signed-in visitor when `?sso=` is present; without that it loops.
+
+#### Only owners change SAML; testing it signs nobody in
+An admin could repoint the identity provider and assert the owner's address. Saving and deleting the config
+(Enforce SSO included) is now owner-only; admins see it read-only and can still run Test SSO. The test used to
+replace the tester's session with an SSO-bound one: `test` in the relay state now makes the callback validate,
+report to the settings page and write nothing.
+
+#### A page load renews the session
+Opening the app after the 24h access cookie lapsed asked for a sign-in although the 30-day refresh token was
+good. `/login` now hands such a visitor to `GET /api/auth/refresh?next=`, which rotates and redirects back, so
+every guard gets it by redirecting to `/login` as before.
+- Trap: each outcome must stop the bounce (fresh cookies, cleared cookies, `?sso=`, `?renewal=failed`).
+- Prefetches are refused, so a discarded response cannot spend the token.
+
+#### Impersonated sessions and API keys can no longer leave something behind
+`refuseImpersonation` / `requireSessionAuth` guard API/SCIM tokens, SAML config, calendar feed, org
+create/switch/leave and invite accept; webhook create refuses impersonation. `requirePlatformAdmin` refuses
+API keys. Logging out while impersonating no longer revokes the target's own sessions.
+
+#### Also
+- Invitations: 5 per hour per org and address (re-inviting was unlimited); the email states the
+  configured lifetime instead of a fixed 7 days.
+- Security headers (frame-ancestors, nosniff, Referrer-Policy, HSTS in production).
+- Anonymous GraphQL limiter stays on when client IPs are unknown (shared bucket, 1200/min).
+- Upload: body read under a hard cap even with no Content-Length; non-UUID ids answer 400.
+- Calendar feed: 404 for deactivated users, nothing from suspended/archived orgs.
+- Slack connect re-checks user, org and role in the database.
+- IdP SSO URL must be https.
+- An address only ever typed into sign-in counts as having no account, so SSO JIT admits its owner
+  (`UserService.claimUnusedSignUp`: only sign-in codes, none used, the first dating from the account's
+  creation, no memberships). JIT writes the account and the membership in one transaction.
+- Emails are stored and looked up lower-cased everywhere; `Ada@x.co` and `ada@x.co` were two accounts.
+- An API key whose workspace is no longer usable authenticates as nobody, not as an org-less user.
+- `/api/auth/refresh` keeps the cookies when only "Enforce SSO" refuses the renewal.
+
+### Sync engine, sockets and collaborative editing
+
+#### Sessions renew themselves, and an expired one no longer loses writes
+The client never used its refresh token: after 24h every write was rejected and rolled back.
+`src/lib/client-session.ts` now renews through `POST /api/auth/refresh` (one request at a time across tabs,
+Web Lock) and repeats the refused request. If renewal is refused, the write queue pauses with its rows kept,
+the page goes to /login, and the writes replay when the same user returns.
+- Traps: an `UNAUTHENTICATED` mutation is never dropped. Rows are deleted only for *another user*; the same
+  user's rows for another workspace stay. A deliberate workspace switch discards them (the UI warns first).
+- The cache is keyed by org AND user. Another tab's sign-in, sign-out or switch reaches every open tab, and a
+  tab on the old session can no longer write to the cache.
+- Each queued write names the tab that sends it. A new tab takes over only writes whose tab has closed (Web Locks),
+  so opening a second tab no longer sends pending writes twice.
+- `SyncProvider` takes its session from the server layout, so a reload while offline shows cached data.
+
+#### Live pushes no longer advance the delta cursor
+Pub/sub does not replay, so a pushed action says nothing about earlier ones. Only delta pages move
+`lastSyncId`; live actions are remembered until a page covers them, so older rows cannot overwrite newer.
+429/5xx keep the cache and retry with backoff instead of a full bootstrap.
+- A cursor is never persisted past an action that calls for a full reload until that reload succeeds, so closing
+  the tab in between does not leave the cache incomplete.
+
+#### Team visibility
+- Deleting a team, or making it private, removes its contents from every client that loses it; a team that
+  becomes visible triggers a bootstrap.
+- Hidden teams include archived private ones; otherwise deleting a private team would reveal the origin of
+  issues moved out of it. Bootstrap no longer sends hidden teams' labels, or the states, cycles, templates,
+  labels, views and field definitions of deleted teams.
+- The WS server re-reads scopes before filtering a batch that changes a team or membership, and keeps batches
+  in order. If scopes cannot be read it sends `resync`, never the unfiltered batch.
+- A visibility lookup that takes over 10s, or 200 batches waiting for one org, turns into `resync`.
+- A guest gets a delete when an issue stops being theirs.
+
+#### Socket servers
+- A Redis or database failure while admitting a socket closes it (1011) instead of killing the process.
+  Shutdown has an 8s deadline and waits for running sweeps.
+- "Enforce SSO" also closes sockets that are already open, at the next sweep. The ticket carries `ssoExempt`.
+
+#### Collaborative editing
+- A failed store retries every 5s and the document stays in memory until one succeeds. Before, the edits were
+  lost once the last person left.
+- Text written by the API, an integration or an automation is no longer overwritten by old collab state. The
+  state is stored with a hash of the HTML it agrees with; no schema change.
+- Trap: the stored bytes are no longer a bare Yjs update. Read them through `unpackState`. A rolled-back
+  server cannot decode states written since.
+
+### Issue writes, automations and comments (server)
+
+- **`issueUpdate`, `issuesBulkUpdate`, GitHub auto-close and automation actions share `src/server/services/issue-update.ts`.** The bulk edit used to skip history, notifications, subscriptions and automations; GitHub and automation writes skipped most of them. Effects are batched per write.
+- **`addLabelIds` / `removeLabelIds`** on `IssueUpdateInput`. Bulk "add label" sent `labelIds`, which replaced the whole set. New labels from another team or org are ignored.
+- **Cascades** (auto-close parent / children) use each issue's own team states, not the triggering team's, and closing the last two children at once now closes the parent (parent row lock).
+- **Sub-issue in another team** no longer inherits the parent's cycle; changing the project drops the old project's milestone, in bulk too.
+- **Mentions** are read from the comment body HTML. An edit notifies only newly mentioned people.
+- **`comment_created` automations** now fire; `post_comment` creates a real, synced comment as the rule's creator; `add_label` adds.
+- **Automation conditions** the engine cannot evaluate (`labelId`, `stateCategory`, unknown keys) are rejected on write, and a stored rule that has one is skipped. Before, they were ignored, so the rule matched every issue.
+- **Access:** guests can only edit/react to/resolve comments on issues they can see; `Issue.parent` / `children` and `parentId` writes respect private teams (an invisible parent reads as missing).
+- **Relations:** the mirror row gets its own SyncAction on create and delete.
+- **Webhooks:** payloads omit server-only columns (`descriptionState`, `movedFromTeamId`); a hook's team must be in the workspace.
+
+Traps
+- A rule's own write never triggers rules (deps without `automation`). That is the loop guard; do not "fix" it.
+- Someone with more than 10 notifications of a kind from one write gets inbox rows but no emails.
+- `WorkflowState` moves in bulk still do not cascade to parents/children, by design.
+- `issue-update.db.test.ts` needs `ISSUE_UPDATE_TEST_DB`; CI's real-Postgres job sets it.
+
+### Teams, cycles, triage and the stale-issue sweep
+
+**Team permissions.** Roster and team settings changes need `requireTeamManager` (org admin/owner, or a non-guest team owner); `TeamMembership.role` was self-writable, so a guest could promote itself. Only reordering your own row stays self-service. Team guests can no longer write workflow states, labels, templates or custom field definitions. Adding someone who is not in the workspace is refused. `Team.parent/children` and label reads no longer reveal private teams; a parent must be a live, visible team of the workspace and not a descendant.
+
+**Team delete with move.** Now one set-based UPDATE following the single-issue move rules (state by name, then type; cycle, team labels and team field values stay behind), sharing `pickStateForTeamMove`. Payloads carry `movedFromTeamId`. Archived targets are refused.
+
+**Triage.** Turning triage on creates or restores the triage state and broadcasts it. The default state, and the triage state while triage is on, cannot be archived. Accepting stamps lifecycle dates and notifies a new assignee.
+
+**Cycles.** Cooldown is in weeks; generation restarts from today when the latest cycle is long past; new cycles start on the team's start day (already planned ones keep their dates). The rollover sweep tops up upcoming cycles first, so work no longer falls out when the batch runs out. Burndown drops canceled issues from `remaining`. Velocity is oldest first.
+
+**Auto-close / auto-archive** (`StaleIssueService`, every 10 min in the ws server; periods are months). Close: backlog/unstarted, nothing happened to it in the period (edit, comment, activity, file, field value, relation, reaction, sub-issue closed) and nothing is or was planned within it (due/start date, snooze end, cycle, reminder, open PR), no open sub-issue; goes to the team's first canceled state through `writeIssueUpdate` with one `runIssueUpdateEffects` per batch (that is what caps emails), a null actor, and no auto-close cascade: giving up on an idle sub-issue must not mark its parent completed. Archive: closed before the period, not in a running cycle or an unarchived project.
+Traps:
+- Every ws instance sweeps. Each issue is re-checked under its row lock; do not drop the re-check in `authorize` or after `FOR UPDATE SKIP LOCKED`.
+- Progress queries skip archived issues, hence the project rule. Cycle statistics count auto-archived issues and analytics (`COUNTED_IN_HISTORY`).
+- Caps per team per tick: 50 closed, 200 archived. Teams that already had a period saved start being swept on deploy, and subscribers are notified.
+
+### Projects, initiatives, roadmap, notifications, AI
+
+- **Workspace guests are read-only on projects and initiatives**, enforced by `requireOrgNotGuest` at the top of every mutation in both resolvers. A test iterates the whole `Mutation` map, so a new mutation without the gate fails it. Status updates: author edits, author or org admin deletes.
+- **`Project.issues` leaked private-team issues, `Project.teams` leaked private teams.** Both now use the request's sync visibility. A project spans teams, so any field hanging off it needs that scope.
+- **Public roadmap:** publishing a project needs owner/admin. Page, metadata, unlock route and GraphQL all resolve through `RoadmapService.findLiveBySlug`, so a disabled roadmap's title and a suspended workspace's roadmap are hidden everywhere. Passwords over 256 characters are refused on save (they could never verify). `completedMilestoneCount` is computed.
+- **People removed from a workspace kept getting issue emails.** Trap: `getSyncVisibility` only knows team rules, so an ex-member looks like a member with nothing hidden. Recipient filtering now checks workspace membership as well, on the single and the bulk path; removal deletes the subscriptions.
+- **Initiative progress follows the hierarchy:** create/archive/restore/delete/re-parent refresh the parents through `syncInitiativeRollups`. Trap: a cascade stops at the first level that did not move, so pass the parent explicitly. Delete broadcasts the re-rooted children. The depth cap counts the moved subtree. Config and progress are read before the transaction opens.
+- **Posting a project update with a health also broadcasts the project** (one transaction).
+- Project lead/members must belong to the workspace; the target date cannot precede the start date.
+- **AI:** 30s provider timeout; hourly limits `ai.maxRequestsPerUserPerHour` (60) and `ai.maxRequestsPerOrgPerHour` (600), platform-admin editable per workspace. The per-user window is checked first so one person cannot drain the shared one.
+- Team analytics refuse team guests: they aggregate every issue in the team.
+- `clampLimit` now also enforces a minimum of 1. CSV/GitHub import rows no longer report raw exception text.
+
+### SCIM, Slack and GitHub
+
+- **SCIM can no longer rename other tenants' users.** `User` is global and any self-made org can mint a token, so `POST /Users {userName: victim, name}` rewrote a stranger's name everywhere. A name is now set only on account creation or when the person belongs to no other org; it updates `name`/`displayName`/`initials` together and emits a `User` SyncAction.
+- **Groups go through `TeamService`.** SCIM-made teams had no workflow states (no issue could be created in them) and nothing was broadcast. New `ScimProvisioningService` owns all SCIM writes and emits the same SyncActions as the GraphQL mutations. `TeamService.create` accepts `userId: null` for an owner-less team. Trap: team keys are A-Z only and VarChar(10), so the collision suffix is a letter and the base is truncated to fit. Trap: `team_member_roles` outlives a membership; a re-added member keeps that role, otherwise a directory re-sync would promote guests.
+- **No more 200 for work not done.** `active: "False"` (Entra ID), `replace members`, and value-less `remove members` were ignored with a 200, so access survived deprovisioning. All are implemented; unreadable values, unsupported group operations and unsupported filters are 400. Groups `filter`/paging were ignored, so an IdP could link its group to an unrelated team.
+- `active` in responses is relative to the org; malformed ids are 404 and non-numeric paging falls back to defaults.
+- **Suspended or archived orgs** are refused by SCIM tokens, the Slack slash command and the GitHub webhook (same uniform 401).
+- **Slack-created issues** now record a SyncAction in the create transaction, dispatch `issue.created` and run automations. The side-effect deps are a required argument of `handleSlashCommand` so a caller cannot forget them. An archived default team counts as none. `slackSetDefaultTeam` accepts any live team of the org and no longer reports every failure as "not connected".
+- `requireOrgAdmin` lives in `middleware/auth.ts`.
+
+### Issue lists, board and create dialog
+
+- **Board drag works.** Every issue is created with `sortOrder` 0, so the old midpoint was always 0. `planReorder` (`src/lib/issue-order.ts`) follows arrayMove and, on a tie, shifts the smaller side of the tied run with one shared value: two writes, however long the column (one bulk mutation per 200 shifted ids). Trap: that only holds if every client breaks ties alike, so manual order always goes through `compareManualOrder` (sortOrder, createdAt, id). Positions are written only under status grouping.
+- **Board access and swimlanes.** One open button per card plus a grip that is the only keyboard drag activator. Drop ids include the lane; a cross-lane drop changes the lane's property. Board selection has a count, Clear and Escape, and forgets cards that leave.
+- **Cycle and project pickers open on click again.** They passed a controlled `open`, so `false` pinned them shut; they now take `forceOpen` like the other pickers.
+- **Clearing an estimate sends `null`.** `undefined` is dropped from JSON.
+- **Due dates are calendar days**, parsed with `parseDate`; west of UTC they showed a day early and overdue too soon.
+- **Bulk edit.** Label adds (`addLabelIds`) instead of replacing. More than 200 ids go out in batches that roll back separately. Selection survives remote edits and re-sorts; select-all takes only drawn rows.
+- **Detail panel is a dialog**: named, takes focus, returns it. Content is keyed by issue so drafts do not cross over. List keys stop while it is open; property keys target the open issue. Shift+P, and any property whose row cell is not drawn, opens the panel with that picker. Not `aria-modal`: focus is not trapped, and claiming it would switch off the panel's own shortcuts.
+- **Shortcuts stop behind modal dialogs** (`useHotkeys`, `useChord`). Backspace on a dialog button used to archive the issue behind it.
+- **New issue** preselects the team's default status and skips triage, except from the triage page. Switching team drops cycle, estimate and the old team's labels.
+- **Shared views**: only the creator sees rename, update and delete; others get "Save as new view".
+- CSV cells are protected against formulas; unnamed cycles are localized; team lists show the estimate column the column picker already offered.
+
+### Issue detail, editor and comments
+
+- **The description editor no longer closes on itself.** `TipTapEditor.onBlur` now means "focus left the whole editor": moving to the toolbar, link dialog, file chooser or a diagram/embed input keeps it open, so links and images can be added to a description. The caret starts at the end of the text on the first click. *Trap:* a window blur (tab switch, native file chooser) no longer counts as leaving, so `IssueDetailContent` saves on window `blur` separately. A node view that unmounts its focused control must call `editor.commands.focus()`.
+- **Slash and mention menus work inside modal dialogs.** They mounted on `document.body`, underneath and inert behind a `showModal()` dialog, while Enter still ran the invisible first item. Shared `suggestion-popup.ts` mounts them in the enclosing `<dialog>`. Submitting an embed URL no longer submits the surrounding form.
+- **Mentions survive everywhere.** The mention node types are always registered; a schema without them parsed chips to text and dropped `data-id` on save. Only the suggestion menu depends on the `mention*` props.
+- **Activity shows names, not ids**, resolved in the client from the stores. Entities the viewer cannot see render as "(unavailable)". It refetches when the issue's server `updatedAt` changes, 400 ms later, because the server publishes the change before writing the activity row.
+- **Sub-issue list follows re-parenting, status edits and the temp-row swap.** Memos keyed on `pool.size` miss all three.
+- **Sub-issues, relations, AI duplicates and the parent now link to the issue.** The parent has a separate change button. Remove-relation is reachable by keyboard and touch.
+- **Custom field edits show immediately.** Unconfirmed values overlay the store and writes for an issue go out one at a time, so quick multi-select picks no longer overwrite each other. Date fields use the shared `DateField`.
+- **"Convert to sub-issue" keeps the comment** and offers a link to the new issue.
+- Smaller: switching issues on the full page resets drafts; comment edits start from the current text; quoting twice appends, and the reply box has Cancel; upload and template-delete network failures are reported, and files that did upload stay listed; slash menu searches translated titles; command palette restores focus on close.
+
+### Cycles, projects, roadmap and analytics UI
+
+- Velocity charts drew every bar at its 4px floor (percentage height inside an auto-height column). All four vertical bar charts now use `components/analytics/bar-columns.tsx`.
+- Milestone edit failed after reload (ISO timestamp sent to a `Date` scalar) and could not clear description/date (`undefined` instead of `null`).
+- Roll over always asks first; cycle issue rows link to the issue; "Remove" reachable by keyboard/touch; edit toasts wait for the server; derived stats refetch after remove/rollover.
+- Org guests see read-only projects, initiatives and roadmap (`useOrgRole`). Trap: `useOrgRole` needs the viewer in `userStore` as well as the roster, or it reports "not a guest".
+- Project/initiative/cycle pages no longer show "not found" or empty while bootstrapping or after a failed bootstrap.
+- Gantt: `pointercancel` aborts the drag; read-only charts have no drag affordance.
+
+### Shell, settings, documents, ops and tests
+
+- Sidebar team list no longer goes stale on rename / key / triage / archive: it was memoized on `teamStore.pool.size`, which an update never changes. Trap: compute in render or key on a computed `all`.
+- Admin-only controls (New team everywhere, AI toggle, public roadmap form and per-project toggles) are hidden or disabled for members and guests; no-team states tell them to ask an admin. `useOrgRole()` is the helper.
+- Team settings, docs, triage, saved view and project list no longer read a loading or failed bootstrap as "not found" / empty.
+- Documents: Delete only for the creator; archived documents are read-only with a banner and Restore; archive sends pending edits, delete drops them only after it succeeds.
+- Smaller: favorite cycle/initiative link to the item; colour swatches have readable names; snoozed inbox and pending invites show loading / retry; GitHub import keeps token and resume page when a run stops short; integrations page says "admins only" instead of retrying forever.
+- Ops: CI drift check can now fail (`scripts/check-schema-drift.mjs` allows exactly the two structural DROP INDEX lines; the old command used flags Prisma 7 no longer has and was swallowed by `|| true`). CI runs the reminder and import real-Postgres suites. `prod` compose no longer forces `/ws` `/collab` (Traefik overlay sets them). Local app compose sends mail to Mailpit. `pino-pretty` is a runtime dependency. Unused tiptap link/underline deps removed.
+- Tests: offline e2e now asks the server before reloading; rollback e2e asserts the mutation was sent; initiative updates and sign-out are covered.
+
+### Found while reviewing the fixes
+
+- Auto-archiving no longer erases finished work from analytics (throughput, lead/cycle time, velocity trend, scope, workspace overview): `src/server/lib/issue-history.ts`. Restoring an issue clears `autoArchivedAt`.
+- Deleting a team while moving its issues holds the source team's row, so an issue being created meanwhile moves too; the target's counter covers issues restored mid-move (otherwise every later create there collided).
+- A manual cycle rollover also tops up upcoming cycles first, not only the background sweep.
+
+---
+
 ## Recently shipped (2026-11-28, Node 26 runtime)
 
 `.node-version`, `engines.node` (`>=26`), and all four Dockerfile stages

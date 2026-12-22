@@ -80,7 +80,7 @@ describe('IssueService', () => {
           }),
         }),
       );
-      expect(result).toEqual(TEST_ISSUE);
+      expect(result).toEqual({ ...TEST_ISSUE, labelAssignments: [] });
     });
 
     it('stamps completedAt/startedAt/canceledAt when created straight into a terminal state', async () => {
@@ -334,12 +334,21 @@ describe('IssueService', () => {
       prisma.issueLabelAssignment.deleteMany.mockResolvedValue({ count: 0 });
       prisma.issueLabelAssignment.createMany.mockResolvedValue({ count: 1 });
 
-      await service.create(TEST_ORG.id, TEST_USER.id, {
-        labelIds: [labelId],
-        stateId: DEFAULT_WORKFLOW_STATES[0].id,
-        teamId: TEST_TEAM.id,
-        title: 'Test',
-      });
+      const hook = vi.fn().mockResolvedValue(undefined);
+      await service.create(
+        TEST_ORG.id,
+        TEST_USER.id,
+        {
+          labelIds: [labelId],
+          stateId: DEFAULT_WORKFLOW_STATES[0].id,
+          teamId: TEST_TEAM.id,
+          title: 'Test',
+        },
+        hook,
+      );
+
+      // The hook writes the SyncAction, so the labels have to be on the row.
+      expect(hook.mock.calls[0][1].labelAssignments).toEqual([{ labelId }]);
 
       expect(prisma.issueLabelAssignment.createMany).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -404,6 +413,10 @@ describe('IssueService', () => {
 
     it('syncs labels when labelIds provided', async () => {
       const labelId = '00000000-0000-0000-0000-000000000500';
+      prisma.issue.findUnique.mockResolvedValue({
+        ...TEST_ISSUE,
+        labelAssignments: [{ labelId: 'old' }],
+      });
       prisma.issue.update.mockResolvedValue(TEST_ISSUE);
       prisma.issueLabel.findMany.mockResolvedValue([
         { id: labelId, organizationId: TEST_ORG.id, parentId: null },
@@ -414,12 +427,19 @@ describe('IssueService', () => {
       await service.update(TEST_ISSUE.id, { labelIds: [labelId] });
 
       expect(prisma.issueLabelAssignment.deleteMany).toHaveBeenCalledWith({
-        where: { issueId: TEST_ISSUE.id },
+        where: { OR: [{ issueId: TEST_ISSUE.id, labelId: { in: ['old'] } }] },
       });
-      expect(prisma.issueLabelAssignment.createMany).toHaveBeenCalled();
+      expect(prisma.issueLabelAssignment.createMany).toHaveBeenCalledWith({
+        data: [{ issueId: TEST_ISSUE.id, labelId }],
+        skipDuplicates: true,
+      });
     });
 
     it('clears labels when labelIds is empty array', async () => {
+      prisma.issue.findUnique.mockResolvedValue({
+        ...TEST_ISSUE,
+        labelAssignments: [{ labelId: 'old' }],
+      });
       prisma.issue.update.mockResolvedValue(TEST_ISSUE);
       prisma.issueLabelAssignment.deleteMany.mockResolvedValue({ count: 2 });
 
@@ -488,7 +508,7 @@ describe('IssueService', () => {
       const result = await service.unarchive(TEST_ISSUE.id);
       expect(result.archivedAt).toBeNull();
       expect(prisma.issue.update).toHaveBeenCalledWith({
-        data: { archivedAt: null },
+        data: { archivedAt: null, autoArchivedAt: null },
         where: { id: TEST_ISSUE.id },
       });
     });
@@ -633,6 +653,7 @@ describe('IssueService', () => {
     beforeEach(() => {
       prisma.issue.findUnique.mockResolvedValue({ teamId: TEST_TEAM.id });
       prisma.workflowState.findFirst.mockResolvedValue(COMPLETED_STATE);
+      prisma.workflowState.findMany.mockResolvedValue([COMPLETED_STATE]);
     });
 
     it('closes parent when last child is completed', async () => {
@@ -655,8 +676,6 @@ describe('IssueService', () => {
         ...PARENT_ISSUE,
         state: { type: 'started' },
       });
-      // completed state lookup
-      prisma.workflowState.findFirst.mockResolvedValue(COMPLETED_STATE);
       // Second call: parent close update
       prisma.issue.update.mockResolvedValueOnce({
         ...PARENT_ISSUE,
@@ -725,7 +744,6 @@ describe('IssueService', () => {
 
       await service.update(CHILD_ISSUE.id, { stateId: CANCELED_STATE.id });
 
-      expect(prisma.workflowState.findFirst).toHaveBeenCalled();
       expect(prisma.issue.update).toHaveBeenCalledWith(
         expect.objectContaining({
           where: { id: PARENT_ISSUE.id },
@@ -799,11 +817,9 @@ describe('IssueService', () => {
 
       await service.update(CHILD_ISSUE.id, { stateId: COMPLETED_STATE.id });
 
-      // workflowState.findFirst is now called once for the in-tx stateId
-      // validation. The cascade-target lookup must NOT fire — the parent
-      // is already in a terminal state, so we exit before looking for a
-      // completed state to assign.
-      expect(prisma.workflowState.findFirst).toHaveBeenCalledTimes(1);
+      // The parent is already in a terminal state, so we exit before looking
+      // for a completed state to assign.
+      expect(prisma.workflowState.findMany).not.toHaveBeenCalled();
     });
   });
 
@@ -819,6 +835,7 @@ describe('IssueService', () => {
     beforeEach(() => {
       prisma.issue.findUnique.mockResolvedValue({ teamId: TEST_TEAM.id });
       prisma.workflowState.findFirst.mockResolvedValue(COMPLETED_STATE);
+      prisma.workflowState.findMany.mockResolvedValue([COMPLETED_STATE]);
     });
 
     it('closes open children when parent moves to completed', async () => {
@@ -831,12 +848,10 @@ describe('IssueService', () => {
       prisma.issueLabelAssignment.deleteMany.mockResolvedValue({ count: 0 });
       mockTeamWithAutoCloseChildren();
 
-      // parent state lookup (post-update)
-      prisma.workflowState.findUnique.mockResolvedValue({ type: 'completed' });
       // two children: one open, one already done (won't be touched)
       prisma.issue.findMany.mockResolvedValue([
-        { id: 'child-open', state: { type: 'started' } },
-        { id: 'child-done', state: { type: 'completed' } },
+        { id: 'child-open', state: { type: 'started' }, teamId: TEST_TEAM.id },
+        { id: 'child-done', state: { type: 'completed' }, teamId: TEST_TEAM.id },
       ]);
       prisma.workflowState.findFirst.mockResolvedValue(COMPLETED_STATE);
       prisma.issue.updateMany.mockResolvedValue({ count: 1 });
@@ -864,7 +879,7 @@ describe('IssueService', () => {
       prisma.issueLabelAssignment.deleteMany.mockResolvedValue({ count: 0 });
       mockTeamWithAutoCloseChildren();
 
-      prisma.workflowState.findUnique.mockResolvedValue({ type: 'started' });
+      prisma.workflowState.findFirst.mockResolvedValue(IN_PROGRESS_STATE);
 
       await service.update(PARENT_ISSUE.id, { stateId: IN_PROGRESS_STATE.id });
 
@@ -1726,7 +1741,10 @@ describe('IssueService', () => {
         prisma.issue.findUnique.mockResolvedValue({ organizationId: TEST_ORG.id, parentId: null });
         prisma.issue.updateMany.mockResolvedValue({ count: 1 });
         await service.bulkUpdate(TEST_ORG.id, [A], { parentId: B });
-        expect(prisma.$queryRaw).toHaveBeenCalledTimes(1);
+        const sql = prisma.$queryRaw.mock.calls.map(c => String(c[0].join('?')));
+        expect(sql).toHaveLength(2);
+        expect(sql[0]).toContain('pg_advisory_xact_lock');
+        expect(sql[1]).toContain('FOR UPDATE');
       });
 
       it('takes only the issue row lock (no org advisory lock) when no parent is being set', async () => {

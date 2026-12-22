@@ -81,35 +81,35 @@ describe('ws/index shouldTerminateConnection', () => {
 
   const activeUser = { active: true };
   const deactivatedUser = { active: false };
-  const liveOrg = { archivedAt: null, suspendedAt: null };
+  const liveOrg = { archivedAt: null, samlConfiguration: null, suspendedAt: null };
   const suspendedOrg = { archivedAt: null, suspendedAt: new Date('2026-07-01T00:00:00Z') };
   const archivedOrg = { archivedAt: new Date('2026-07-01T00:00:00Z'), suspendedAt: null };
   const member = { role: 'member' };
 
   it('keeps a connection whose user is active, org is live, and membership holds', () => {
-    expect(shouldTerminateConnection(activeUser, liveOrg, member)).toBe(false);
+    expect(shouldTerminateConnection(activeUser, liveOrg, member, false)).toBe(false);
   });
 
   it('terminates when the user has been deactivated', () => {
-    expect(shouldTerminateConnection(deactivatedUser, liveOrg, member)).toBe(true);
+    expect(shouldTerminateConnection(deactivatedUser, liveOrg, member, false)).toBe(true);
   });
 
   it('terminates when the user row is missing (deleted)', () => {
-    expect(shouldTerminateConnection(undefined, liveOrg, member)).toBe(true);
-    expect(shouldTerminateConnection(null, liveOrg, member)).toBe(true);
+    expect(shouldTerminateConnection(undefined, liveOrg, member, false)).toBe(true);
+    expect(shouldTerminateConnection(null, liveOrg, member, false)).toBe(true);
   });
 
   it('terminates when the org is suspended', () => {
-    expect(shouldTerminateConnection(activeUser, suspendedOrg, member)).toBe(true);
+    expect(shouldTerminateConnection(activeUser, suspendedOrg, member, false)).toBe(true);
   });
 
   it('terminates when the org is archived', () => {
-    expect(shouldTerminateConnection(activeUser, archivedOrg, member)).toBe(true);
+    expect(shouldTerminateConnection(activeUser, archivedOrg, member, false)).toBe(true);
   });
 
   it('terminates when the org row is missing (deleted)', () => {
-    expect(shouldTerminateConnection(activeUser, undefined, member)).toBe(true);
-    expect(shouldTerminateConnection(activeUser, null, member)).toBe(true);
+    expect(shouldTerminateConnection(activeUser, undefined, member, false)).toBe(true);
+    expect(shouldTerminateConnection(activeUser, null, member, false)).toBe(true);
   });
 
   // The multi-org case: the org is fine and the user is fine, but they no
@@ -117,11 +117,21 @@ describe('ws/index shouldTerminateConnection', () => {
   // stayed open (and kept receiving the org's SyncActions) until the
   // 24h access token expired.
   it('terminates when the user has been removed from the org', () => {
-    expect(shouldTerminateConnection(activeUser, liveOrg, null)).toBe(true);
-    expect(shouldTerminateConnection(activeUser, liveOrg, undefined)).toBe(true);
+    expect(shouldTerminateConnection(activeUser, liveOrg, null, false)).toBe(true);
+    expect(shouldTerminateConnection(activeUser, liveOrg, undefined, false)).toBe(true);
+  });
+
+  it('terminates an ordinary session once the org enforces SSO, sparing SSO sessions and owners', () => {
+    const org = { ...liveOrg, samlConfiguration: { enabled: true, ssoEnforced: true } };
+    expect(shouldTerminateConnection(activeUser, org, member, false)).toBe(true);
+    expect(shouldTerminateConnection(activeUser, org, member, true)).toBe(false);
+    expect(shouldTerminateConnection(activeUser, org, { role: 'owner' }, false)).toBe(false);
+
+    const optional = { ...liveOrg, samlConfiguration: { enabled: true, ssoEnforced: false } };
+    expect(shouldTerminateConnection(activeUser, optional, member, false)).toBe(false);
   });
 
   it('terminates when both user and org checks fail', () => {
-    expect(shouldTerminateConnection(deactivatedUser, suspendedOrg, member)).toBe(true);
+    expect(shouldTerminateConnection(deactivatedUser, suspendedOrg, member, false)).toBe(true);
   });
 });

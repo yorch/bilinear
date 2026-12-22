@@ -5,10 +5,14 @@ const redirect = vi.hoisted(() =>
     throw new Error(`REDIRECT:${to}`);
   }),
 );
-const state = vi.hoisted(() => ({ path: '/old/team/ENG?x=1' }));
+const state = vi.hoisted(() => ({
+  claim: { orgId: 'org-1', userId: 'u1' } as Record<string, string>,
+  path: '/old/team/ENG?x=1',
+}));
 const findOrg = vi.fn();
 const findRetired = vi.fn();
 const findMembership = vi.fn();
+const findSsoGate = vi.fn();
 
 vi.mock('next/navigation', () => ({ redirect }));
 vi.mock('next/headers', () => ({
@@ -19,7 +23,7 @@ vi.mock('@/server/lib/prisma', () => ({
   prisma: { organization: { findUnique: (...a: unknown[]) => findOrg(...a) } },
 }));
 vi.mock('@/server/lib/session-claim', () => ({
-  readSessionClaim: async () => ({ orgId: 'org-1', userId: 'u1' }),
+  readSessionClaim: async () => state.claim,
 }));
 vi.mock('@/server/services/organization.service', () => ({
   OrganizationService: class {
@@ -28,6 +32,7 @@ vi.mock('@/server/services/organization.service', () => ({
 }));
 vi.mock('@/server/services/user.service', () => ({
   UserService: class {
+    findSsoGate = (...a: unknown[]) => findSsoGate(...a);
     findUsableMembership = (...a: unknown[]) => findMembership(...a);
   },
 }));
@@ -40,6 +45,8 @@ const run = () =>
 describe('WorkspaceGuardLayout renamed workspaces', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    findSsoGate.mockResolvedValue(null);
+    state.claim = { orgId: 'org-1', userId: 'u1' };
     findOrg.mockResolvedValue(null);
     findRetired.mockResolvedValue({ id: 'org-1', urlKey: 'new' });
     findMembership.mockResolvedValue({ organization: { id: 'org-1', name: 'X' } });
@@ -57,5 +64,36 @@ describe('WorkspaceGuardLayout renamed workspaces', () => {
   it('sends an unknown key home', async () => {
     findRetired.mockResolvedValue(null);
     await expect(run()).rejects.toThrow('REDIRECT:/');
+  });
+});
+
+describe('WorkspaceGuardLayout single sign-on', () => {
+  const NEXT = 'next=%2Fold%2Fteam%2FENG%3Fx%3D1';
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    findOrg.mockResolvedValue({ id: 'org-1', name: 'X' });
+    findRetired.mockResolvedValue(null);
+    findSsoGate.mockResolvedValue(null);
+    state.claim = { orgId: 'org-1', userId: 'u1' };
+  });
+
+  it('sends a session the workspace no longer accepts to sign-in, with the way back', async () => {
+    findSsoGate.mockResolvedValue({ id: 'org-1', urlKey: 'old' });
+    await expect(run()).rejects.toThrow(`REDIRECT:/login?sso=required&org=old&${NEXT}`);
+  });
+
+  it('lets impersonation through', async () => {
+    state.claim = { ...state.claim, impersonatorId: 'admin-1' };
+    findSsoGate.mockResolvedValue({ id: 'org-1', urlKey: 'old' });
+    await expect(run()).resolves.toBeTruthy();
+  });
+
+  it('keeps an SSO session out of other workspaces without saying whether the user is in them', async () => {
+    state.claim = { orgId: 'org-sso', ssoOrgId: 'org-sso', userId: 'u1' };
+    for (const org of [{ id: 'org-1', name: 'X' }, null]) {
+      findOrg.mockResolvedValue(org);
+      await expect(run()).rejects.toThrow(`REDIRECT:/login?sso=bound&${NEXT}`);
+    }
   });
 });

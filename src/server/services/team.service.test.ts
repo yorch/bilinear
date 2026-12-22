@@ -188,7 +188,90 @@ describe('TeamService', () => {
         name: 'New Name',
       });
 
-      expect(result).toEqual(updated);
+      expect(result).toEqual({ team: updated, triageState: null });
+    });
+
+    describe('turning triage on', () => {
+      beforeEach(() => prisma.team.update.mockResolvedValue(TEST_TEAM));
+
+      it('creates the missing triage state ahead of every other state', async () => {
+        const created = { archivedAt: null, id: 'ws-triage', type: 'triage' };
+        prisma.workflowState.findMany.mockResolvedValue([]);
+        prisma.workflowState.findFirst.mockResolvedValue({ position: 0 });
+        prisma.workflowState.create.mockResolvedValue(created);
+
+        const result = await service.update(TEST_TEAM.id, { triageEnabled: true });
+
+        expect(result.triageState).toEqual({ action: 'I', state: created });
+        expect(prisma.workflowState.create).toHaveBeenCalledWith({
+          data: expect.objectContaining({ position: -1, teamId: TEST_TEAM.id, type: 'triage' }),
+        });
+      });
+
+      it('restores an archived triage state instead of adding a second one', async () => {
+        const restored = { archivedAt: null, id: 'ws-old', type: 'triage' };
+        prisma.workflowState.findMany.mockResolvedValue([{ ...restored, archivedAt: new Date() }]);
+        prisma.workflowState.update.mockResolvedValue(restored);
+
+        const result = await service.update(TEST_TEAM.id, { triageEnabled: true });
+
+        expect(result.triageState).toEqual({ action: 'U', state: restored });
+        expect(prisma.workflowState.create).not.toHaveBeenCalled();
+      });
+
+      it('leaves a live triage state alone', async () => {
+        prisma.workflowState.findMany.mockResolvedValue([{ archivedAt: null, id: 'ws-triage' }]);
+
+        const result = await service.update(TEST_TEAM.id, { triageEnabled: true });
+
+        expect(result.triageState).toBeNull();
+        expect(prisma.workflowState.update).not.toHaveBeenCalled();
+        expect(prisma.workflowState.create).not.toHaveBeenCalled();
+      });
+    });
+
+    describe('parentId', () => {
+      const teams: Record<string, { organizationId: string; parentId: string | null }> = {
+        child: { organizationId: TEST_ORG.id, parentId: TEST_TEAM.id },
+        foreign: { organizationId: 'other-org', parentId: null },
+        grandchild: { organizationId: TEST_ORG.id, parentId: 'child' },
+        root: { organizationId: TEST_ORG.id, parentId: null },
+        [TEST_TEAM.id]: { organizationId: TEST_ORG.id, parentId: null },
+      };
+
+      beforeEach(() => {
+        prisma.team.findUnique.mockImplementation(({ where }) =>
+          Promise.resolve(teams[where.id] ?? null),
+        );
+        prisma.team.findFirst.mockImplementation(({ where }) => {
+          const row = teams[where.id];
+          return Promise.resolve(row?.organizationId === where.organizationId ? row : null);
+        });
+        prisma.team.update.mockResolvedValue(TEST_TEAM);
+      });
+
+      it.each(['foreign', 'missing', TEST_TEAM.id, 'child', 'grandchild'])(
+        'refuses %s',
+        async parentId => {
+          await expect(service.update(TEST_TEAM.id, { parentId })).rejects.toMatchObject({
+            name: 'TeamInvalidSettingError',
+          });
+          expect(prisma.team.update).not.toHaveBeenCalled();
+        },
+      );
+
+      it('accepts another team of the same workspace, and null', async () => {
+        await service.update(TEST_TEAM.id, { parentId: 'root' });
+        await service.update(TEST_TEAM.id, { parentId: null });
+        expect(prisma.team.update).toHaveBeenCalledTimes(2);
+      });
+
+      it('is checked on create too', async () => {
+        await expect(
+          service.create(TEST_ORG.id, TEST_USER.id, { key: 'ENG', name: 'E', parentId: 'foreign' }),
+        ).rejects.toMatchObject({ name: 'TeamInvalidSettingError' });
+        expect(prisma.team.create).not.toHaveBeenCalled();
+      });
     });
 
     it('rejects numeric knobs outside their bounds before touching the database', async () => {

@@ -29,9 +29,20 @@ server
     process.exit(1);
   });
 
+/** Shorter than the 10s most process managers allow before SIGKILL. */
+const SHUTDOWN_DEADLINE_MS = 8_000;
+
 async function shutdown() {
-  await server.destroy();
-  process.exit(0);
+  // `destroy()` waits for every room to store and unload. One that cannot be
+  // stored never unloads, so the wait needs an end.
+  const stopped = await Promise.race([
+    server.destroy().then(() => true),
+    new Promise<false>(resolve => setTimeout(() => resolve(false), SHUTDOWN_DEADLINE_MS)),
+  ]);
+  if (!stopped) {
+    log.error('Shutdown deadline passed with YJS documents still unsaved');
+  }
+  process.exit(stopped ? 0 : 1);
 }
 
 process.on('SIGTERM', shutdown);

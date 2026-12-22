@@ -19,6 +19,7 @@ import { childLogger } from '../lib/logger';
 import { escapeHtml, markdownToHtmlWithin, safeHref } from '../lib/markdown-to-html';
 import type { CommentService } from './comment.service';
 import type { CustomFieldService } from './custom-field.service';
+import { importRowErrorMessage } from './import.service';
 import type { IssueService } from './issue.service';
 import type { LabelService } from './label.service';
 
@@ -624,11 +625,12 @@ export class GithubImportService {
             chunk.createdComments.push(created as unknown as Comment);
           }
         } catch (err) {
-          chunk.errors.push(`#${gh.number}: comments not imported (${(err as Error).message})`);
+          log.warn({ err, number: gh.number }, 'github import: comments failed');
+          chunk.errors.push(`#${gh.number}: comments not imported`);
         }
       } catch (err) {
         log.warn({ err, number: gh.number }, 'github import: issue failed');
-        chunk.errors.push(`#${gh.number}: ${(err as Error).message}`);
+        chunk.errors.push(`#${gh.number}: ${importRowErrorMessage(err)}`);
       }
     }
     return chunk;

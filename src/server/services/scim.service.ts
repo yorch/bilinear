@@ -1,6 +1,7 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { PrismaClient } from '../../generated/prisma';
 import { childLogger } from '../lib/logger';
+import { ORG_USABLE_WHERE } from './user.service';
 
 const log = childLogger({ module: 'scim' });
 
@@ -78,14 +79,15 @@ export class ScimService {
 
   /**
    * Authenticate a Bearer token from an incoming SCIM request.
-   * Returns { orgId } on success, null on failure.
+   * Returns { orgId } on success, null on failure. A suspended or archived
+   * org's tokens fail: its directory must not keep provisioning into it.
    * Updates lastUsedAt on every successful auth.
    */
   async authenticateScimToken(bearer: string): Promise<{ orgId: string } | null> {
     const tokenHash = createHash('sha256').update(bearer).digest('hex');
 
     const token = await this.prisma.scimToken.findFirst({
-      where: { revokedAt: null, tokenHash },
+      where: { organization: ORG_USABLE_WHERE, revokedAt: null, tokenHash },
     });
 
     if (!token) {

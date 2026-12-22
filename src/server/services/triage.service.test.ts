@@ -112,6 +112,26 @@ describe('TriageService', () => {
       );
     });
 
+    it.each([
+      ['started', 'startedAt'],
+      ['completed', 'completedAt'],
+      ['canceled', 'canceledAt'],
+      ['backlog', null],
+    ] as const)('accepting into a %s state stamps %s and nothing else', async (type, stamped) => {
+      prisma.issue.findUnique.mockResolvedValue({ ...TRIAGE_ISSUE, startedAt: null });
+      prisma.workflowState.findFirst
+        .mockResolvedValueOnce({ id: TRIAGE_STATE.id })
+        .mockResolvedValueOnce({ id: 'target-state', teamId: TRIAGE_ISSUE.teamId, type });
+      prisma.issue.updateMany.mockResolvedValue({ count: 1 });
+
+      await service.accept(TRIAGE_ISSUE.id, { stateId: 'target-state' });
+
+      const { data } = prisma.issue.updateMany.mock.calls[0][0];
+      for (const field of ['startedAt', 'completedAt', 'canceledAt']) {
+        expect(data[field]).toEqual(field === stamped ? data.triagedAt : null);
+      }
+    });
+
     it('clears stale canceledAt when re-accepting a re-routed issue', async () => {
       // Scenario: issue was previously declined (canceledAt set), someone
       // manually moved its stateId back to triage, now we accept again.
@@ -282,7 +302,13 @@ describe('TriageService', () => {
       arm(accepted);
       const out = await service.revert(TEST_ISSUE.id);
       expect(prisma.issue.updateMany).toHaveBeenCalledWith({
-        data: { canceledAt: null, stateId: TRIAGE_STATE.id, triagedAt: null },
+        data: {
+          canceledAt: null,
+          completedAt: null,
+          startedAt: null,
+          stateId: TRIAGE_STATE.id,
+          triagedAt: null,
+        },
         // CAS on the decision being undone: a later decision must win.
         where: {
           id: TEST_ISSUE.id,
@@ -300,6 +326,17 @@ describe('TriageService', () => {
         where: { id: { in: ['rel-1'] } },
       });
       expect(out.removedRelationIds).toEqual(['rel-1']);
+    });
+
+    it('drops a startedAt the decision stamped but keeps an older one', async () => {
+      arm({ ...accepted, startedAt: decidedAt });
+      await service.revert(TEST_ISSUE.id);
+      expect(prisma.issue.updateMany.mock.calls[0][0].data.startedAt).toBeNull();
+
+      const earlier = new Date(decidedAt.getTime() - 1000);
+      arm({ ...accepted, startedAt: earlier });
+      await service.revert(TEST_ISSUE.id);
+      expect(prisma.issue.updateMany.mock.calls[1][0].data.startedAt).toEqual(earlier);
     });
 
     it('refuses to undo a decision that was edited afterwards (updatedAt moved past triagedAt)', async () => {

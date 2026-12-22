@@ -57,7 +57,7 @@ async function handlePost(req: NextRequest) {
   const userService = new UserService(prisma);
   const authService = new AuthService(prisma, userService);
   const org = await userService.getOrganizationForUser(impersonatorId);
-  const pair = await authService.reissueTokens(impersonatorId, org?.id ?? '');
+  const pair = await authService.reissueTokens(impersonatorId, org?.id ?? null, null);
 
   void new PlatformAdminService(prisma).recordAudit({
     action: 'user.impersonation_ended',

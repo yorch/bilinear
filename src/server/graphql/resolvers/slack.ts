@@ -1,12 +1,12 @@
 import { GraphQLError } from 'graphql';
-import { requireAuth, requireOrgRole, requireTeamMember } from '../../middleware/auth';
+import { requireAuth, requireOrgAdmin } from '../../middleware/auth';
 import type { GraphQLContext } from '../context';
+import { mapServiceError } from '../types/errors';
 
 export const slackResolvers = {
   Mutation: {
     slackDisconnect: async (_parent: unknown, _args: unknown, ctx: GraphQLContext) => {
-      requireAuth(ctx);
-      requireOrgRole(ctx, ['owner', 'admin']);
+      requireOrgAdmin(ctx);
       await ctx.services.slack.disconnect(ctx.orgId);
       return { success: true };
     },
@@ -16,17 +16,20 @@ export const slackResolvers = {
       { teamId }: { teamId: string | null },
       ctx: GraphQLContext,
     ) => {
-      requireAuth(ctx);
-      requireOrgRole(ctx, ['owner', 'admin']);
-      // Verify the chosen team belongs to this org before storing it.
+      requireOrgAdmin(ctx);
+      // Any live team of this org will do: an org admin configures the
+      // integration without having to belong to the team.
       if (teamId) {
-        await requireTeamMember(ctx.prisma, teamId, ctx.userId, ctx.orgId);
+        const team = await ctx.services.team.findById(teamId);
+        if (!team || team.organizationId !== ctx.orgId || team.archivedAt) {
+          throw new GraphQLError('Team not found', { extensions: { code: 'NOT_FOUND' } });
+        }
       }
       try {
         const integration = await ctx.services.slack.setDefaultTeam(ctx.orgId, teamId ?? null);
         return { integration, success: true };
-      } catch {
-        throw new GraphQLError('Slack is not connected', { extensions: { code: 'NOT_FOUND' } });
+      } catch (err) {
+        mapServiceError(err, { NOT_FOUND: ['SlackIntegrationNotFoundError'] });
       }
     },
   },

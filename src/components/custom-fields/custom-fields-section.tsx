@@ -3,6 +3,7 @@
 import { Pencil, Plus, Trash2, X } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
 import { useState } from 'react';
+import { FIELD_TYPE_LABEL_KEYS } from '@/components/custom-fields/field-types';
 import { NumberFormatPicker } from '@/components/custom-fields/number-format-picker';
 import { ConfirmDialog } from '@/components/shared/confirm-dialog';
 import { SimpleSelect } from '@/components/ui/select';
@@ -66,21 +67,6 @@ const CUSTOM_FIELD_ARCHIVE_MUTATION = `
     }
   }
 `;
-
-/**
- * Single source of truth for the display name of a field type — the "add field"
- * dropdown and the read-only badge on each existing field both render from it,
- * so neither can fall back to the raw `multi_select`-style enum value.
- */
-const FIELD_TYPE_LABEL_KEYS: Record<CustomFieldType, string> = {
-  checkbox: 'customFields.fieldType.checkbox',
-  date: 'customFields.fieldType.date',
-  multi_select: 'customFields.fieldType.selectMultiple',
-  number: 'customFields.fieldType.number',
-  select: 'customFields.fieldType.selectSingle',
-  text: 'customFields.fieldType.text',
-  url: 'customFields.fieldType.url',
-};
 
 /** Dropdown order is deliberate (simple scalars first), not the map's key order. */
 const FIELD_TYPE_ORDER: CustomFieldType[] = [

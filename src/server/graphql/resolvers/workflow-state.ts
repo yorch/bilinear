@@ -1,6 +1,6 @@
 import { GraphQLError } from 'graphql';
 import type { WorkflowState } from '../../../generated/prisma';
-import { requireAuth, requireTeamMember } from '../../middleware/auth';
+import { requireAuth, requireTeamMemberNotGuest } from '../../middleware/auth';
 import type {
   WorkflowStateCreateInput,
   WorkflowStateUpdateInput,
@@ -18,7 +18,7 @@ export const workflowStateResolvers = {
           extensions: { code: 'NOT_FOUND' },
         });
       }
-      await requireTeamMember(ctx.prisma, existing.teamId, ctx.userId, ctx.orgId);
+      await requireTeamMemberNotGuest(ctx.prisma, existing.teamId, ctx.userId, ctx.orgId);
 
       try {
         const workflowState = await ctx.services.workflowState.archive(existing);
@@ -32,7 +32,7 @@ export const workflowStateResolvers = {
         return { lastSyncId: sync.id.toString(), success: true, workflowState };
       } catch (err) {
         const error = err as Error;
-        if (error.name === 'LastRequiredStateError') {
+        if (error.name === 'LastRequiredStateError' || error.name === 'WorkflowStateInUseError') {
           throw new GraphQLError(error.message, {
             extensions: { code: 'BAD_USER_INPUT' },
           });
@@ -47,7 +47,7 @@ export const workflowStateResolvers = {
       ctx: GraphQLContext,
     ) => {
       requireAuth(ctx);
-      await requireTeamMember(ctx.prisma, input.teamId, ctx.userId, ctx.orgId);
+      await requireTeamMemberNotGuest(ctx.prisma, input.teamId, ctx.userId, ctx.orgId);
 
       try {
         const workflowState = await ctx.services.workflowState.create(input);
@@ -83,7 +83,7 @@ export const workflowStateResolvers = {
           extensions: { code: 'NOT_FOUND' },
         });
       }
-      await requireTeamMember(ctx.prisma, existing.teamId, ctx.userId, ctx.orgId);
+      await requireTeamMemberNotGuest(ctx.prisma, existing.teamId, ctx.userId, ctx.orgId);
 
       const workflowState = await ctx.services.workflowState.update(id, input);
       const sync = await ctx.services.sync.createSyncAction(

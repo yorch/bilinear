@@ -21,4 +21,9 @@ describe('clampLimit', () => {
   it('returns exactly max when limit equals max', () => {
     expect(clampLimit(200, 200, 50)).toBe(200);
   });
+
+  it('raises zero and negative limits to 1', () => {
+    expect(clampLimit(0, 200, 50)).toBe(1);
+    expect(clampLimit(-10, 200, 50)).toBe(1);
+  });
 });

@@ -6,6 +6,11 @@ vi.mock('../lib/email', () => ({
   sendOrganizationInviteEmail: (...args: unknown[]) => sendInviteEmail(...args),
 }));
 
+const checkFixedWindow = vi.fn();
+vi.mock('../middleware/rate-limit', () => ({
+  checkFixedWindow: (...args: unknown[]) => checkFixedWindow(...args),
+}));
+
 import { TEST_ORG, TEST_USER } from '@/test/fixtures';
 import { createMockPrisma, type MockPrismaClient } from '@/test/prisma-mock';
 import { InvalidRoleError } from './organization.service';
@@ -16,6 +21,7 @@ import {
   InviteEmailFailedError,
   InviteEmailMismatchError,
   InviteNotFoundError,
+  InviteRateLimitedError,
   InviteRoleNotAllowedError,
   MAX_PENDING_INVITES,
   OrganizationInviteService,
@@ -43,6 +49,29 @@ describe('OrganizationInviteService.create', () => {
     prisma.user.findUnique.mockResolvedValue({ displayName: 'Ada', locale: 'en', name: 'Ada' });
     sendInviteEmail.mockReset();
     sendInviteEmail.mockResolvedValue(undefined);
+    checkFixedWindow.mockReset();
+    checkFixedWindow.mockResolvedValue({ count: 1, exceeded: false });
+  });
+
+  it('limits mail to one address, which re-inviting would otherwise reset', async () => {
+    checkFixedWindow.mockResolvedValue({ count: 6, exceeded: true });
+
+    await expect(
+      svc.create({ ...OWNER, email: 'Again@example.com', role: 'member' }),
+    ).rejects.toBeInstanceOf(InviteRateLimitedError);
+    expect(checkFixedWindow.mock.calls[0]?.[0]).toBe(`rl:invite:${TEST_ORG.id}:again@example.com`);
+    expect(sendInviteEmail).not.toHaveBeenCalled();
+    // The live invitation they already have must keep working.
+    expect(prisma.organizationInvite.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('tells the invitee the configured lifetime', async () => {
+    const configured = new OrganizationInviteService(
+      prisma as never,
+      { getInt: async (key: string) => (key === 'invite.expiryDays' ? 3 : 200) } as never,
+    );
+    await configured.create({ ...OWNER, email: 'new@example.com', role: 'member' });
+    expect(sendInviteEmail.mock.calls[0]?.[0]).toMatchObject({ expiryDays: 3 });
   });
 
   it('stores only the token hash and puts the raw token solely in the email', async () => {

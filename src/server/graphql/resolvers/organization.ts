@@ -2,7 +2,16 @@ import { GraphQLError } from 'graphql';
 import type { Organization, OrganizationMember, OrganizationRole } from '../../../generated/prisma';
 import { childLogger } from '../../lib/logger';
 import { announceJoin, broadcastMembership } from '../../lib/membership-sync';
-import { clearOrgSession, requireAuth, requireOrgRole, requireUserId } from '../../middleware/auth';
+import {
+  boundOrgId,
+  clearOrgSession,
+  refuseImpersonation,
+  refuseSsoSession,
+  requireAuth,
+  requireOrgRole,
+  requireSessionAuth,
+  requireUserId,
+} from '../../middleware/auth';
 import {
   CannotRemoveSelfError,
   InvalidLogoUrlError,
@@ -20,6 +29,7 @@ import {
   InviteEmailFailedError,
   InviteEmailMismatchError,
   InviteNotFoundError,
+  InviteRateLimitedError,
   InviteRoleNotAllowedError,
   TooManyInvitesError,
 } from '../../services/organization-invite.service';
@@ -37,7 +47,11 @@ async function enterOrganization(
   ctx: GraphQLContext & { userId: string },
   organization: Organization,
 ) {
-  const tokenPair = await ctx.services.auth.reissueTokens(ctx.userId, organization.id);
+  const tokenPair = await ctx.services.auth.reissueTokens(
+    ctx.userId,
+    organization.id,
+    ctx.ssoOrgId ?? null,
+  );
   return {
     accessToken: tokenPair.accessToken,
     expiresIn: tokenPair.expiresIn,
@@ -68,6 +82,9 @@ function rethrowMembershipError(err: unknown): never {
   }
   if (err instanceof MemberNotFoundError) {
     throw new GraphQLError(err.message, { extensions: { code: 'NOT_FOUND' } });
+  }
+  if (err instanceof InviteRateLimitedError) {
+    throw new GraphQLError(err.message, { extensions: { code: 'RATELIMITED' } });
   }
   if (err instanceof InviteEmailFailedError) {
     // The invitation was rolled back, so this is actionable: the admin can
@@ -111,6 +128,9 @@ export const organizationResolvers = {
       ctx: GraphQLContext,
     ) => {
       requireUserId(ctx);
+      refuseImpersonation(ctx);
+      requireSessionAuth(ctx);
+      refuseSsoSession(ctx);
 
       let organization: Organization;
       try {
@@ -123,7 +143,7 @@ export const organizationResolvers = {
             extensions: { code: 'BAD_USER_INPUT', reason: 'URL_KEY_TAKEN' },
           });
         }
-        if (err instanceof InvalidUrlKeyError) {
+        if (err instanceof InvalidUrlKeyError || err instanceof InvalidOrganizationNameError) {
           throw new GraphQLError(err.message, {
             extensions: { code: 'BAD_USER_INPUT' },
           });
@@ -142,6 +162,9 @@ export const organizationResolvers = {
       // `requireUserId`: the accepting session is frequently a brand-new
       // account with no organization at all, so it has no `orgId` to require.
       requireUserId(ctx);
+      refuseImpersonation(ctx);
+      requireSessionAuth(ctx);
+      refuseSsoSession(ctx);
 
       let accepted: Awaited<ReturnType<typeof ctx.services.organizationInvite.accept>>;
       try {
@@ -272,14 +295,8 @@ export const organizationResolvers = {
      */
     organizationLeave: async (_parent: unknown, _args: unknown, ctx: GraphQLContext) => {
       requireAuth(ctx);
-
-      // An impersonated session must not be able to drop the target out of a
-      // workspace: the audit trail records the admin entering, not this.
-      if (ctx.impersonatorId) {
-        throw new GraphQLError('Cannot leave a workspace while impersonating', {
-          extensions: { code: 'FORBIDDEN' },
-        });
-      }
+      refuseImpersonation(ctx);
+      requireSessionAuth(ctx);
 
       const orgId = ctx.orgId;
       let left: OrganizationMember;
@@ -313,9 +330,14 @@ export const organizationResolvers = {
       // delete, and through the same usable-org filter login uses, so it can
       // neither pick the org just left nor land on a suspended one. Null when
       // nothing remains — an org-less session, not a redirect to a workspace
-      // the caller never chose.
-      const next = await ctx.services.user.getOrganizationForUser(ctx.userId);
-      const tokenPair = await ctx.services.auth.reissueTokens(ctx.userId, next?.id ?? null);
+      // the caller never chose. An SSO session always ends up org-less: it was
+      // only ever good for the workspace just left.
+      const next = await ctx.services.user.getOrganizationForUser(ctx.userId, ctx);
+      const tokenPair = await ctx.services.auth.reissueTokens(
+        ctx.userId,
+        next?.id ?? null,
+        ctx.ssoOrgId ?? null,
+      );
       return {
         accessToken: tokenPair.accessToken,
         expiresIn: tokenPair.expiresIn,
@@ -421,24 +443,30 @@ export const organizationResolvers = {
       // user whose current org went suspended (or who was removed from it)
       // needs to do, and those sessions carry a null `orgId`.
       requireUserId(ctx);
+      refuseImpersonation(ctx);
+      requireSessionAuth(ctx);
+      // Before any lookup, so an SSO session cannot probe the user's other orgs.
+      if (organizationId !== ctx.ssoOrgId) {
+        refuseSsoSession(ctx);
+      }
 
       // Membership is re-read here rather than trusted from the client. This
       // is the whole authorization for the mutation — without it, any
       // authenticated user could mint a session for an arbitrary org id.
-      const membership = await ctx.services.user.findUsableMembership(ctx.userId, organizationId);
+      const membership = await ctx.services.user.findUsableMembership(
+        ctx.userId,
+        organizationId,
+        ctx,
+      );
       if (!membership) {
+        const gate = await ctx.services.user.findSsoGate(ctx.userId, organizationId);
+        if (gate) {
+          throw new GraphQLError('This workspace requires single sign-on', {
+            extensions: { code: 'FORBIDDEN', reason: 'SSO_REQUIRED', urlKey: gate.urlKey },
+          });
+        }
         throw new GraphQLError('Organization not found', {
           extensions: { code: 'NOT_FOUND' },
-        });
-      }
-
-      // Refuse while impersonating, for the same reason API-key creation is
-      // refused: an admin acting as someone else must not be able to steer
-      // that session into another of the target's workspaces, which would
-      // take the impersonation somewhere the audit trail did not record.
-      if (ctx.impersonatorId) {
-        throw new GraphQLError('Cannot switch workspaces while impersonating', {
-          extensions: { code: 'FORBIDDEN' },
         });
       }
 
@@ -548,7 +576,11 @@ export const organizationResolvers = {
     viewerOrganizations: async (_parent: unknown, _args: unknown, ctx: GraphQLContext) => {
       // See the schema doc: deliberately reachable without an active org.
       requireUserId(ctx);
-      const rows = await ctx.services.user.listOrganizationsForUser(ctx.userId);
+      const all = await ctx.services.user.listOrganizationsForUser(ctx.userId);
+      // Where else a person works is not the vouching org's business, nor an
+      // API key's: one minted from an SSO session carries no mark of it.
+      const bound = boundOrgId(ctx);
+      const rows = bound ? all.filter(r => r.organization.id === bound) : all;
       return rows.map(({ organization, role }) => ({
         current: organization.id === ctx.orgId,
         id: organization.id,

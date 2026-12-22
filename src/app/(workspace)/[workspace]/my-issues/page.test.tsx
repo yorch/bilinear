@@ -1,4 +1,5 @@
-import { render } from '@testing-library/react';
+import { act, render } from '@testing-library/react';
+import { observable, runInAction } from 'mobx';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const captured: {
@@ -84,7 +85,7 @@ const mine = (id: string, stateId: string, extra: Record<string, unknown> = {}) 
   updatedAt: OLD,
   ...extra,
 });
-const POOL = new Map(
+const POOL = observable.map(
   [mine('open', 's-todo'), mine('old-done', 's-done', { completedAt: OLD })].map(i => [i.id, i]),
 );
 const STATES = [
@@ -147,5 +148,14 @@ describe('my issues page', () => {
   it('flags mixed estimation scales to the filter builder', () => {
     render(<MyIssuesPage />);
     expect(captured.builder?.estimateScaleMixed).toBe(true);
+  });
+
+  it('follows an edit that leaves the pool the same size', () => {
+    render(<MyIssuesPage />);
+    const open = POOL.get('open') as ReturnType<typeof mine>;
+    act(() => runInAction(() => POOL.set('open', { ...open, assigneeId: 'someone-else' })));
+    expect(captured.list?.issues).toEqual([]);
+    act(() => runInAction(() => POOL.set('open', open)));
+    expect(captured.list?.issues.map(i => i.id)).toEqual(['open']);
   });
 });

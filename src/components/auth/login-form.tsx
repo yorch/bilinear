@@ -16,11 +16,18 @@ import { useTranslations } from '@/hooks/use-translations';
 import { gql } from '@/lib/graphql';
 import { EMAIL_LOGIN_MUTATION } from '@/lib/graphql-queries';
 import { rememberPostAuthNext, safeRelativePath } from '@/lib/safe-path';
+import { parseSsoLoginReason, type SsoLoginReason } from '@/lib/sso-login';
 
 // Deliberately loose: the server is the authority. This only catches the
 // obvious typo so we can show a themed, localized message instead of the
 // browser's native bubble.
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+const SSO_NOTICE_KEYS: Record<Exclude<SsoLoginReason, 'unavailable'>, string> = {
+  bound: 'auth.sso.bound',
+  denied: 'auth.sso.denied',
+  required: 'auth.sso.required',
+};
 
 export interface LoginProviders {
   github: boolean;
@@ -42,8 +49,12 @@ export function LoginForm({ providers }: { providers: LoginProviders }) {
   // The provider whose redirect is in flight; disables every sign-in control
   // so a double click can't mint two state tokens.
   const [oauthPending, setOauthPending] = useState<string | null>(null);
+  const ssoReason = parseSsoLoginReason(searchParams.get('sso'));
+  // The workspace that turned the visitor away: SSO is the way in, so it goes
+  // first, with that workspace filled in.
+  const ssoOrg = ssoReason === 'required' ? searchParams.get('org') : null;
   const [error, setError] = useState<string | null>(
-    searchParams.get('sso') === 'unavailable' ? t('auth.sso.unavailable') : null,
+    ssoReason === 'unavailable' ? t('auth.sso.unavailable') : null,
   );
   const [emailError, setEmailError] = useState<string | null>(null);
   const busy = loading || oauthPending !== null;
@@ -86,13 +97,38 @@ export function LoginForm({ providers }: { providers: LoginProviders }) {
     }
   }
 
+  const divider = (
+    <div className="relative">
+      <div className="absolute inset-0 flex items-center">
+        <div className="w-full border-t border-border" />
+      </div>
+      <div className="relative flex justify-center text-xs text-muted-foreground">
+        <span className="bg-background px-2">{t('common.or')}</span>
+      </div>
+    </div>
+  );
+
   return (
     <div className="flex flex-col gap-4">
+      {ssoReason && ssoReason !== 'unavailable' && (
+        <p
+          className="rounded-md border border-border bg-muted/50 px-3 py-2 text-sm text-foreground-secondary"
+          role="status"
+        >
+          {t(SSO_NOTICE_KEYS[ssoReason])}
+        </p>
+      )}
+      {ssoOrg && (
+        <>
+          <SsoEntry busy={busy} defaultKey={ssoOrg} next={next} />
+          {divider}
+        </>
+      )}
       <form className="flex flex-col gap-4" noValidate onSubmit={handleSubmit}>
         <AuthField
           autoCapitalize="none"
           autoComplete="email"
-          autoFocus
+          autoFocus={!ssoOrg}
           error={emailError}
           id="email"
           inputMode="email"
@@ -119,14 +155,7 @@ export function LoginForm({ providers }: { providers: LoginProviders }) {
           {loading ? t('auth.sending') : t('auth.continueWithEmail')}
         </Button>
 
-        <div className="relative">
-          <div className="absolute inset-0 flex items-center">
-            <div className="w-full border-t border-border" />
-          </div>
-          <div className="relative flex justify-center text-xs text-muted-foreground">
-            <span className="bg-background px-2">{t('common.or')}</span>
-          </div>
-        </div>
+        {(!ssoOrg || providers.google || providers.github) && divider}
         {providers.google && (
           <Button
             className="w-full"
@@ -152,7 +181,7 @@ export function LoginForm({ providers }: { providers: LoginProviders }) {
           </Button>
         )}
       </form>
-      <SsoEntry busy={busy} next={next} />
+      {!ssoOrg && <SsoEntry busy={busy} next={next} />}
     </div>
   );
 

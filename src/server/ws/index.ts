@@ -20,13 +20,8 @@
 
 import { createServer } from 'node:http';
 import Redis from 'ioredis';
-import { type WebSocket, WebSocketServer } from 'ws';
-import {
-  SYNC_ACTION_PRUNE_INTERVAL_MS,
-  WS_BROADCAST_COALESCE_MS,
-  WS_PING_INTERVAL_MS,
-  WS_PONG_TIMEOUT_MS,
-} from '@/lib/sync-config';
+import { WebSocketServer } from 'ws';
+import { SYNC_ACTION_PRUNE_INTERVAL_MS, WS_BROADCAST_COALESCE_MS } from '@/lib/sync-config';
 import { config, startConfigInvalidation } from '@/server/config';
 import { env } from '@/server/lib/env';
 import { verifyWsTicket } from '@/server/lib/jwt';
@@ -38,24 +33,24 @@ import {
   type SessionMembershipRow,
   type SessionOrgRow,
   type SessionUserRow,
+  type SsoSettings,
+  ssoRequiredFor,
 } from '@/server/middleware/auth';
 import { CycleService } from '@/server/services/cycle.service';
 import { IssueReminderService } from '@/server/services/issue-reminder.service';
+import { createIssueUpdateDeps } from '@/server/services/issue-update-deps';
+import { StaleIssueService } from '@/server/services/stale-issue.service';
 import { type SyncActionRow, SyncService } from '@/server/services/sync.service';
 import { WebhookService } from '@/server/services/webhook.service';
-import { ConnectionManager, MAX_SOCKETS_PER_USER } from './connection-manager';
+import { createConnectionHandler } from './connection-handler';
+import { ConnectionManager } from './connection-manager';
+import { OrgBroadcaster, refreshScopes } from './org-broadcaster';
 import { SyncBroadcastBatcher } from './sync-batcher';
 
 const log = childLogger({ module: 'ws' });
 
 const PORT = env.WS_PORT;
 const REDIS_URL = process.env.REDIS_URL ?? 'redis://localhost:6379';
-// Sourced from the shared `sync-config` module so client and server can't
-// silently drift — see `src/lib/sync-config.ts`.
-const PING_INTERVAL_MS = WS_PING_INTERVAL_MS;
-// Force-terminate clients that haven't responded to two consecutive pings,
-// so half-open TCP connections don't accumulate ConnectionManager entries.
-const PONG_TIMEOUT_MS = WS_PONG_TIMEOUT_MS;
 // Run the webhook delivery scheduler every 30s. It picks up any pending
 // deliveries whose nextAttemptAt has passed and retries them. Co-locating
 // with the WS server (instead of the Next request path) keeps retries
@@ -63,6 +58,8 @@ const PONG_TIMEOUT_MS = WS_PONG_TIMEOUT_MS;
 const WEBHOOK_RETRY_INTERVAL_MS = 30_000;
 // Check for cycles past their endsAt every 5 minutes and roll them over.
 const CYCLE_ROLLOVER_INTERVAL_MS = 5 * 60_000;
+// Close and archive issues past their team's configured period (in months).
+const STALE_ISSUE_SWEEP_INTERVAL_MS = 10 * 60_000;
 /** Issue reminders fire within this window of their due time. */
 const REMINDER_SWEEP_INTERVAL_MS = 30_000;
 // Re-validate every live connection's auth (user still active, org not
@@ -93,20 +90,18 @@ const subscribedOrgs = new Set<string>();
 // Redis SUBSCRIBE is still in flight (or vice versa).
 const orgSubLocks = new Map<string, Promise<void>>();
 
+/** Run `fn` after everything already queued for the org. Rejects if `fn` does. */
 async function withOrgSubLock(orgId: string, fn: () => Promise<void>): Promise<void> {
-  const prev = orgSubLocks.get(orgId) ?? Promise.resolve();
-  const next = prev.then(fn).catch((err: unknown) => {
-    log.error({ err, orgId }, 'Org subscription lock error');
-  });
-  orgSubLocks.set(
-    orgId,
-    next.finally(() => {
-      if (orgSubLocks.get(orgId) === next) {
+  const run = (orgSubLocks.get(orgId) ?? Promise.resolve()).then(fn);
+  const settled = run
+    .catch(() => undefined)
+    .finally(() => {
+      if (orgSubLocks.get(orgId) === settled) {
         orgSubLocks.delete(orgId);
       }
-    }),
-  );
-  await next;
+    });
+  orgSubLocks.set(orgId, settled);
+  await run;
 }
 
 async function ensureOrgSubscription(orgId: string) {
@@ -149,14 +144,13 @@ async function maybeReleaseOrgSubscription(orgId: string) {
 // stream and the catch-up path cannot disagree. Serialised actions over Redis
 // carry the same field names as `SyncActionRow` (see `serializeSyncAction`);
 // the filter only reads `modelName`, `action` and `data`.
+const loadScopes = (pairs: ReadonlyArray<{ orgId: string; userId: string }>) =>
+  getSyncVisibilityBatch(prisma, pairs);
+const broadcaster = new OrgBroadcaster(connectionManager, loadScopes, (visibility, batch) =>
+  syncService.filterVisibleActions(batch, visibility),
+);
 const broadcastBatcher = new SyncBroadcastBatcher<SyncActionRow>((orgId, actions) => {
-  connectionManager
-    .broadcastActions(orgId, actions, (visibility, batch) =>
-      syncService.filterVisibleActions(batch, visibility),
-    )
-    .catch((err: unknown) => {
-      log.error({ err, orgId }, 'Failed to broadcast filtered sync batch');
-    });
+  void broadcaster.send(orgId, actions);
 }, WS_BROADCAST_COALESCE_MS);
 
 redisSubscriber.on('message', (channel: string, message: string) => {
@@ -209,21 +203,23 @@ redisSubscriber.on('ready', () => {
 
 /**
  * Pure predicate: given freshly re-queried user/org/membership rows for a
- * live connection, decide whether it should be force-closed. Thin wrapper
- * over the shared `checkSessionValidity` (src/server/middleware/auth.ts) —
- * the same "user still active AND org not suspended/archived AND user still
- * a member of it" check `extractAuthContext` applies per-request,
- * fail-closed on a missing row.
+ * live connection, decide whether it should be force-closed: the same
+ * `checkSessionValidity` (fail-closed on a missing row) and "Enforce SSO"
+ * checks `extractAuthContext` applies per-request.
  *
  * Kept as a standalone, side-effect-free function (no DB/socket access) so
  * it's unit-testable without a live connection or database.
  */
 export function shouldTerminateConnection(
   user: SessionUserRow | null | undefined,
-  org: SessionOrgRow | null | undefined,
+  org: (SessionOrgRow & { samlConfiguration: SsoSettings | null }) | null | undefined,
   membership: SessionMembershipRow | null | undefined,
+  ssoExempt: boolean,
 ): boolean {
-  return !checkSessionValidity(user, org, membership).valid;
+  if (!checkSessionValidity(user, org, membership).valid) {
+    return true;
+  }
+  return !ssoExempt && !!membership && ssoRequiredFor(membership.role, org?.samlConfiguration);
 }
 
 /**
@@ -262,7 +258,12 @@ async function sweepRevokedConnections(): Promise<void> {
       where: { id: { in: [...userIds] } },
     }),
     prisma.organization.findMany({
-      select: { archivedAt: true, id: true, suspendedAt: true },
+      select: {
+        archivedAt: true,
+        id: true,
+        samlConfiguration: { select: { enabled: true, ssoEnforced: true } },
+        suspendedAt: true,
+      },
       where: { id: { in: [...orgIds] } },
     }),
     // Queried as the cross product of the connected users and orgs rather
@@ -284,26 +285,18 @@ async function sweepRevokedConnections(): Promise<void> {
   // Refresh each live socket's replication scope in the same pass: a team
   // flipped private, or a membership dropped, must stop the stream within one
   // sweep — the same guarantee the sweep already gives a revoked session.
-  const pairs = [...new Set(conns.map(c => `${c.orgId}:${c.userId}`))].map(key => {
-    const [orgId, userId] = key.split(':') as [string, string];
-    return { orgId, userId };
-  });
-  const scopes = await getSyncVisibilityBatch(prisma, pairs);
-  const scopeByPair = new Map(pairs.map((pair, i) => [`${pair.orgId}:${pair.userId}`, scopes[i]]));
+  await refreshScopes(connectionManager, conns, loadScopes);
 
   for (const conn of conns) {
     if (conn.ws.readyState !== 1 /* OPEN */) {
       continue;
-    }
-    const scope = scopeByPair.get(`${conn.orgId}:${conn.userId}`);
-    if (scope) {
-      connectionManager.setVisibility(conn, scope);
     }
     if (
       shouldTerminateConnection(
         userById.get(conn.userId),
         orgById.get(conn.orgId),
         membershipByPair.get(`${conn.orgId}:${conn.userId}`),
+        conn.ssoExempt,
       )
     ) {
       log.info(
@@ -328,128 +321,40 @@ const httpServer = createServer((_req, res) => {
 const MAX_INBOUND_PAYLOAD_BYTES = 16 * 1024;
 const wss = new WebSocketServer({ maxPayload: MAX_INBOUND_PAYLOAD_BYTES, server: httpServer });
 
-wss.on('connection', async (ws: WebSocket, req) => {
-  // Extract ws_ticket from query string: ws://host:3001/?token=<ticket>
-  const url = new URL(req.url ?? '/', `http://localhost:${PORT}`);
-  const token = url.searchParams.get('token');
-
-  if (!token) {
-    ws.close(4001, 'Missing token');
-    return;
-  }
-
-  let orgId: string;
-  let userId: string;
-
-  try {
-    ({ orgId, userId } = await verifyWsTicket(token));
-    if (!orgId || !userId) {
-      throw new Error('Invalid token payload');
-    }
-  } catch {
-    ws.close(4001, 'Invalid token');
-    return;
-  }
-
-  if (connectionManager.countForUser(orgId, userId) >= MAX_SOCKETS_PER_USER) {
-    ws.close(4004, 'Too many connections');
-    return;
-  }
-
-  // Resolve what this socket may receive BEFORE it is registered, so no
-  // batch can reach it unfiltered in the gap.
-  let visibility: Awaited<ReturnType<typeof getSyncVisibility>>;
-  try {
-    visibility = await getSyncVisibility(prisma, userId, orgId);
-  } catch (err) {
-    log.error({ err, orgId, userId }, 'Failed to resolve sync visibility — refusing socket');
-    ws.close(1011, 'Visibility lookup failed');
-    return;
-  }
-  if (ws.readyState !== 1 /* OPEN */) {
-    return;
-  }
-
-  // Register client
-  const clientInfo = connectionManager.add(orgId, userId, ws, visibility);
-  await ensureOrgSubscription(orgId);
-
-  log.info({ orgId, total: connectionManager.clientCount(), userId }, 'Client connected');
-
-  // Send initial connection ack
-  ws.send(JSON.stringify({ cmd: 'connected', orgId }));
-
-  // Heartbeat: server pings every PING_INTERVAL_MS; if no pong within
-  // PONG_TIMEOUT_MS we drop the socket so half-open connections don't
-  // accumulate ConnectionManager entries.
-  //
-  // Two ping mechanisms run together on purpose, and each covers what the other
-  // can't:
-  //   - A native `ws.ping()` control frame. The peer's transport auto-replies
-  //     with a `pong` frame WITHOUT its JS event loop running, so `lastPongAt`
-  //     advances even when a browser tab is backgrounded/janked but its TCP is
-  //     alive. A connection that survived a TCP reset (no transport underneath)
-  //     can no longer answer it, so this is what actually reaps those.
-  //   - The app-level `{cmd:'ping'}` frame. A browser cannot observe native
-  //     ping/pong from JavaScript, so this is the only heartbeat the CLIENT can
-  //     see to reset its own idle-liveness timer (see ws-client.ts). It stays.
-  // `lastPongAt` is refreshed by EITHER pong, so a socket is terminated only
-  // when both the transport AND the app layer have gone silent — a genuinely
-  // dead connection, not a merely-busy one.
-  let lastPongAt = Date.now();
-  const pingTimer = setInterval(() => {
-    if (ws.readyState !== 1 /* OPEN */) {
-      return;
-    }
-    if (Date.now() - lastPongAt > PONG_TIMEOUT_MS) {
-      log.info({ orgId, userId }, 'Pong timeout — terminating socket');
-      ws.terminate();
-      return;
-    }
-    ws.ping();
-    ws.send(JSON.stringify({ cmd: 'ping' }));
-  }, PING_INTERVAL_MS);
-
-  // Native pong control frame — the transport-level liveness signal.
-  ws.on('pong', () => {
-    lastPongAt = Date.now();
-  });
-
-  ws.on('message', (data: Buffer) => {
-    try {
-      const msg = JSON.parse(data.toString()) as { cmd: string };
-      if (msg.cmd === 'pong') {
-        lastPongAt = Date.now();
-      }
-    } catch {
-      // Ignore malformed messages
-    }
-  });
-
-  ws.on('close', () => {
-    clearInterval(pingTimer);
-    const orgEmpty = connectionManager.remove(clientInfo);
-    log.info({ orgId, total: connectionManager.clientCount(), userId }, 'Client disconnected');
-    if (orgEmpty) {
-      // Serialize through the per-org lock so a racing new connection's
+wss.on(
+  'connection',
+  createConnectionHandler({
+    connections: connectionManager,
+    getVisibility: (userId, orgId) => getSyncVisibility(prisma, userId, orgId),
+    releaseOrg: orgId => {
+      // Serialized through the per-org lock so a racing new connection's
       // ensureOrgSubscription() runs after this release completes (or is
       // skipped because the new client repopulated the count).
       void maybeReleaseOrgSubscription(orgId);
-    }
-  });
-
-  ws.on('error', (err: Error) => {
-    log.error({ err, orgId }, 'Client error');
-  });
-});
+    },
+    subscribeOrg: ensureOrgSubscription,
+    verifyTicket: verifyWsTicket,
+  }),
+);
 
 httpServer.listen(PORT, () => {
   log.info({ port: PORT }, 'WebSocket server listening');
 });
 
+/** Background work in progress, which shutdown waits for. */
+const running = new Set<Promise<unknown>>();
+function track<T>(work: Promise<T>): Promise<T> {
+  running.add(work);
+  const done = () => {
+    running.delete(work);
+  };
+  work.then(done, done);
+  return work;
+}
+
 // ─── Re-auth sweep scheduler ────────────────────────────────────────────────
 const reauthTimer = setInterval(() => {
-  sweepRevokedConnections().catch((err: unknown) => {
+  track(sweepRevokedConnections()).catch((err: unknown) => {
     log.error({ err }, 'Re-auth sweep failed');
   });
 }, REAUTH_SWEEP_INTERVAL_MS);
@@ -463,7 +368,7 @@ const reauthTimer = setInterval(() => {
 // with no GraphQL request, which is exactly why ConfigService is standalone.
 const webhookService = new WebhookService(prisma, config);
 const webhookTimer = setInterval(() => {
-  webhookService.processDuePending().catch((err: Error) => {
+  track(webhookService.processDuePending()).catch((err: Error) => {
     log.error({ err }, 'Webhook retry sweep failed');
   });
 }, WEBHOOK_RETRY_INTERVAL_MS);
@@ -490,7 +395,7 @@ startConfigInvalidation();
 // (committed_at, id) scan down with it. Co-located with the other sweeps for
 // the same reason the webhook retry loop is: it must run between requests.
 const syncPruneTimer = setInterval(() => {
-  syncService.pruneSyncActions().catch((err: unknown) => {
+  track(syncService.pruneSyncActions()).catch((err: unknown) => {
     log.error({ err }, 'SyncAction retention sweep failed');
   });
 }, SYNC_ACTION_PRUNE_INTERVAL_MS);
@@ -517,7 +422,7 @@ const syncPruneTimer = setInterval(() => {
 // Shares the SyncAction sweep's cadence: both are cheap deletes whose only
 // requirement is that they run between requests.
 const settingsPruneTimer = setInterval(() => {
-  config.pruneDeprecatedKeys().catch((err: unknown) => {
+  track(config.pruneDeprecatedKeys()).catch((err: unknown) => {
     log.error({ err }, 'Settings prune failed');
   });
 }, SYNC_ACTION_PRUNE_INTERVAL_MS);
@@ -526,7 +431,7 @@ const settingsPruneTimer = setInterval(() => {
 // SyncService, so the sweep is one call.
 const cycleService = new CycleService(prisma, config, { sync: syncService });
 const cycleRolloverTimer = setInterval(() => {
-  cycleService.processDueRollovers().catch((err: Error) => {
+  track(cycleService.processDueRollovers()).catch((err: Error) => {
     log.error({ err }, 'Cycle auto-rollover sweep failed');
   });
 }, CYCLE_ROLLOVER_INTERVAL_MS);
@@ -538,27 +443,53 @@ const cycleRolloverTimer = setInterval(() => {
 // loops over full batches within a time budget and guards against re-entrancy.
 const issueReminderService = new IssueReminderService(prisma, { sync: syncService });
 const reminderTimer = setInterval(() => {
-  issueReminderService.sweep().catch((err: Error) => {
+  track(issueReminderService.sweep()).catch((err: Error) => {
     log.error({ err }, 'Issue reminder sweep failed');
   });
 }, REMINDER_SWEEP_INTERVAL_MS);
 
+// ─── Auto-close / auto-archive scheduler ────────────────────────────────────
+const staleIssueService = new StaleIssueService(prisma, createIssueUpdateDeps(prisma, config));
+const staleIssueTimer = setInterval(() => {
+  track(staleIssueService.sweep()).catch((err: Error) => {
+    log.error({ err }, 'Stale issue sweep failed');
+  });
+}, STALE_ISSUE_SWEEP_INTERVAL_MS);
+
+/** Shorter than the 10s most process managers allow before SIGKILL. */
+const SHUTDOWN_DEADLINE_MS = 8_000;
+let shuttingDown = false;
+
 // Graceful shutdown — handle both SIGTERM (process manager) and SIGINT (Ctrl-C in dev)
-function shutdown() {
+async function shutdown() {
+  if (shuttingDown) {
+    return;
+  }
+  shuttingDown = true;
   clearInterval(webhookTimer);
   clearInterval(cycleRolloverTimer);
   clearInterval(reminderTimer);
+  clearInterval(staleIssueTimer);
   clearInterval(reauthTimer);
   clearInterval(syncPruneTimer);
   clearInterval(settingsPruneTimer);
   // Flush any SyncActions still buffered in the coalescing window (§3.2) so a
   // graceful shutdown doesn't silently drop a just-published batch.
   broadcastBatcher.flushAll();
+  // Sends and sweeps hold database work; exiting under them would abandon a
+  // half-applied rollover or a claimed webhook delivery.
+  await Promise.race([
+    Promise.allSettled([broadcaster.idle(), ...running]),
+    new Promise(resolve => setTimeout(resolve, SHUTDOWN_DEADLINE_MS)),
+  ]);
   wss.close();
   redisSubscriber.disconnect();
   redisPublisher.disconnect();
   httpServer.close();
+  await prisma.$disconnect().catch((err: unknown) => {
+    log.error({ err }, 'Failed to close the database pool');
+  });
   process.exit(0);
 }
-process.on('SIGTERM', shutdown);
-process.on('SIGINT', shutdown);
+process.on('SIGTERM', () => void shutdown());
+process.on('SIGINT', () => void shutdown());

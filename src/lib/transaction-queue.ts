@@ -10,6 +10,7 @@ export interface Transaction {
   mutation: string;
   orgId: string;
   retryCount: number;
+  tabId?: string;
   userId: string;
   variables: Record<string, unknown>;
 }
@@ -26,6 +27,8 @@ interface ActiveSession {
 
 const MAX_RETRIES = 3;
 const RETRY_DELAYS_MS = [1_000, 3_000, 10_000];
+/** How soon to try again when a write bounced on a session we could not renew. */
+const UNAUTHENTICATED_RETRY_MS = 15_000;
 
 /**
  * Module-scoped singleton state. All `TransactionQueue` instances share the
@@ -34,10 +37,19 @@ const RETRY_DELAYS_MS = [1_000, 3_000, 10_000];
  * the pending mutations; `hydrate()` (called once at app boot) re-loads them
  * and resumes draining.
  *
- * Persisted rows carry the `orgId`/`userId` they were enqueued under.
- * `hydrate()` filters to the active session so a sign-out + sign-in on the
- * same browser never replays the previous user's mutations under the new
- * user's auth cookies. Rows from other sessions are deleted on hydrate.
+ * Rows carry the `orgId`/`userId` they were enqueued under and are only ever
+ * sent while that exact session is active, so a sign-out + sign-in on the same
+ * browser never replays one user's mutations under another's cookies. Hydrating
+ * deletes other users' persisted rows. The same user's rows for another
+ * workspace stay put until they come back to it: signing in again after an
+ * expired session may land on a different workspace first.
+ *
+ * Tabs share the table, so each row names the tab that sends it (`tabId`), and
+ * `hydrate()` takes over only rows whose tab is gone. Two tabs would otherwise
+ * both send the same write.
+ *
+ * An expired session never drops a write: the queue pauses and the persisted
+ * rows replay after the user signs in again.
  *
  * Callbacks live in-memory only — they hold component-scoped closures
  * (`optimisticUpdate` rollback, toast on error) that don't survive a reload.
@@ -52,6 +64,19 @@ const callbackMap = new Map<string, Callbacks>();
 let processing = false;
 let hydrated = false;
 let activeSession: ActiveSession | null = null;
+/** Signed out: this page has no session to stamp new writes with. */
+let closed = false;
+/** Session lapsed: accept and persist writes, send nothing. */
+let paused = false;
+let authRetryTimer: ReturnType<typeof setTimeout> | null = null;
+
+const TAB_LOCK_PREFIX = 'bilinear:queue-tab:';
+const CLAIM_LOCK = 'bilinear:queue-claim';
+let tabId: string | undefined;
+/** Settles once this tab's own lock is held, which is what says it is alive. */
+let tabRegistered: Promise<void> | null = null;
+/** Other tabs whose closing this one is waiting for. */
+const watchedTabs = new Set<string>();
 // Notified whenever the queue's contents change (enqueue, drain, drop) so
 // `usePending()` can re-render rows with an in-flight write indicator.
 const queueListeners = new Set<() => void>();
@@ -94,22 +119,27 @@ let defaultErrorHandler: ((err: Error) => void) | null = null;
  */
 export class TransactionQueue {
   enqueue(mutation: string, variables: Record<string, unknown>, callbacks?: Callbacks): string {
-    if (!activeSession) {
-      // Pre-launch we can't reliably guarantee setActiveSession ran before
-      // every component's first enqueue (auth flow has a few async hops).
-      // Stamp the row with empty IDs and let `hydrate()` skip it on the
-      // next boot — better than crashing the page on a race.
-      log.warn('enqueue before setActiveSession');
-    }
     const tx: Transaction = {
       createdAt: Date.now(),
       id: crypto.randomUUID(),
       mutation,
       orgId: activeSession?.orgId ?? '',
       retryCount: 0,
+      tabId,
       userId: activeSession?.userId ?? '',
       variables,
     };
+    if (closed) {
+      // A component of the signed-out user, still mounted while the page
+      // navigates away. There is nobody left to send this as.
+      log.warn('enqueue after sign-out, ignored');
+      return tx.id;
+    }
+    if (!activeSession) {
+      // The session is resolved asynchronously at boot, so a very early write
+      // can get here first. It waits, unstamped, for `setActiveSession`.
+      log.warn('enqueue before setActiveSession');
+    }
     queue.push(tx);
     if (callbacks) {
       callbackMap.set(tx.id, callbacks);
@@ -121,8 +151,50 @@ export class TransactionQueue {
     return tx.id;
   }
 
+  /**
+   * Bind the queue to a session and start sending its writes. Anything in
+   * memory for a different session is let go (its persisted row, if any, is
+   * `hydrate()`'s business).
+   */
   static setActiveSession(session: ActiveSession): void {
-    activeSession = session;
+    const previous = activeSession;
+    activeSession = { orgId: session.orgId, userId: session.userId };
+    closed = false;
+    paused = false;
+    void registerTab();
+    if (previous && !belongsTo(previous, activeSession)) {
+      hydrated = false;
+    }
+    let changed = false;
+    for (const tx of [...queue]) {
+      if (!tx.userId) {
+        tx.orgId = session.orgId;
+        tx.tabId = tabId;
+        tx.userId = session.userId;
+        void persist(tx);
+      } else if (!belongsTo(tx, activeSession)) {
+        removeFromMemory(tx.id);
+        callbackMap.delete(tx.id);
+        changed = true;
+      }
+    }
+    if (changed) {
+      notifyQueueChanged();
+    }
+    void processNext();
+  }
+
+  /**
+   * Stop sending but keep accepting writes: the session lapsed and the user is
+   * on their way to sign in again. `setActiveSession` resumes.
+   */
+  static pause(): void {
+    paused = true;
+  }
+
+  /** Unsent writes in this tab, including those `getPendingIds` has no id for. */
+  static pendingCount(): number {
+    return queue.length;
   }
 
   /**
@@ -157,23 +229,46 @@ export class TransactionQueue {
   }
 
   /**
-   * Drop the active session reference. Call on logout so subsequent
-   * enqueues can't stamp transactions with the previous user's IDs in the
-   * window between sign-out and a page navigation.
+   * Sign-out. Forgets the session and everything held in memory for it, so
+   * nothing it queued can go out under the next user's cookies. Persisted rows
+   * are left for their owner to replay on their next sign-in.
    */
   static clearActiveSession(): void {
     activeSession = null;
-    // Also flush in-memory pending callbacks; they reference the old
-    // session's component closures which are about to unmount.
+    closed = true;
+    hydrated = false;
+    queue.length = 0;
+    // The callbacks reference component closures that are about to unmount.
     callbackMap.clear();
+    notifyQueueChanged();
+  }
+
+  /**
+   * Throw away every unsent write of the active session, on disk too. For
+   * leaving a workspace deliberately, which the UI warns about first.
+   */
+  static async discardPending(): Promise<void> {
+    const session = activeSession;
+    TransactionQueue.clearActiveSession();
+    if (!session) {
+      return;
+    }
+    try {
+      await db.pendingTransactions
+        .where('[orgId+userId]')
+        .equals([session.orgId, session.userId])
+        .delete();
+    } catch (err) {
+      log.warn('Discard failed', err);
+    }
   }
 
   /**
    * Load pending transactions from IndexedDB (carried over from a previous
    * session) and resume draining. Filters to the active session via the
-   * compound `[orgId+userId]` index; rows from other users/orgs are
-   * deleted instead of replayed. Idempotent on success; transient Dexie
-   * failures leave `hydrated` clear so a later boot can retry.
+   * compound `[orgId+userId]` index; other users' rows are deleted, never
+   * replayed, and rows an open tab is still sending are left to it. Idempotent on success; transient Dexie failures leave
+   * `hydrated` clear so a later boot can retry.
    */
   static async hydrate(session: ActiveSession): Promise<void> {
     if (hydrated) {
@@ -183,10 +278,7 @@ export class TransactionQueue {
     let foreign: DBPendingTransaction[];
     try {
       [mine, foreign] = await Promise.all([
-        db.pendingTransactions
-          .where('[orgId+userId]')
-          .equals([session.orgId, session.userId])
-          .sortBy('createdAt'),
+        claimRows(session),
         db.pendingTransactions
           .where('[orgId+userId]')
           .notEqual([session.orgId, session.userId])
@@ -196,8 +288,14 @@ export class TransactionQueue {
       log.warn('Hydrate failed', err);
       return;
     }
+    if (!activeSession || !belongsTo(activeSession, session)) {
+      // The session ended while Dexie was reading.
+      return;
+    }
     hydrated = true;
 
+    // These predate anything enqueued in this page, so they go out first.
+    const restored: Transaction[] = [];
     for (const row of mine) {
       // StrictMode double-mount can hydrate twice in quick succession; skip
       // rows already in-memory.
@@ -206,11 +304,14 @@ export class TransactionQueue {
       }
       // Reset retry count: a reload typically means a long gap during which
       // the network may have recovered, so give a fresh budget.
-      queue.push({ ...row, retryCount: 0 });
+      restored.push({ ...row, retryCount: 0 });
     }
-    if (foreign.length > 0) {
+    // Behind the head when it is already being sent.
+    queue.splice(processing ? 1 : 0, 0, ...restored);
+    const otherUsers = foreign.filter(r => r.userId !== session.userId);
+    if (otherUsers.length > 0) {
       try {
-        await db.pendingTransactions.bulkDelete(foreign.map(r => r.id));
+        await db.pendingTransactions.bulkDelete(otherUsers.map(r => r.id));
       } catch (err) {
         log.warn('Stale-row cleanup failed', err);
       }
@@ -230,7 +331,112 @@ export class TransactionQueue {
     processing = false;
     hydrated = false;
     activeSession = null;
+    closed = false;
+    paused = false;
+    tabId = undefined;
+    tabRegistered = null;
+    watchedTabs.clear();
+    if (authRetryTimer) {
+      clearTimeout(authRetryTimer);
+      authRetryTimer = null;
+    }
   }
+}
+
+function belongsTo(tx: ActiveSession, session: ActiveSession): boolean {
+  return tx.orgId === session.orgId && tx.userId === session.userId;
+}
+
+/**
+ * Drop one transaction from the in-memory queue. By id, not `shift()`: the
+ * queue can be emptied and refilled for another session while a request is in
+ * flight. Returns false when it was no longer there.
+ */
+function removeFromMemory(id: string): boolean {
+  const index = queue.findIndex(t => t.id === id);
+  if (index === -1) {
+    return false;
+  }
+  queue.splice(index, 1);
+  return true;
+}
+
+function webLocks(): LockManager | undefined {
+  return typeof navigator === 'undefined' ? undefined : navigator.locks;
+}
+
+/** Hold a lock for as long as this page lives, so other tabs can tell it does. */
+function registerTab(): Promise<void> {
+  const locks = webLocks();
+  if (!locks) {
+    return Promise.resolve();
+  }
+  tabId ??= crypto.randomUUID();
+  const name = TAB_LOCK_PREFIX + tabId;
+  tabRegistered ??= new Promise<void>(resolve => {
+    locks
+      .request(name, () => {
+        resolve();
+        return new Promise<never>(() => {});
+      })
+      .catch(() => resolve());
+  });
+  return tabRegistered;
+}
+
+/**
+ * The session's stored writes that are this tab's to send, oldest first. Rows
+ * left by a closed tab become this tab's; the claim lock keeps two tabs starting
+ * together from both taking them.
+ */
+async function claimRows(session: ActiveSession): Promise<DBPendingTransaction[]> {
+  const read = () =>
+    db.pendingTransactions
+      .where('[orgId+userId]')
+      .equals([session.orgId, session.userId])
+      .sortBy('createdAt');
+  const locks = webLocks();
+  if (!locks) {
+    return read();
+  }
+  await registerTab();
+  const claim = async (): Promise<DBPendingTransaction[]> => {
+    const { held = [] } = await locks.query();
+    const open = new Set(held.map(lock => lock.name));
+    const rows: DBPendingTransaction[] = [];
+    for (const row of await read()) {
+      if (!row.tabId || row.tabId === tabId || !open.has(TAB_LOCK_PREFIX + row.tabId)) {
+        rows.push(row);
+      } else {
+        adoptWhenClosed(row.tabId, session);
+      }
+    }
+    // `update`, not `put`: it must not bring back a row deleted meanwhile.
+    const taken = rows.filter(row => row.tabId !== tabId);
+    await Promise.all(taken.map(row => db.pendingTransactions.update(row.id, { tabId })));
+    return rows.map(row => ({ ...row, tabId }));
+  };
+  // The cast is lib.dom typing `request` as returning the promise unflattened.
+  return (await locks.request(CLAIM_LOCK, claim)) as DBPendingTransaction[];
+}
+
+/** Take over another tab's unsent writes if it closes before sending them. */
+function adoptWhenClosed(otherTab: string, session: ActiveSession): void {
+  if (watchedTabs.has(otherTab)) {
+    return;
+  }
+  watchedTabs.add(otherTab);
+  webLocks()
+    ?.request(TAB_LOCK_PREFIX + otherTab, () => {
+      watchedTabs.delete(otherTab);
+    })
+    .then(() => {
+      if (activeSession && belongsTo(activeSession, session)) {
+        hydrated = false;
+        return TransactionQueue.hydrate(session);
+      }
+    })
+    .catch(err => log.warn('Taking over a closed tab failed', err));
 }
 
 async function persist(tx: Transaction): Promise<void> {
@@ -306,7 +512,8 @@ function ensureOnlineListenerRegistered(): void {
 }
 
 async function processNext(): Promise<void> {
-  if (processing || queue.length === 0) {
+  // No session, no send: the cookies may already belong to someone else.
+  if (processing || paused || !activeSession || queue.length === 0) {
     return;
   }
   ensureOnlineListenerRegistered();
@@ -338,6 +545,7 @@ async function processNext(): Promise<void> {
       const retryable = firstError.extensions?.code === 'RATELIMITED';
       throw Object.assign(new Error(firstError.message), {
         permanent: !retryable,
+        unauthenticated: firstError.extensions?.code === 'UNAUTHENTICATED',
       });
     }
     // Signal a successful drain so SyncManager can schedule a delta-sync
@@ -349,7 +557,7 @@ async function processNext(): Promise<void> {
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('bilinear:transaction-drained'));
     }
-    queue.shift();
+    removeFromMemory(tx.id);
     notifyQueueChanged();
     await unpersist(tx.id);
     const cb = callbackMap.get(tx.id);
@@ -373,7 +581,27 @@ async function processNext(): Promise<void> {
     }
     return;
   } catch (err) {
-    const error = err as Error & { permanent?: boolean };
+    const error = err as Error & { permanent?: boolean; unauthenticated?: boolean };
+
+    if (!queue.includes(tx)) {
+      // The session ended while this was in flight. Its persisted row waits for
+      // its owner; carry on with whatever the queue holds now.
+      processing = false;
+      void processNext();
+      return;
+    }
+
+    if (error.unauthenticated) {
+      // `gql` already tried to renew the session. Nothing is wrong with the
+      // write itself, so it stays at the head: either the page is on its way to
+      // sign-in, or renewal was unreachable and is worth another go shortly.
+      processing = false;
+      authRetryTimer ??= setTimeout(() => {
+        authRetryTimer = null;
+        void processNext();
+      }, UNAUTHENTICATED_RETRY_MS);
+      return;
+    }
 
     if (isTransportFailure(error)) {
       // Genuinely offline: never counts toward the permanent-drop budget
@@ -389,7 +617,7 @@ async function processNext(): Promise<void> {
     const isPermanent = error.permanent || tx.retryCount >= MAX_RETRIES;
 
     if (isPermanent) {
-      queue.shift();
+      removeFromMemory(tx.id);
       notifyQueueChanged();
       await unpersist(tx.id);
       const cb = callbackMap.get(tx.id);

@@ -126,22 +126,30 @@ jobs:
       - name: Validate schema and check for drift
         run: |
           yarn prisma validate
-          yarn prisma migrate diff \
-            --from-migrations prisma/migrations \
-            --to-schema-datamodel prisma/schema.prisma \
-            --shadow-database-url "$DATABASE_URL" \
-            --exit-code || true
+          node scripts/check-schema-drift.mjs
           yarn db:verify:schema
           yarn db:verify:fence
           yarn db:verify:config
 
-      # The real-Postgres duplicate-suggestion tests skip themselves unless
-      # this variable is set, and only this job has a database. They create and
-      # delete their own throwaway organization, so they are safe before seeding.
-      - name: Duplicate-suggestion tests against real Postgres
+      # These suites skip themselves unless their variable is set, and only
+      # this job has a database. They create and delete their own throwaway
+      # organizations, so they are safe before seeding.
+      - name: Tests against real Postgres
         env:
           DUPLICATE_SUGGESTION_TEST_DB: ${{ env.DATABASE_URL }}
-        run: yarn vitest run src/server/services/duplicate-suggestion.db.test.ts
+          GITHUB_IMPORT_PG_URL: ${{ env.DATABASE_URL }}
+          ISSUE_REMINDER_TEST_DB: ${{ env.DATABASE_URL }}
+          ISSUE_UPDATE_TEST_DB: ${{ env.DATABASE_URL }}
+          STALE_ISSUE_TEST_DB: ${{ env.DATABASE_URL }}
+          TEAM_TEST_DB: ${{ env.DATABASE_URL }}
+        run: >-
+          yarn vitest run
+          src/server/services/duplicate-suggestion.db.test.ts
+          src/server/services/github-import.pool.test.ts
+          src/server/services/issue-reminder.db.test.ts
+          src/server/services/issue-update.db.test.ts
+          src/server/services/stale-issue.db.test.ts
+          src/server/services/team.db.test.ts
 
       - name: Seed test database
         run: yarn db:seed

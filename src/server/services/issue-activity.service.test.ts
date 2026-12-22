@@ -71,39 +71,27 @@ describe('IssueActivityService', () => {
   });
 
   describe('createMany', () => {
-    it('returns empty array without touching the db when activities is empty', async () => {
-      const result = await service.createMany([]);
-
-      expect(result).toEqual([]);
-      expect(prisma.$transaction).not.toHaveBeenCalled();
-      expect(prisma.issueActivity.create).not.toHaveBeenCalled();
+    it('does not touch the db when activities is empty', async () => {
+      expect(await service.createMany([])).toEqual({ count: 0 });
+      expect(prisma.issueActivity.createMany).not.toHaveBeenCalled();
     });
 
-    it('creates all activities inside a single transaction', async () => {
-      const a1 = makeActivity('act-3', 'stateId');
-      const a2 = makeActivity('act-4', 'assigneeId');
-      prisma.issueActivity.create.mockResolvedValueOnce(a1).mockResolvedValueOnce(a2);
+    it('writes every activity in one insert', async () => {
+      prisma.issueActivity.createMany.mockResolvedValue({ count: 2 });
+      const base = { actorId: ACTOR_ID, issueId: ISSUE_ID, newValue: 'new', oldValue: 'old' };
 
-      const result = await service.createMany([
-        {
-          actorId: ACTOR_ID,
-          field: 'stateId',
-          issueId: ISSUE_ID,
-          newValue: 'new',
-          oldValue: 'old',
-        },
-        {
-          actorId: ACTOR_ID,
-          field: 'assigneeId',
-          issueId: ISSUE_ID,
-          newValue: 'new',
-          oldValue: 'old',
-        },
+      await service.createMany([
+        { ...base, field: 'stateId' },
+        { field: 'assigneeId', issueId: ISSUE_ID },
       ]);
 
-      expect(prisma.$transaction).toHaveBeenCalledOnce();
-      expect(prisma.issueActivity.create).toHaveBeenCalledTimes(2);
-      expect(result).toEqual([a1, a2]);
+      expect(prisma.issueActivity.createMany).toHaveBeenCalledTimes(1);
+      expect(prisma.issueActivity.createMany).toHaveBeenCalledWith({
+        data: [
+          { ...base, field: 'stateId' },
+          { actorId: null, field: 'assigneeId', issueId: ISSUE_ID, newValue: null, oldValue: null },
+        ],
+      });
     });
   });
 

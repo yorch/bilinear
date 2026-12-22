@@ -12,6 +12,7 @@ import { CreateTeamModal } from '@/components/teams/create-team-modal';
 import { useChord, useHotkeys } from '@/hooks/use-hotkeys';
 import { useRecentItems } from '@/hooks/use-recent-items';
 import { useTranslations } from '@/hooks/use-translations';
+import { useViewerTeamRoleSync } from '@/hooks/use-viewer-team-role-sync';
 import type { DBTeam, DBWorkflowState } from '@/lib/db';
 import { gql } from '@/lib/graphql';
 import { TEAM_CREATE_MUTATION } from '@/lib/graphql-queries';
@@ -45,12 +46,15 @@ export const WorkspaceClient = observer(function WorkspaceClient({
   const router = useRouter();
 
   useNotificationSync();
+  useViewerTeamRoleSync();
 
   useHotkeys(['meta+k', 'ctrl+k'], () => uiStore.toggleCommandPalette(), { allowInInput: true }, [
     uiStore,
   ]);
   useHotkeys(['meta+b', 'ctrl+b'], () => uiStore.toggleSidebarCollapsed(), {}, [uiStore]);
-  useHotkeys('?', () => uiStore.toggleShortcutHelp(), {}, [uiStore]);
+  useHotkeys('?', () => uiStore.toggleShortcutHelp(), { allowInDialog: uiStore.shortcutHelpOpen }, [
+    uiStore,
+  ]);
 
   // Global shortcuts advertised in the shortcut-help modal — registered here
   // so they work on every workspace page, not just the team issues page.
@@ -69,17 +73,9 @@ export const WorkspaceClient = observer(function WorkspaceClient({
       router.push(`/${workspaceKey}/team/${team.key}${suffix}`);
     }
   };
-  useChord('g', 't', () => goToTeamPage(''), [workspaceKey, params.key, teamStore.pool.size]);
-  useChord('g', 'b', () => goToTeamPage('/backlog'), [
-    workspaceKey,
-    params.key,
-    teamStore.pool.size,
-  ]);
-  useChord('g', 'c', () => goToTeamPage('/cycles'), [
-    workspaceKey,
-    params.key,
-    teamStore.pool.size,
-  ]);
+  useChord('g', 't', () => goToTeamPage(''), [workspaceKey, params.key, teamStore.all]);
+  useChord('g', 'b', () => goToTeamPage('/backlog'), [workspaceKey, params.key, teamStore.all]);
+  useChord('g', 'c', () => goToTeamPage('/cycles'), [workspaceKey, params.key, teamStore.all]);
 
   const handleCreateTeam = useCallback(
     async (input: { name: string; key: string; description?: string; private: boolean }) => {

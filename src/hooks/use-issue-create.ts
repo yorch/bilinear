@@ -7,6 +7,7 @@ import type { CreateIssueInput } from '@/components/issues/create-issue-modal';
 import { useTranslations } from '@/hooks/use-translations';
 import type { DBIssue, DBTeam, DBWorkflowState } from '@/lib/db';
 import { ISSUE_CREATE_MUTATION } from '@/lib/graphql-queries';
+import { defaultIssueStateId } from '@/lib/issue-default-state';
 import { toast } from '@/lib/toast';
 import { TransactionQueue } from '@/lib/transaction-queue';
 import { getErrorMessage } from '@/lib/utils';
@@ -36,8 +37,7 @@ export function useIssueCreate(
 
       const tempId = `temp-${crypto.randomUUID()}`;
       const now = new Date().toISOString();
-      const effectiveStateId =
-        input.stateId ?? states.find(s => s.type === 'backlog')?.id ?? states[0]?.id ?? '';
+      const effectiveStateId = input.stateId ?? defaultIssueStateId(team, states) ?? '';
       issueStore.applySyncAction('I', tempId, {
         archivedAt: null,
         assigneeId: input.assigneeId ?? null,
