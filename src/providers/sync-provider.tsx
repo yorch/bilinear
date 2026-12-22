@@ -3,6 +3,7 @@
 import { observer } from 'mobx-react-lite';
 import { useEffect } from 'react';
 import { useTranslations } from '@/hooks/use-translations';
+import { afterHydration } from '@/lib/after-hydration';
 import {
   beginClientSession,
   type ClientSession,
@@ -91,18 +92,21 @@ export const SyncProvider = observer(function SyncProvider({
       store.clearSession();
     });
 
-    syncManager
-      .start(current)
-      // Replay writes persisted by an earlier page. After the first sync, so
-      // that reconciliation has the latest server state: an already-accepted
-      // mutation becomes a no-op retry or surfaces a permanent error.
-      .then(() => TransactionQueue.hydrate(current))
-      .catch(err => {
-        log.error('Init error', err);
-        store.syncStore.setStatus('error');
-      });
+    const cancelStart = afterHydration(() => {
+      syncManager
+        .start(current)
+        // Replay writes persisted by an earlier page. After the first sync, so
+        // that reconciliation has the latest server state: an already-accepted
+        // mutation becomes a no-op retry or surfaces a permanent error.
+        .then(() => TransactionQueue.hydrate(current))
+        .catch(err => {
+          log.error('Init error', err);
+          store.syncStore.setStatus('error');
+        });
+    });
 
     return () => {
+      cancelStart();
       offLoss();
       syncManager.stop();
     };
