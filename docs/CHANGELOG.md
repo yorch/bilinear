@@ -17,6 +17,26 @@ Conventions elsewhere live in [`PATTERNS.md`](PATTERNS.md); open findings live i
 
 ---
 
+## Recently shipped (2026-12-25, optional usage tracking)
+
+PostHog inside workspaces and Google Analytics on public pages, both configured in
+`/admin/config` and off until an operator enters their own ids. Setup and the privacy
+rules are in [`USAGE_TRACKING.md`](USAGE_TRACKING.md).
+
+- Google Analytics stays out of workspaces: it adds little next to PostHog there, and
+  its Enhanced Measurement reports pages behind our back.
+- Events hang off `gql()` responses through one table, not off ~30 call sites, so
+  offline writes count once the server accepts them.
+- PostHog properties go through an allowlist, so an SDK upgrade cannot start sending
+  something new. Its recorder ships in our own bundle; no vendor code is loaded.
+- `SettingDefinition.pattern`: a text knob can now require a shape. The measurement id
+  ends up in a script URL.
+
+**Traps**
+- Masking replay text is not enough: `aria-label`, `title`, `href` and `src` repeat it.
+- PostHog drops events from automated browsers without an error. To test, hide
+  `navigator.webdriver`, the headless user agent and `userAgentData`.
+
 ## Recently shipped (2026-12-22, second round after the browser validation)
 
 The rest of what eight validators found while using a production build as different

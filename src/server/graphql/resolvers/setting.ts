@@ -354,6 +354,15 @@ export const settingResolvers = {
       );
       return resolved.map(r => toGraphQL(r, role));
     },
+
+    usageTrackingConfigured: async (_parent: unknown, _args: unknown, ctx: GraphQLContext) => {
+      requireUserId(ctx);
+      const [posthogKey, measurementId] = await Promise.all([
+        ctx.config.get<string>('tracking.posthogKey'),
+        ctx.config.get<string>('tracking.gaMeasurementId'),
+      ]);
+      return Boolean(posthogKey || measurementId);
+    },
   },
 };
 

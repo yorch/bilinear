@@ -545,6 +545,7 @@
       "limits": "Límites del plan",
       "log": "Registro",
       "security": "Seguridad",
+      "tracking": "Seguimiento de uso",
       "webhook": "Webhooks"
     },
     "branding": {
@@ -629,6 +630,13 @@
     "textRequired": "No puede quedar en blanco.",
     "textTooLong": "Usa {max} caracteres como máximo.",
     "title": "Configuración de la plataforma",
+    "tracking": {
+      "gaMeasurementId": "ID de medición de Google Analytics (páginas públicas)",
+      "posthogHost": "Servidor de PostHog",
+      "posthogKey": "Clave de proyecto de PostHog",
+      "posthogSessionReplay": "Grabación de sesiones de PostHog",
+      "workspaceEnabled": "Permitir el seguimiento de uso en este espacio de trabajo"
+    },
     "unsetEnv": "Define {name} para cambiarlo",
     "usingDefault": "Predeterminado",
     "webhook": {
@@ -3092,6 +3100,9 @@
       "urlKeyHint": "Letras minúsculas, números y guiones. Los enlaces antiguos redirigen a la nueva URL.",
       "urlKeyTooShort": "Usa al menos 3 caracteres.",
       "urlKeyUpdateError": "No se pudo cambiar la URL del espacio de trabajo.",
+      "usageTracking": "Seguimiento de uso",
+      "usageTrackingAllow": "Permitir el seguimiento de uso",
+      "usageTrackingDescription": "Envía al proveedor de analítica de este servidor qué páginas y funciones se usan, nunca el contenido de tareas, comentarios o documentos. Los cambios se aplican la próxima vez que alguien cargue la página.",
       "webhooks": "Webhooks",
       "webhooksDescription": "Envía eventos HTTP salientes"
     }

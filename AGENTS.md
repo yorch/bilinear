@@ -159,6 +159,7 @@ Copy `.env.example`. Required: `DATABASE_URL`, `REDIS_URL`, `JWT_SECRET`, `JWT_R
 | `docs/DATABASE_SCHEMA.md`      | Schema, migration policy, the real-Postgres verification recipe         |
 | `docs/API_DESIGN.md`           | GraphQL contracts                                                       |
 | `docs/REVIEW_BACKLOG.md`       | **The active work queue** — open findings, what's shipped, what's deferred |
+| `docs/USAGE_TRACKING.md`       | PostHog / Google Analytics setup, and what may never be sent to them     |
 | `docs/CHANGELOG.md`            | What shipped when, and why it was done that way                         |
 | `docs/IMPLEMENTATION_PLAN.md`  | Canonical per-sprint status                                             |
 
