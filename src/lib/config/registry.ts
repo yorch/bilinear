@@ -279,6 +279,79 @@ export const SETTINGS: readonly SettingDefinition[] = [
     visibleTo: 'org-admin',
   }),
 
+  // ── Usage tracking (PostHog, Google Analytics) ────────────────────────────
+  // Named `tracking`, not `analytics`: that word is the product's own velocity
+  // and burndown charts. Off until an operator enters their own ids, which are
+  // public values (they ship to every browser), so they may live in the
+  // database. The patterns are load-bearing: the measurement id ends up in a
+  // script URL and the host receives everything sent. See docs/USAGE_TRACKING.md.
+  defineSetting({
+    bounds: { max: 100, min: 0 },
+    default: '',
+    editableBy: 'platform-admin',
+    env: { mode: 'default', name: 'POSTHOG_KEY' },
+    key: 'tracking.posthogKey',
+    labelKey: 'config.tracking.posthogKey',
+    pattern: { example: 'phc_abc123', regex: /^phc_[A-Za-z0-9_-]+$/ },
+    scopes: ['platform'],
+    storage: 'db',
+    type: 'string',
+    visibleTo: 'platform-admin',
+  }),
+  defineSetting({
+    bounds: { max: 200, min: 1 },
+    default: 'https://us.i.posthog.com',
+    editableBy: 'platform-admin',
+    env: { mode: 'default', name: 'POSTHOG_HOST' },
+    key: 'tracking.posthogHost',
+    labelKey: 'config.tracking.posthogHost',
+    pattern: {
+      example: 'https://eu.i.posthog.com',
+      // An origin only. Plain http is for a local instance.
+      regex: /^(https:\/\/[a-z0-9.-]+|http:\/\/localhost)(:\d{1,5})?$/i,
+    },
+    scopes: ['platform'],
+    storage: 'db',
+    type: 'string',
+    visibleTo: 'platform-admin',
+  }),
+  defineSetting({
+    default: false,
+    editableBy: 'platform-admin',
+    env: { mode: 'default', name: 'POSTHOG_SESSION_REPLAY' },
+    key: 'tracking.posthogSessionReplay',
+    labelKey: 'config.tracking.posthogSessionReplay',
+    scopes: ['platform'],
+    storage: 'db',
+    type: 'boolean',
+    visibleTo: 'platform-admin',
+  }),
+  defineSetting({
+    bounds: { max: 30, min: 0 },
+    default: '',
+    editableBy: 'platform-admin',
+    env: { mode: 'default', name: 'GA_MEASUREMENT_ID' },
+    key: 'tracking.gaMeasurementId',
+    labelKey: 'config.tracking.gaMeasurementId',
+    pattern: { example: 'G-ABC1234567', regex: /^G-[A-Z0-9]+$/ },
+    scopes: ['platform'],
+    storage: 'db',
+    type: 'string',
+    visibleTo: 'platform-admin',
+  }),
+  // A workspace's opt-out. Org scope only: a platform-wide row would read as a
+  // second master switch, and clearing the ids above already is one.
+  defineSetting({
+    default: true,
+    editableBy: 'org-admin',
+    key: 'tracking.workspaceEnabled',
+    labelKey: 'config.tracking.workspaceEnabled',
+    scopes: ['org'],
+    storage: 'db',
+    type: 'boolean',
+    visibleTo: 'org-admin',
+  }),
+
   // ── Logging ───────────────────────────────────────────────────────────────
   defineSetting({
     default: 'info',
@@ -561,7 +634,7 @@ export function isInvalidSettingValueError(err: unknown): err is InvalidSettingV
  * bricks a feature.
  */
 export function validateSettingValue(definition: SettingDefinition, raw: unknown): SettingValue {
-  const { bounds, enumValues, key, type } = definition;
+  const { bounds, enumValues, key, pattern, type } = definition;
 
   if (type === 'boolean') {
     if (typeof raw !== 'boolean') {
@@ -615,6 +688,9 @@ export function validateSettingValue(definition: SettingDefinition, raw: unknown
     throw new InvalidSettingValueError(
       `${key} must be ${bounds.min} to ${bounds.max} characters long`,
     );
+  }
+  if (pattern && text !== '' && !pattern.regex.test(text)) {
+    throw new InvalidSettingValueError(`${key} must look like ${pattern.example}`);
   }
   return text;
 }

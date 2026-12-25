@@ -3,8 +3,10 @@ import { cookies } from 'next/headers';
 import { notFound } from 'next/navigation';
 import { cache } from 'react';
 import { PublicRoadmapView } from '@/components/roadmap/public-roadmap-view';
+import { WebAnalytics } from '@/components/tracking/web-analytics';
 import { getServerTranslations } from '@/lib/i18n/server';
 import { prisma } from '@/server/lib/prisma';
+import { getWebAnalyticsId } from '@/server/lib/tracking';
 import {
   isRoadmapUnlockTokenValid,
   RoadmapService,
@@ -55,13 +57,18 @@ export default async function PublicRoadmapPage({ params, searchParams }: Props)
     ? []
     : await roadmapService.getRoadmapProjects(roadmap.organizationId);
 
+  const measurementId = await getWebAnalyticsId({ orgId: roadmap.organizationId });
+
   return (
-    <PublicRoadmapView
-      passwordError={error === 'rate' ? 'rate' : error ? 'wrong' : false}
-      projects={projects}
-      requiresPassword={requiresPassword}
-      // Named fields only: everything passed here is serialized into the page.
-      roadmap={{ description: roadmap.description, slug: roadmap.slug, title: roadmap.title }}
-    />
+    <>
+      {measurementId && <WebAnalytics measurementId={measurementId} />}
+      <PublicRoadmapView
+        passwordError={error === 'rate' ? 'rate' : error ? 'wrong' : false}
+        projects={projects}
+        requiresPassword={requiresPassword}
+        // Named fields only: everything passed here is serialized into the page.
+        roadmap={{ description: roadmap.description, slug: roadmap.slug, title: roadmap.title }}
+      />
+    </>
   );
 }

@@ -19,6 +19,7 @@ them in the same PR.
 | [`API_DESIGN.md`](API_DESIGN.md)                 | GraphQL contracts — types, queries, mutations, error codes                     |
 | [`REVIEW_BACKLOG.md`](REVIEW_BACKLOG.md)         | **The active work queue** — open findings, what shipped, what is deferred      |
 | [`CONFIG_ASSESSMENT.md`](CONFIG_ASSESSMENT.md)   | The configuration system: why it exists, how it resolves, what is deliberately env-only |
+| [`USAGE_TRACKING.md`](USAGE_TRACKING.md)         | PostHog and Google Analytics: turning them on, and what they never receive      |
 | [`CHANGELOG.md`](CHANGELOG.md)                   | What shipped when, and the reasoning behind each decision                      |
 | [`IMPLEMENTATION_PLAN.md`](IMPLEMENTATION_PLAN.md) | Canonical per-sprint status; Sprint 15+ lives here rather than in `sprints/` |
 | [`PRD.md`](PRD.md)                               | Product requirements                                                          |

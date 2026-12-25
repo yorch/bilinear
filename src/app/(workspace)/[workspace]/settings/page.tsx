@@ -20,6 +20,7 @@ import { AccentToggle } from '@/components/accent-toggle';
 import { LanguageToggle } from '@/components/language-toggle';
 import { MembersSection } from '@/components/settings/members-section';
 import { ProfileCard } from '@/components/settings/profile-card';
+import { UsageTrackingCard } from '@/components/settings/usage-tracking-card';
 import { WorkspaceCustomFieldsCard } from '@/components/settings/workspace-custom-fields-card';
 import { ConfirmDialog } from '@/components/shared/confirm-dialog';
 import { InlineRetry } from '@/components/shared/inline-retry';
@@ -1159,6 +1160,8 @@ const WorkspaceSettingsPage = observer(function WorkspaceSettingsPage() {
             />
           </div>
         </section>
+
+        {canManageOrg && <UsageTrackingCard />}
       </div>
     </div>
   );

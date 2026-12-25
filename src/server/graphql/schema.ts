@@ -1964,6 +1964,8 @@ export const typeDefs = `
     aiAvailable: Boolean!
     "Whether the server has credentials for an AI provider at all."
     aiConfigured: Boolean!
+    "Whether this server has a usage-tracking provider a workspace could opt out of."
+    usageTrackingConfigured: Boolean!
     """Parse CSV (no writes) to drive the import mapping UI."""
     csvImportPreview(csv: String!): CsvImportPreview!
     csvImportCheck(input: CsvImportInput!): CsvImportCheck!

@@ -545,6 +545,7 @@
       "limits": "Plan limits",
       "log": "Logging",
       "security": "Security",
+      "tracking": "Usage tracking",
       "webhook": "Webhooks"
     },
     "branding": {
@@ -629,6 +630,13 @@
     "textRequired": "This cannot be blank.",
     "textTooLong": "Use {max} characters or fewer.",
     "title": "Platform configuration",
+    "tracking": {
+      "gaMeasurementId": "Google Analytics measurement ID (public pages)",
+      "posthogHost": "PostHog host",
+      "posthogKey": "PostHog project key",
+      "posthogSessionReplay": "PostHog session replay",
+      "workspaceEnabled": "Allow usage tracking in this workspace"
+    },
     "unsetEnv": "Set {name} to change this",
     "usingDefault": "Default",
     "webhook": {
@@ -3092,6 +3100,9 @@
       "urlKeyHint": "Lowercase letters, numbers and hyphens. Old links redirect to the new URL.",
       "urlKeyTooShort": "Use at least 3 characters.",
       "urlKeyUpdateError": "Couldn’t change the workspace URL.",
+      "usageTracking": "Usage tracking",
+      "usageTrackingAllow": "Allow usage tracking",
+      "usageTrackingDescription": "Sends which pages and features people use to this server's analytics provider, never the content of issues, comments or documents. Changes apply the next time someone loads the page.",
       "webhooks": "Webhooks",
       "webhooksDescription": "Send outbound HTTP events"
     }

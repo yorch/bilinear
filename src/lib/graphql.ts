@@ -1,4 +1,5 @@
 import { withSessionRetry } from './client-session';
+import { trackResponse } from './tracking';
 
 interface GqlResponse {
   data?: Record<string, unknown>;
@@ -38,7 +39,9 @@ async function post(query: string, variables: Record<string, unknown>): Promise<
   if (!res.ok) {
     throw new Error(`GraphQL request failed: ${res.status} ${res.statusText}`);
   }
-  return res.json() as Promise<GqlResponse>;
+  const body = (await res.json()) as GqlResponse;
+  trackResponse(body);
+  return body;
 }
 
 export class GqlError extends Error {

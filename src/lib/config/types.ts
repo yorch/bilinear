@@ -113,6 +113,12 @@ export interface SettingDefinition {
   /** i18n key for the human-readable label. */
   labelKey: string;
   /**
+   * Shape a non-empty `string` knob must match. An empty value is judged by
+   * `bounds` alone, so "unset" stays expressible. `example` completes the error
+   * message ("must look like …").
+   */
+  pattern?: { example: string; regex: RegExp };
+  /**
    * Never return the value — only the variable name and whether it is set.
    * Every secret is `storage: 'env-only', redacted: true`.
    *
