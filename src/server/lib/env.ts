@@ -132,6 +132,16 @@ export const env = Object.freeze({
     return sampleRateEnv('LOG_HTTP_SAMPLE_RATE');
   },
 
+  /**
+   * DSN for error reporting from the BROWSER. Runtime counterpart to the
+   * build-time `NEXT_PUBLIC_SENTRY_DSN`, for the same reason as
+   * `WS_PUBLIC_URL`: the published image is built without one. Not inferred
+   * from `SENTRY_DSN`, because it also starts session replay.
+   */
+  get SENTRY_BROWSER_DSN(): string | null {
+    return process.env.SENTRY_BROWSER_DSN?.trim() || null;
+  },
+
   /** SMTP transport port. */
   get SMTP_PORT(): number {
     return numericEnv('SMTP_PORT', { default: ENV_DEFAULTS.SMTP_PORT, max: 65535, min: 1 });

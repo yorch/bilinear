@@ -481,6 +481,7 @@ export const SETTINGS: readonly SettingDefinition[] = [
       ['UPLOAD_DIR', 'config.env.uploadDir', './uploads'],
       ['TRUST_PROXY_HEADERS', 'config.env.trustProxyHeaders', ''],
       ['GRAPHQL_ALLOWED_ORIGINS', 'config.env.graphqlAllowedOrigins', ''],
+      ['SENTRY_BROWSER_DSN', 'config.env.sentryBrowserDsn', ''],
       ['SMTP_HOST', 'config.env.smtpHost', ''],
       ['SMTP_PORT', 'config.env.smtpPort', String(ENV_DEFAULTS.SMTP_PORT)],
       ['SMTP_SECURE', 'config.env.smtpSecure', ''],

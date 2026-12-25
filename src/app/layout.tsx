@@ -12,6 +12,7 @@ import { BrandingProvider } from '@/providers/branding-provider';
 import { CollabProvider } from '@/providers/collab-provider';
 import { LocaleProvider } from '@/providers/locale-provider';
 import { getAppName } from '@/server/lib/branding';
+import { env } from '@/server/lib/env';
 import './globals.css';
 
 /**
@@ -108,6 +109,9 @@ export default async function RootLayout({
     <html
       className={`h-full antialiased ${instrumentSans.variable} ${geistMono.variable}`}
       data-accent={initialAccent}
+      // Read by `instrumentation-client.ts`, which runs before React and so can
+      // only get a runtime value from the document itself.
+      data-sentry-dsn={env.SENTRY_BROWSER_DSN ?? undefined}
       lang={initialLocale}
       suppressHydrationWarning
     >

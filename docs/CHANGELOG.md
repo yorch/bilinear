@@ -17,6 +17,21 @@ Conventions elsewhere live in [`PATTERNS.md`](PATTERNS.md); open findings live i
 
 ---
 
+## Recently shipped (2026-12-25, browser Sentry in the published image)
+
+`SENTRY_BROWSER_DSN` turns on browser error reporting at runtime. Until now it needed
+`NEXT_PUBLIC_SENTRY_DSN` at build time, which the published image is built without.
+
+- The root layout puts the DSN on `<html>`: `instrumentation-client.ts` runs before
+  React, so the document is the only place it can read a runtime value from.
+- It is separate from `SENTRY_DSN` because it also starts session replay. Nobody who
+  set the server one agreed to that.
+
+**Trap: `urlQueryParams: false` does not cover session replay.** Replay sent the full
+`/verify?email=…&code=…` address. One copy sits in a recorder event with no hook, so
+sign-in, invitation and OAuth callback pages are never recorded, and
+`src/lib/sentry-privacy.ts` strips query strings and invitation tokens from the rest.
+
 ## Recently shipped (2026-12-25, optional usage tracking)
 
 PostHog inside workspaces and Google Analytics on public pages, both configured in

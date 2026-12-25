@@ -568,6 +568,7 @@
       "openaiApiKey": "Clave de API de OpenAI",
       "redisUrl": "URL de Redis",
       "sentryAuthToken": "Token de Sentry",
+      "sentryBrowserDsn": "DSN de Sentry para el navegador",
       "slackClientSecret": "Secreto de cliente de Slack",
       "slackSigningSecret": "Secreto de firma de Slack",
       "smtpHost": "Host SMTP",
