@@ -1,6 +1,7 @@
 import { type DBPendingTransaction, db } from './db';
 import { gql } from './graphql';
 import { createClientLogger } from './logger';
+import { QUEUED_MUTATION_TIMEOUT_MS } from './sync-config';
 
 const log = createClientLogger('TransactionQueue');
 
@@ -36,6 +37,18 @@ const MAX_RETRIES = 3;
 const RETRY_DELAYS_MS = [1_000, 3_000, 10_000];
 /** How soon to try again when a write bounced on a session we could not renew. */
 const UNAUTHENTICATED_RETRY_MS = 15_000;
+/**
+ * Mutations the server may receive twice without harm. They set fields to given
+ * values, or (`issueCreate`) return the existing row for an id already used.
+ * Anything not listed counts as unsafe: a second relation or a second "not
+ * found" for a delete is worse than asking the user to try again.
+ */
+const REPEATABLE_MUTATIONS = new Set([
+  'documentUpdate',
+  'issueCreate',
+  'issueUpdate',
+  'issuesBulkUpdate',
+]);
 /** A write is normally sent at once. One this old was held up, or is a replay. */
 const LATE_AFTER_MS = 5_000;
 
@@ -84,6 +97,20 @@ let closed = false;
 /** Session lapsed: accept and persist writes, send nothing. */
 let paused = false;
 let authRetryTimer: ReturnType<typeof setTimeout> | null = null;
+/** The write at the head since its first send, across its retries. */
+let sending: { cursor?: string; id: string; timedOut: boolean } | null = null;
+/** Reads the delta cursor; see `setCursorSource`. */
+let cursorSource: (() => string) | null = null;
+
+/**
+ * Fired when a write is given up on although the server may have committed it.
+ * `since` is the delta cursor from before it was first sent: what this client has
+ * received since then may include the write, which the rollback just undid.
+ */
+export const WRITE_UNCONFIRMED_EVENT = 'bilinear:write-unconfirmed';
+export interface WriteUnconfirmedDetail {
+  since?: string;
+}
 
 const TAB_LOCK_PREFIX = 'bilinear:queue-tab:';
 const CLAIM_LOCK = 'bilinear:queue-claim';
@@ -119,6 +146,15 @@ function inputOf(variables: Record<string, unknown>): Record<string, unknown> {
 function createdId(variables: Record<string, unknown>): string | undefined {
   const { id } = inputOf(variables);
   return variables.id === undefined && typeof id === 'string' ? id : undefined;
+}
+
+/** True when sending `tx` a second time cannot apply it twice. */
+function isRepeatable({ mutation, variables }: Transaction): boolean {
+  const field = /^\s*mutation[^{]*\{\s*(\w+)/.exec(mutation)?.[1];
+  if (!field || !REPEATABLE_MUTATIONS.has(field)) {
+    return false;
+  }
+  return field !== 'issueCreate' || createdId(variables) !== undefined;
 }
 
 /**
@@ -266,6 +302,14 @@ export class TransactionQueue {
     };
   }
 
+  /**
+   * Tell the queue where to read the delta cursor, so that a write whose outcome
+   * stays unknown can be looked up in everything received since it was sent.
+   */
+  static setCursorSource(source: (() => string) | null): void {
+    cursorSource = source;
+  }
+
   /** Register the fallback surface for permanent failures without onError. */
   static setDefaultErrorHandler(handler: NonNullable<Callbacks['onError']> | null): void {
     defaultErrorHandler = handler;
@@ -381,6 +425,9 @@ export class TransactionQueue {
     activeSession = null;
     closed = false;
     paused = false;
+    sending = null;
+    cursorSource = null;
+    onlineListenerRegistered = false;
     tabId = undefined;
     tabRegistered = null;
     watchedTabs.clear();
@@ -694,8 +741,14 @@ async function processNext(): Promise<void> {
   processing = true;
 
   const tx = queue[0];
+  if (sending?.id !== tx.id) {
+    sending = { cursor: cursorSource?.(), id: tx.id, timedOut: false };
+  }
+  const attempt = sending;
   try {
-    const result = await gql(tx.mutation, variablesToSend(tx));
+    const result = await gql(tx.mutation, variablesToSend(tx), {
+      timeoutMs: QUEUED_MUTATION_TIMEOUT_MS,
+    });
     if (result.errors?.length) {
       const firstError = result.errors[0] as {
         message: string;
@@ -772,7 +825,13 @@ async function processNext(): Promise<void> {
       return;
     }
 
-    if (isTransportFailure(error)) {
+    // No answer in time. The server may still have committed the write, so only
+    // one that can be repeated goes out again.
+    const timedOut = error.name === 'TimeoutError';
+    attempt.timedOut ||= timedOut;
+    const giveUp = timedOut && !isRepeatable(tx);
+
+    if (!giveUp && isTransportFailure(error)) {
       // Genuinely offline: never counts toward the permanent-drop budget
       // and never rolls back — the write is still valid, just undeliverable
       // right now. `retryCount` (and the persisted row) are left untouched
@@ -783,7 +842,7 @@ async function processNext(): Promise<void> {
       return;
     }
 
-    const isPermanent = error.permanent || tx.retryCount >= MAX_RETRIES;
+    const isPermanent = giveUp || error.permanent || tx.retryCount >= MAX_RETRIES;
 
     if (isPermanent) {
       finished.add(tx.id);
@@ -794,6 +853,13 @@ async function processNext(): Promise<void> {
       const cb = callbackMap.get(tx.id);
       callbackMap.delete(tx.id);
       processing = false;
+      if (attempt.timedOut && typeof window !== 'undefined') {
+        window.dispatchEvent(
+          new CustomEvent<WriteUnconfirmedDetail>(WRITE_UNCONFIRMED_EVENT, {
+            detail: { since: attempt.cursor },
+          }),
+        );
+      }
       (cb?.onError ?? defaultErrorHandler)?.(error, tx.variables);
     } else {
       tx.retryCount++;

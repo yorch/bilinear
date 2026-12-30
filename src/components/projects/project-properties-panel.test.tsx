@@ -102,3 +102,17 @@ describe('changing who can see a project through its teams', () => {
     expect(screen.getByText('projects.visibleToTeams')).toBeInTheDocument();
   });
 });
+
+describe('a failed save', () => {
+  it('keeps the name editor and the typed text', async () => {
+    await panel([]);
+    gqlMutate.mockRejectedValue(new Error('no'));
+    fireEvent.click(screen.getByRole('button', { name: 'common.edit' }));
+    const input = screen.getByRole('textbox', { name: 'projects.name' });
+    fireEvent.change(input, { target: { value: 'Zeus' } });
+    await act(async () => {
+      fireEvent.submit(input.closest('form') as HTMLFormElement);
+    });
+    expect(screen.getByRole('textbox', { name: 'projects.name' })).toHaveValue('Zeus');
+  });
+});

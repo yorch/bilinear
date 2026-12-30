@@ -137,7 +137,7 @@ export function TriageDuplicateSuggestions({
                 ) : null}
               </div>
               {s.matchedTerms.length > 0 ? (
-                <p className="truncate text-xs text-foreground-faint">
+                <p className="truncate text-xs text-muted-foreground">
                   {t('settings.triage.duplicateMatchedTerms', { terms: s.matchedTerms.join(', ') })}
                 </p>
               ) : null}
@@ -155,7 +155,7 @@ export function TriageDuplicateSuggestions({
           </li>
         ))}
       </ul>
-      <p className="mt-1.5 text-xs text-foreground-faint">
+      <p className="mt-1.5 text-xs text-muted-foreground">
         {t('settings.triage.suggestionsLanguageHint')}
       </p>
     </section>

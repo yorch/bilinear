@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RootStore } from '@/stores/root-store';
+import { useFakeAbortTimeouts } from '@/test/abort-timeout';
 import { CACHED_COLLECTIONS, COLLECTIONS_STAMP_KEY } from './db-collections';
 import { onDiscussionChange } from './discussion-events';
-import { COMMIT_WATERMARK_LAG_MS } from './sync-config';
+import { COMMIT_WATERMARK_LAG_MS, DELTA_TIMEOUT_MS } from './sync-config';
 import type { SerializedSyncAction, WsClient, WsMessage } from './ws-client';
 
 // `db` is Dexie-backed (IndexedDB) — unavailable in the node test environment,
@@ -81,6 +82,7 @@ vi.mock('./logger', () => ({
 
 // Imported after the mocks above so `sync-manager.ts` picks up the fakes.
 const { SyncManager: RealSyncManager } = await import('./sync-manager');
+const { TransactionQueue, WRITE_UNCONFIRMED_EVENT } = await import('./transaction-queue');
 
 /** Every manager a test creates, stopped afterwards so no timer outlives it. */
 const created: InstanceType<typeof RealSyncManager>[] = [];
@@ -164,6 +166,7 @@ function createFakeStores() {
       applySyncAction: vi.fn(),
       applyUpdateSyncAction: vi.fn(),
       applyValueSyncAction: vi.fn(),
+      clearForIssue: vi.fn(),
       // Real stores expose an entity pool; SyncManager reads `issueStore.pool`
       // to carry a previously-cached label set onto a bare issue payload.
       pool: new Map<string, unknown>(),
@@ -220,6 +223,7 @@ function createFakeWsClient() {
         }
       };
     }),
+    reconnectNow: vi.fn(),
   };
 }
 
@@ -709,6 +713,25 @@ describe('SyncManager', () => {
       expect(fakeDb.customFieldValues.where).toHaveBeenCalledWith('issueId');
       expect(fakeDb.issueRelations.where).toHaveBeenCalledWith('issueId');
       expect(fakeDb.issueRelations.where).toHaveBeenCalledWith('relatedIssueId');
+    });
+
+    it('takes the reminder of a hard-deleted issue along, one from the same batch included', async () => {
+      const stores = createFakeStores();
+      stores.userStore.currentUserId = 'me';
+      const manager = new SyncManager(stores, createFakeWsClient() as unknown as WsClient);
+
+      await (manager as Instance).applyActions([
+        makeAction({
+          data: { id: 'r-1', issueId: 'i-gone', userId: 'me' },
+          id: '1',
+          modelId: 'r-1',
+          modelName: 'IssueReminder',
+        }),
+        makeAction({ action: 'D', data: null, id: '2', modelId: 'i-gone', modelName: 'Issue' }),
+      ]);
+
+      expect(stores.issueReminderStore.clearForIssue).toHaveBeenCalledWith('i-gone');
+      expect(fakeTables.issueReminders.bulkPut).not.toHaveBeenCalled();
     });
 
     it("re-bootstraps when the current user's own team membership changes", async () => {
@@ -1224,6 +1247,50 @@ describe('SyncManager', () => {
       expect(manager.unconfirmed.ids.size).toBe(0);
     });
 
+    it('applies a write again when it was rolled back after the socket delivered it', async () => {
+      vi.useFakeTimers();
+      const { manager, stores } = setup();
+      const issue = (id: string, v: string) =>
+        makeAction({ data: { id: 'a', v }, id, modelId: 'a', xactId: `10${id}` });
+      await manager.applyActions([issue('1', 'before')]);
+      const since = stores.syncStore.lastSyncId;
+      // Committed, answered too late, delivered live, and covered by a delta.
+      await manager.applyLive([issue('2', 'written')]);
+      stores.syncStore.lastSyncId = '102-2';
+      const fetchMock = vi
+        .fn()
+        .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+        .mockResolvedValue(jsonResponse({ actions: [issue('2', 'written')], hasMore: false }));
+      vi.stubGlobal('fetch', fetchMock);
+
+      manager.handleWriteUnconfirmed(new CustomEvent('x', { detail: { since } }));
+      await vi.advanceTimersByTimeAsync(COMMIT_WATERMARK_LAG_MS + 100);
+      expect(applied(stores)).toEqual(['before', 'written']);
+      // A failed attempt does not forget what is owed.
+      await manager.deltaSync();
+      expect(fetchMock.mock.calls.map(c => cursorParam(c[0]))).toEqual([since, since]);
+      expect(applied(stores)).toEqual(['before', 'written', 'written']);
+
+      await manager.deltaSync();
+      expect(cursorParam(fetchMock.mock.lastCall?.[0])).toBe('102-2');
+    });
+
+    it('hears from the queue about unconfirmed writes, and lends it the cursor', async () => {
+      const target = new EventTarget();
+      vi.stubGlobal('window', target);
+      const setCursorSource = vi.spyOn(TransactionQueue, 'setCursorSource');
+      const { manager, stores } = setup();
+      manager.loadFromIndexedDB = async () => true;
+      manager.deltaSync = async () => {};
+      await manager.start({ orgId: 'org-1', userId: 'me' });
+
+      stores.syncStore.lastSyncId = '7-1';
+      expect(setCursorSource.mock.lastCall?.[0]?.()).toBe('7-1');
+      target.dispatchEvent(new CustomEvent(WRITE_UNCONFIRMED_EVENT, { detail: { since: '5-1' } }));
+      target.dispatchEvent(new CustomEvent(WRITE_UNCONFIRMED_EVENT, { detail: {} }));
+      expect(manager.replay).toEqual({ from: '5-1' });
+    });
+
     it('ignores a push that trails the delta which already covered it', async () => {
       const { manager, stores } = setup();
       stores.syncStore.lastSyncId = '1002-2';
@@ -1325,6 +1392,37 @@ describe('SyncManager', () => {
       await run;
 
       expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+
+    it('recovers from a delta request that is never answered', async () => {
+      vi.useFakeTimers();
+      useFakeAbortTimeouts();
+      const { manager } = setup();
+      const fetchMock = vi
+        .fn()
+        .mockImplementationOnce(
+          (_url: string, init: RequestInit) =>
+            new Promise((_, reject) => {
+              init.signal?.addEventListener('abort', () => reject(init.signal?.reason));
+            }),
+        )
+        .mockResolvedValue(jsonResponse({ actions: [], hasMore: false }));
+      vi.stubGlobal('fetch', fetchMock);
+
+      void manager.deltaSync();
+      await vi.advanceTimersByTimeAsync(DELTA_TIMEOUT_MS);
+      vi.mocked(AbortSignal.timeout).mockRestore();
+      expect(manager.isDeltaSyncing).toBe(false);
+      await manager.deltaSync();
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+
+    it('wakes the socket when the browser is back online', () => {
+      const wsClient = createFakeWsClient();
+      const manager = new SyncManager(createFakeStores(), wsClient as unknown as WsClient);
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({ actions: [] })));
+      (manager as Instance).handleOnline();
+      expect(wsClient.reconnectNow).toHaveBeenCalledTimes(1);
     });
 
     it('keeps the cached data on screen and retries when the server is failing', async () => {

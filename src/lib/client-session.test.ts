@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { useFakeAbortTimeouts } from '@/test/abort-timeout';
 import {
   __resetClientSession,
   beginClientSession,
@@ -9,6 +10,7 @@ import {
   onSessionLoss,
 } from './client-session';
 import { gql } from './graphql';
+import { SESSION_REQUEST_TIMEOUT_MS } from './sync-config';
 
 const me = { orgId: 'org-1', userId: 'me' };
 const json = (status: number, body: unknown = {}) => ({
@@ -174,6 +176,71 @@ describe('session renewal', () => {
 
     expect(calls.at(-1)).toBe('/api/auth/session');
     expect(location.assign).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('requests that are never answered', () => {
+  const hang = (url: string, init?: RequestInit) => {
+    calls.push(url);
+    return new Promise((_, reject) => {
+      init?.signal?.addEventListener('abort', () => reject(init.signal?.reason));
+    });
+  };
+  beforeEach(() => {
+    vi.useFakeTimers();
+    useFakeAbortTimeouts();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('gives up on a renewal, so that other tabs get the lock', async () => {
+    beginClientSession(me);
+    let isLocked = false;
+    vi.stubGlobal('navigator', {
+      locks: {
+        request: async (_name: string, run: () => Promise<unknown>) => {
+          isLocked = true;
+          try {
+            return await run();
+          } finally {
+            isLocked = false;
+          }
+        },
+      },
+    });
+    responses['/a'] = [json(401)];
+    const answer = vi.mocked(fetch).getMockImplementation() as unknown as typeof hang;
+    vi.mocked(fetch).mockImplementation(((url: string, init?: RequestInit) =>
+      url === '/api/auth/refresh' ? hang(url, init) : answer(url)) as never);
+
+    const request = fetchWithSession('/a');
+    await vi.advanceTimersByTimeAsync(SESSION_REQUEST_TIMEOUT_MS - 1);
+    expect(isLocked).toBe(true);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(isLocked).toBe(false);
+    expect((await request).status).toBe(401);
+    expect(getClientSession()).toEqual(me);
+  });
+
+  it('gives up on a WebSocket ticket', async () => {
+    vi.mocked(fetch).mockImplementation(hang as never);
+    const failed = expect(fetchWsTicket()).rejects.toThrow('timed out');
+    await vi.advanceTimersByTimeAsync(SESSION_REQUEST_TIMEOUT_MS);
+    await failed;
+  });
+
+  it('limits a GraphQL request only when asked to', async () => {
+    vi.mocked(fetch).mockImplementation(hang as never);
+    const settled = vi.fn();
+    void gql('mutation { summarize }').finally(settled);
+    const failed = expect(gql('mutation { rename }', {}, { timeoutMs: 1_000 })).rejects.toThrow(
+      'timed out',
+    );
+    await vi.advanceTimersByTimeAsync(3_600_000);
+    await failed;
+    expect(settled).not.toHaveBeenCalled();
   });
 });
 

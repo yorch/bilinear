@@ -46,6 +46,27 @@ describe('signOut', () => {
     expect(db.pendingTransactions.clear).not.toHaveBeenCalled();
   });
 
+  it('forgets which issues were opened, also in lists from older versions', async () => {
+    const stored = new Map([
+      ['bilinear:acme:me:recent-issues', '[]'],
+      ['bilinear:acme:recent-issues', '[{"title":"classified"}]'],
+      ['bilinear:queue-write:1', '{}'],
+    ]);
+    vi.stubGlobal(
+      'localStorage',
+      new Proxy(
+        { removeItem: (key: string) => stored.delete(key) },
+        {
+          getOwnPropertyDescriptor: () => ({ configurable: true, enumerable: true }),
+          ownKeys: () => ['removeItem', ...stored.keys()],
+        },
+      ),
+    );
+    beginClientSession(me);
+    await signOut();
+    expect([...stored.keys()]).toEqual(['bilinear:queue-write:1']);
+  });
+
   it('fails with everything intact when the cookies are still there', async () => {
     beginClientSession(me);
     cookieStatus = 500;

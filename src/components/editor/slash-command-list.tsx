@@ -1,12 +1,15 @@
 'use client';
 
-import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
+import { forwardRef, useEffect, useId, useImperativeHandle, useRef, useState } from 'react';
 import { useTranslations } from '@/hooks/use-translations';
 import { cn } from '@/lib/utils';
 import { type SlashCommandItem, slashItemDescription, slashItemTitle } from './slash-commands';
+import { useEditorActiveOption } from './suggestion-popup';
 
 interface SlashCommandListProps {
   command: (item: SlashCommandItem) => void;
+  /** The editor that keeps focus while the list is open. */
+  editorDom?: Element;
   items: SlashCommandItem[];
 }
 
@@ -15,10 +18,13 @@ export interface SlashCommandListHandle {
 }
 
 export const SlashCommandList = forwardRef<SlashCommandListHandle, SlashCommandListProps>(
-  function SlashCommandList({ items, command }, ref) {
+  function SlashCommandList({ items, command, editorDom }, ref) {
     const t = useTranslations();
     const [selectedIndex, setSelectedIndex] = useState(0);
     const listRef = useRef<HTMLDivElement>(null);
+    const listboxId = useId();
+    const active = items[selectedIndex];
+    useEditorActiveOption(editorDom, listboxId, active && `${listboxId}-${active.id}`);
 
     // biome-ignore lint/correctness/useExhaustiveDependencies: items triggers reset
     useEffect(() => {
@@ -67,6 +73,7 @@ export const SlashCommandList = forwardRef<SlashCommandListHandle, SlashCommandL
       <div
         aria-label={t('editor.slashMenu.label')}
         className="slash-popup max-h-72 w-64 overflow-y-auto rounded-md border border-border bg-card py-1 shadow-e2"
+        id={listboxId}
         ref={listRef}
         role="listbox"
       >
@@ -80,6 +87,7 @@ export const SlashCommandList = forwardRef<SlashCommandListHandle, SlashCommandL
                   ? 'bg-brand-subtle text-brand-subtle-foreground'
                   : 'text-foreground-secondary hover:bg-accent',
               )}
+              id={`${listboxId}-${item.id}`}
               onMouseDown={e => {
                 e.preventDefault();
                 command(item);

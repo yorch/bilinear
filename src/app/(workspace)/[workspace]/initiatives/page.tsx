@@ -378,6 +378,7 @@ const InitiativesPage = observer(function InitiativesPage() {
   const { canWriteContent } = useOrgRole();
   const [creating, setCreating] = useState(false);
   const [name, setName] = useState('');
+  const [submitting, setSubmitting] = useState(false);
   const [view, setView] = useState<'active' | 'archived'>('active');
 
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -395,16 +396,23 @@ const InitiativesPage = observer(function InitiativesPage() {
   })).filter(g => g.items.length > 0);
 
   const handleCreate = async () => {
-    if (!name.trim()) {
+    if (!name.trim() || submitting) {
       return;
     }
-    const res = await gql(INITIATIVE_CREATE_MUTATION, { input: { name: name.trim() } });
-    if (res.errors?.length) {
+    setSubmitting(true);
+    try {
+      const res = await gql(INITIATIVE_CREATE_MUTATION, { input: { name: name.trim() } });
+      if (res.errors?.length) {
+        toast.error(t('initiatives.page.createFailed'));
+      } else {
+        toast.success(t('initiatives.page.createdSuccess'));
+        setName('');
+        setCreating(false);
+      }
+    } catch {
       toast.error(t('initiatives.page.createFailed'));
-    } else {
-      toast.success(t('initiatives.page.createdSuccess'));
-      setName('');
-      setCreating(false);
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -460,24 +468,31 @@ const InitiativesPage = observer(function InitiativesPage() {
 
         {creating && canWriteContent && view === 'active' ? (
           <Toolbar>
-            <Input
-              className="flex-1"
-              onChange={e => setName(e.target.value)}
-              onKeyDown={e => {
-                if (e.key === 'Enter') {
-                  handleCreate();
-                } else if (e.key === 'Escape') {
-                  setCreating(false);
-                  setName('');
-                }
+            <form
+              className="flex flex-1 items-center gap-2"
+              onSubmit={e => {
+                e.preventDefault();
+                void handleCreate();
               }}
-              placeholder={t('initiatives.page.namePlaceholder')}
-              ref={inputRef}
-              value={name}
-            />
-            <Button onClick={handleCreate} size="sm" type="button">
-              {t('common.create')}
-            </Button>
+            >
+              <Input
+                aria-label={t('initiatives.page.namePlaceholder')}
+                className="flex-1"
+                onChange={e => setName(e.target.value)}
+                onKeyDown={e => {
+                  if (e.key === 'Escape') {
+                    setCreating(false);
+                    setName('');
+                  }
+                }}
+                placeholder={t('initiatives.page.namePlaceholder')}
+                ref={inputRef}
+                value={name}
+              />
+              <Button disabled={submitting} size="sm" type="submit">
+                {t('common.create')}
+              </Button>
+            </form>
           </Toolbar>
         ) : null}
 

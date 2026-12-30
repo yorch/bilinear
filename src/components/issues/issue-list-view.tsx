@@ -144,6 +144,10 @@ export function IssueListView({
   }
   const sharedTeamId = teamId ?? (checkedTeamIds.size === 1 ? [...checkedTeamIds][0] : undefined);
   const mixedTeams = !teamId && checkedTeamIds.size > 1;
+  // "Remove label" must offer what the selection carries, whatever its scope.
+  const checkedLabelIds = issues
+    .filter(issue => checkedIds.has(issue.id))
+    .flatMap(issue => issue.labels.map(l => l.id));
 
   const groups = buildGroups(issues, groupBy, { cycles, projects, states, t, users });
   const drawnIds = drawnIdsOf(groups, collapsedGroups, groupBy === 'none');
@@ -403,6 +407,7 @@ export function IssueListView({
 
       {onBulkUpdate && checkedIds.size > 0 && (
         <BulkActionBar
+          appliedLabelIds={checkedLabelIds}
           count={checkedIds.size}
           estimationType={estimationType}
           labels={labels}

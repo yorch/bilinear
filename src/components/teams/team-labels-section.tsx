@@ -16,6 +16,7 @@ import { useOrgRole } from '@/hooks/use-org-role';
 import { useTranslations } from '@/hooks/use-translations';
 import type { DBIssueLabel } from '@/lib/db';
 import { gqlMutate } from '@/lib/graphql';
+import { labelsForTeam } from '@/lib/labels';
 import { toast } from '@/lib/toast';
 import { cn, getErrorMessage, TOUCH_TARGET } from '@/lib/utils';
 import { useStore } from '@/providers/store-provider';
@@ -57,16 +58,7 @@ function defaultLabelColor(): string {
   return resolveCssVar('--entity-swatch-1') ?? 'var(--entity-swatch-1)';
 }
 
-/**
- * Labels are organization-scoped rows with an optional `teamId`. A team's
- * settings page manages the labels that apply to its issues: its own plus the
- * workspace-wide ones (`teamId === null`), which the label picker also offers.
- */
-export function labelsForTeam(labels: readonly DBIssueLabel[], teamId: string): DBIssueLabel[] {
-  return labels
-    .filter(l => !l.archivedAt && (l.teamId === teamId || l.teamId == null))
-    .sort((a, b) => a.name.localeCompare(b.name));
-}
+export { labelsForTeam };
 
 export const TeamLabelsSection = observer(function TeamLabelsSection({
   teamId,

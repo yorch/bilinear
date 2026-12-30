@@ -15,6 +15,7 @@ import { useFormatters } from '@/hooks/use-formatters';
 import { useOrigin } from '@/hooks/use-origin';
 import { useRetryableFetch } from '@/hooks/use-retryable-fetch';
 import { useTranslations } from '@/hooks/use-translations';
+import { copyToClipboard } from '@/lib/clipboard';
 import { gqlMutate, gqlQuery, isPermissionError } from '@/lib/graphql';
 import { toast } from '@/lib/toast';
 import { getErrorMessage } from '@/lib/utils';
@@ -256,8 +257,11 @@ const IntegrationsSettingsPage = observer(function IntegrationsSettingsPage() {
   }
 
   function copyUrl(value: string) {
-    void navigator.clipboard.writeText(value);
-    toast.success(t('settings.integrations.copied'));
+    void copyToClipboard(value).then(ok =>
+      ok
+        ? toast.success(t('settings.integrations.copied'))
+        : toast.error(t('issueDetail.properties.copyFailed')),
+    );
   }
 
   const webhookUrl = `${appUrl}/api/integrations/github/webhook?org=${orgKey}`;

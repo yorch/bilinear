@@ -4,7 +4,7 @@ import { ArrowLeft, Info, Trash2 } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CustomFieldsSection } from '@/components/custom-fields/custom-fields-section';
 import { IssueTemplatesSection } from '@/components/issues/issue-templates-section';
 import { ConfirmDialog } from '@/components/shared/confirm-dialog';
@@ -27,8 +27,9 @@ import {
 } from '@/components/teams/team-settings-cards';
 import {
   type EstimationType,
-  readTeamExtras,
+  mergeDraft,
   type TeamNumberField,
+  teamFormValues,
   validateTeamNumbers,
 } from '@/components/teams/team-settings-helpers';
 import { TeamWorkflowSection } from '@/components/teams/team-workflow-section';
@@ -243,42 +244,8 @@ const TeamSettingsPage = observer(function TeamSettingsPage() {
 
   const otherTeams = teamStore.all.filter(t => t.id !== team?.id && !t.archivedAt);
 
-  // Seed the draft from the store row. Also what "Discard" does.
-  const resetForm = useCallback(() => {
-    if (!team) {
-      return;
-    }
-    setName(team.name);
-    setDescription(team.description ?? '');
-    setIsPrivate(team.private ?? false);
-    setParentId(team.parentId ?? '');
-    setTriageEnabled(team.triageEnabled);
-    setIcon(team.icon ?? '');
-    setColor(team.color ?? '');
-    setTimezone(team.timezone || 'UTC');
-    setEstimationType((team.issueEstimationType as EstimationType) || 'notUsed');
-    setCyclesEnabled(team.cyclesEnabled);
-    const extras = readTeamExtras(team);
-    setCycleDuration(String(extras.cycleDuration));
-    setCycleStartDay(extras.cycleStartDay);
-    setCycleCooldownTime(String(extras.cycleCooldownTime));
-    setAutoClosePeriod(extras.autoClosePeriod === null ? '' : String(extras.autoClosePeriod));
-    setAutoArchivePeriod(extras.autoArchivePeriod === null ? '' : String(extras.autoArchivePeriod));
-    setAutoCloseChildIssues(extras.autoCloseChildIssues);
-    setAutoCloseParentIssues(extras.autoCloseParentIssues);
-    setDefaultIssueStateId(extras.defaultIssueStateId ?? '');
-    setNumberErrors({});
-    setSaveError('');
-  }, [team]);
-
-  // Sync form when team loads from (or changes in) the store
-  useEffect(() => {
-    resetForm();
-  }, [resetForm]);
-
-  // The same fields as a comparable snapshot, so the page knows whether there
-  // is anything unsaved to offer Save / Discard for.
-  const draftSnapshot = JSON.stringify([
+  // The fields in `teamFormValues` order.
+  const draft = [
     name,
     description,
     isPrivate,
@@ -297,34 +264,61 @@ const TeamSettingsPage = observer(function TeamSettingsPage() {
     autoCloseChildIssues,
     autoCloseParentIssues,
     defaultIssueStateId,
-  ]);
-  const savedSnapshot = useMemo(() => {
-    if (!team) {
-      return '';
+  ] as const;
+  type FormValues = ReturnType<typeof teamFormValues>;
+  const draftRef = useRef(draft as FormValues);
+  draftRef.current = draft as FormValues;
+  const seededRef = useRef<{ teamId: string; values: FormValues } | null>(null);
+  const savedValues = useMemo(() => (team ? teamFormValues(team) : null), [team]);
+
+  const applyDraft = useCallback((values: FormValues) => {
+    draftRef.current = values;
+    setName(values[0]);
+    setDescription(values[1]);
+    setIsPrivate(values[2]);
+    setParentId(values[3]);
+    setTriageEnabled(values[4]);
+    setIcon(values[5]);
+    setColor(values[6]);
+    setTimezone(values[7]);
+    setEstimationType(values[8]);
+    setCyclesEnabled(values[9]);
+    setCycleDuration(values[10]);
+    setCycleStartDay(values[11]);
+    setCycleCooldownTime(values[12]);
+    setAutoClosePeriod(values[13]);
+    setAutoArchivePeriod(values[14]);
+    setAutoCloseChildIssues(values[15]);
+    setAutoCloseParentIssues(values[16]);
+    setDefaultIssueStateId(values[17]);
+  }, []);
+
+  // Sync the form when the team loads from, or changes in, the store. A remote
+  // edit must not wipe what the admin has typed but not saved.
+  const id = team?.id;
+  useEffect(() => {
+    if (!id || !savedValues) {
+      return;
     }
-    const extras = readTeamExtras(team);
-    return JSON.stringify([
-      team.name,
-      team.description ?? '',
-      team.private ?? false,
-      team.parentId ?? '',
-      team.triageEnabled,
-      team.icon ?? '',
-      team.color ?? '',
-      team.timezone || 'UTC',
-      (team.issueEstimationType as EstimationType) || 'notUsed',
-      team.cyclesEnabled,
-      String(extras.cycleDuration),
-      extras.cycleStartDay,
-      String(extras.cycleCooldownTime),
-      extras.autoClosePeriod === null ? '' : String(extras.autoClosePeriod),
-      extras.autoArchivePeriod === null ? '' : String(extras.autoArchivePeriod),
-      extras.autoCloseChildIssues,
-      extras.autoCloseParentIssues,
-      extras.defaultIssueStateId ?? '',
-    ]);
-  }, [team]);
-  const dirty = !!team && draftSnapshot !== savedSnapshot;
+    const seeded = seededRef.current?.teamId === id ? seededRef.current.values : null;
+    if (!seeded) {
+      setNumberErrors({});
+      setSaveError('');
+    }
+    applyDraft(mergeDraft(draftRef.current, seeded, savedValues));
+    seededRef.current = { teamId: id, values: savedValues };
+  }, [id, savedValues, applyDraft]);
+
+  // What "Discard" does.
+  const resetForm = () => {
+    if (savedValues) {
+      applyDraft(savedValues);
+      setNumberErrors({});
+      setSaveError('');
+    }
+  };
+
+  const dirty = !!savedValues && JSON.stringify(draft) !== JSON.stringify(savedValues);
 
   const { leave, leaving, stay } = useUnsavedChangesGuard(dirty);
 
@@ -435,6 +429,12 @@ const TeamSettingsPage = observer(function TeamSettingsPage() {
       const updated = (result.data?.teamUpdate as { team?: typeof team })?.team;
       if (updated) {
         teamStore.applySyncAction('U', updated.id, updated);
+        // The server normalises what it stores (trimming, empty to null), so
+        // the saved draft is replaced rather than merged.
+        const stored = teamStore.findById(updated.id);
+        if (stored) {
+          applyDraft(teamFormValues(stored));
+        }
       }
       toast.success(t('settings.team.settingsSaved'));
       if (enablingCycles) {
@@ -467,6 +467,7 @@ const TeamSettingsPage = observer(function TeamSettingsPage() {
     defaultIssueStateId,
     saving,
     teamStore,
+    applyDraft,
     t,
   ]);
 

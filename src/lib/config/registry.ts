@@ -193,6 +193,20 @@ export const SETTINGS: readonly SettingDefinition[] = [
     visibleTo: 'platform-admin',
   }),
 
+  defineSetting({
+    // Delivered and failed deliveries older than this are deleted.
+    bounds: { max: 365, min: 1 },
+    default: 30,
+    editableBy: 'platform-admin',
+    env: { mode: 'default', name: 'WEBHOOK_DELIVERY_RETENTION_DAYS' },
+    key: 'webhook.deliveryRetentionDays',
+    labelKey: 'config.webhook.deliveryRetentionDays',
+    scopes: ['platform'],
+    storage: 'db',
+    type: 'int',
+    visibleTo: 'platform-admin',
+  }),
+
   // ── Invites ───────────────────────────────────────────────────────────────
   defineSetting({
     bounds: { max: 90, min: 1 },

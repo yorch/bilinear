@@ -391,3 +391,39 @@ describe('IssueDetailContent outside the team', () => {
     expect(container.querySelector('textarea')).toBeNull();
   });
 });
+
+describe('IssueDetailContent title editing', () => {
+  const view = (title: string, onUpdate: () => void) => (
+    <IssueDetailContent
+      issue={{ ...(issue as object), title } as never}
+      labels={[]}
+      layout="page"
+      onUpdate={onUpdate}
+      states={[{ id: 's1', type: 'started' } as never]}
+      users={[]}
+    />
+  );
+  const field = () =>
+    screen.getByRole('textbox', { name: 'issueDetail.createModal.titlePlaceholder' });
+
+  it('does not write an untouched title back over a rename that arrived meanwhile', () => {
+    const onUpdate = vi.fn();
+    const { rerender, unmount } = render(view('Title', onUpdate));
+    fireEvent.click(screen.getByRole('button', { name: 'Title' }));
+    fireEvent.focus(field());
+    rerender(view('Renamed elsewhere', onUpdate));
+    fireEvent.blur(field());
+    unmount();
+    expect(onUpdate).not.toHaveBeenCalled();
+  });
+
+  it('saves a title the user typed', () => {
+    const onUpdate = vi.fn();
+    render(view('Title', onUpdate));
+    fireEvent.click(screen.getByRole('button', { name: 'Title' }));
+    fireEvent.focus(field());
+    fireEvent.change(field(), { target: { value: 'Mine' } });
+    fireEvent.blur(field());
+    expect(onUpdate).toHaveBeenCalledWith('i1', { title: 'Mine' });
+  });
+});

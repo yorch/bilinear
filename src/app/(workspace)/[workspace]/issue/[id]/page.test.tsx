@@ -4,11 +4,12 @@ import { GqlError } from '@/lib/graphql';
 import { RootStore } from '@/stores/root-store';
 import IssueDetailPage from './page';
 
-const route = vi.hoisted(() => ({ id: '' }));
+const route = vi.hoisted(() => ({ id: '', query: '' }));
+const push = vi.hoisted(() => vi.fn());
 vi.mock('next/navigation', () => ({
   useParams: () => ({ id: route.id, workspace: 'acme' }),
-  useRouter: () => ({ push: () => {} }),
-  useSearchParams: () => new URLSearchParams(),
+  useRouter: () => ({ push }),
+  useSearchParams: () => new URLSearchParams(route.query),
 }));
 const holder = vi.hoisted(() => ({}) as { store: RootStore });
 vi.mock('@/providers/store-provider', () => ({ useStore: () => holder.store }));
@@ -56,6 +57,8 @@ async function open(id: string) {
 beforeEach(() => {
   holder.store = new RootStore();
   gqlMutate.mockReset();
+  push.mockReset();
+  route.query = '';
 });
 
 describe('/issue/[id]', () => {
@@ -78,6 +81,17 @@ describe('/issue/[id]', () => {
     expect(screen.getByText(row.title)).toBeTruthy();
     // Stored under its own id, not under what the link said.
     expect([...holder.store.issueStore.pool.keys()]).toEqual([ID]);
+  });
+
+  it.each([
+    ['/acme/my-issues', '/acme/my-issues'],
+    ['/acme/..//evil.example', '/acme'],
+  ])('goes back to %s as %s', async (from, to) => {
+    holder.store.issueStore.upsertMany([{ ...row, labelIds: [] }]);
+    route.query = new URLSearchParams({ from, fromLabel: 'Back' }).toString();
+    await open(ID);
+    act(() => screen.getAllByRole('button')[0]?.click());
+    expect(push).toHaveBeenCalledWith(to);
   });
 
   it('still says so when there is no such issue', async () => {

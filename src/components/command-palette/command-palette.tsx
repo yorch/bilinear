@@ -29,6 +29,7 @@ import { ACCENT_DEFINITIONS, type AccentDefinition } from '@/lib/accent';
 import type { DBIssue } from '@/lib/db';
 import { IDENTIFIER_RE } from '@/lib/identifiers';
 import { buildIssueHref } from '@/lib/issue-nav';
+import { pickableLabels } from '@/lib/labels';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 import { useAccent } from '@/providers/accent-provider';
@@ -753,7 +754,7 @@ const SubMenuList = observer(function SubMenuList({
   } else if (subMenu.type === 'setLabel') {
     const issue = issueStore.findById(subMenu.issueId);
     if (issue) {
-      subItems = labelStore.all.map(l => ({
+      subItems = pickableLabels(labelStore.all, [issue.teamId], issue.labelIds ?? []).map(l => ({
         current: (issue.labelIds ?? []).includes(l.id),
         id: l.id,
         label: l.name,

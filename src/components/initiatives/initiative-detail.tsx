@@ -65,7 +65,7 @@ export const InitiativeDetail = observer(function InitiativeDetail({
     );
   }
 
-  const rowClass = 'grid grid-cols-3 items-center gap-2 py-1.5';
+  const rowClass = 'grid grid-cols-1 items-center gap-1 py-1.5 sm:grid-cols-3 sm:gap-2';
   const labelClass = 'text-xs text-muted-foreground';
   const owner = initiative.ownerId ? userStore.findById(initiative.ownerId) : null;
   const parentOptions = [
@@ -141,7 +141,7 @@ export const InitiativeDetail = observer(function InitiativeDetail({
             <SectionCard className="mt-6" title={t('initiatives.detail.properties')}>
               <div className={rowClass}>
                 <span className={labelClass}>{t('initiatives.detail.status')}</span>
-                <div className="col-span-2">
+                <div className="sm:col-span-2">
                   <SimpleSelect
                     ariaLabel={t('initiatives.detail.status')}
                     onChange={status => void update(initiative.id, { status })}
@@ -153,13 +153,13 @@ export const InitiativeDetail = observer(function InitiativeDetail({
               </div>
               <div className={rowClass}>
                 <span className={labelClass}>{t('initiatives.health.title')}</span>
-                <div className="col-span-2">
+                <div className="sm:col-span-2">
                   <InitiativeHealthBadge initiativeId={initiative.id} showReasons />
                 </div>
               </div>
               <div className={rowClass}>
                 <span className={labelClass}>{t('initiatives.detail.owner')}</span>
-                <div className="col-span-2 flex items-center gap-1">
+                <div className="sm:col-span-2 flex items-center gap-1">
                   <AssigneeSelect
                     onChange={ownerId => void update(initiative.id, { ownerId })}
                     users={toIssueUsers(userStore.all.filter(u => u.active))}
@@ -172,7 +172,7 @@ export const InitiativeDetail = observer(function InitiativeDetail({
               </div>
               <div className={rowClass}>
                 <span className={labelClass}>{t('initiatives.detail.targetDate')}</span>
-                <div className="col-span-2">
+                <div className="sm:col-span-2">
                   <DueDatePicker
                     label={t('properties.dueDate.setDate')}
                     onChange={targetDate => void update(initiative.id, { targetDate })}
@@ -182,7 +182,7 @@ export const InitiativeDetail = observer(function InitiativeDetail({
               </div>
               <div className={rowClass}>
                 <span className={labelClass}>{t('initiatives.detail.parent')}</span>
-                <div className="col-span-2">
+                <div className="sm:col-span-2">
                   <SimpleSelect
                     ariaLabel={t('initiatives.detail.parent')}
                     onChange={parentId =>

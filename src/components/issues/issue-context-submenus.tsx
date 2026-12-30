@@ -1,8 +1,8 @@
 'use client';
 
-import { RefreshCw } from 'lucide-react';
+import { Check, RefreshCw } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
-import { useRef, useState } from 'react';
+import { type ReactNode, useRef, useState } from 'react';
 import { SCALE_OPTIONS } from '@/components/properties/estimate-picker';
 import { POPOVER_ITEM_CLASS } from '@/components/ui/select-popover';
 import { useFormatters } from '@/hooks/use-formatters';
@@ -24,7 +24,35 @@ interface PanelProps {
   onUpdate: (patch: Record<string, unknown>) => void;
 }
 
-const CURRENT = 'bg-accent/50';
+/**
+ * A submenu row that shows which value the issue has: a check mark, and
+ * `aria-checked` for a screen reader. `multiple` for values that toggle (labels).
+ */
+export function MenuChoice({
+  checked,
+  children,
+  multiple,
+  onClick,
+}: {
+  checked: boolean;
+  children: ReactNode;
+  multiple?: boolean;
+  onClick: () => void;
+}) {
+  return (
+    // biome-ignore lint/a11y/useAriaPropsSupportedByRole: both roles it can take support aria-checked
+    <button
+      aria-checked={checked}
+      className={cn(POPOVER_ITEM_CLASS, checked && 'bg-accent/50')}
+      onClick={onClick}
+      role={multiple ? 'menuitemcheckbox' : 'menuitemradio'}
+      type="button"
+    >
+      {children}
+      {checked && <Check aria-hidden="true" className="ml-auto h-3.5 w-3.5 shrink-0" />}
+    </button>
+  );
+}
 
 export const ProjectPanel = observer(function ProjectPanel({
   issue,
@@ -43,23 +71,23 @@ export const ProjectPanel = observer(function ProjectPanel({
             onUpdate({ projectId: null, projectMilestoneId: null });
             onClose();
           }}
+          role="menuitem"
           type="button"
         >
           {t('properties.project.removeFromProject')}
         </button>
       )}
       {projectStore.all.map(p => (
-        <button
-          className={cn(POPOVER_ITEM_CLASS, p.id === issue.projectId && CURRENT)}
+        <MenuChoice
+          checked={p.id === issue.projectId}
           key={p.id}
           onClick={() => {
             onUpdate({ projectId: p.id, projectMilestoneId: null });
             onClose();
           }}
-          type="button"
         >
           <span className="truncate">{p.name}</span>
-        </button>
+        </MenuChoice>
       ))}
     </>
   );
@@ -79,27 +107,27 @@ export const CyclePanel = observer(function CyclePanel({ issue, onClose, onUpdat
             onUpdate({ cycleId: null });
             onClose();
           }}
+          role="menuitem"
           type="button"
         >
           {t('properties.cycle.removeFromCycle')}
         </button>
       )}
       {cycles.map(c => (
-        <button
-          className={cn(POPOVER_ITEM_CLASS, c.id === issue.cycleId && CURRENT)}
+        <MenuChoice
+          checked={c.id === issue.cycleId}
           key={c.id}
           onClick={() => {
             onUpdate({ cycleId: c.id });
             onClose();
           }}
-          type="button"
         >
           <RefreshCw className="h-3 w-3 shrink-0 text-muted-foreground" />
           <span className="min-w-0 flex-1 truncate text-left">{getCycleDisplayName(c, t)}</span>
           <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
             {formatCycleRange(c, formatDate)}
           </span>
-        </button>
+        </MenuChoice>
       ))}
     </>
   );
@@ -168,20 +196,19 @@ export function DueDatePanel({ issue, onClose, onUpdate }: PanelProps) {
   return (
     <>
       {getDueDatePresets().map(preset => (
-        <button
-          className={cn(POPOVER_ITEM_CLASS, issue.dueDate?.slice(0, 10) === preset.date && CURRENT)}
+        <MenuChoice
+          checked={issue.dueDate?.slice(0, 10) === preset.date}
           key={preset.key}
           onClick={() => {
             onUpdate({ dueDate: preset.date });
             onClose();
           }}
-          type="button"
         >
           <span className="flex-1 text-left">{t(PRESET_LABEL[preset.key])}</span>
           <span className="font-mono text-xs text-muted-foreground">
             {formatDueDate(preset.date)}
           </span>
-        </button>
+        </MenuChoice>
       ))}
       <MenuDateField
         initialValue={issue.dueDate?.slice(0, 10)}
@@ -198,6 +225,7 @@ export function DueDatePanel({ issue, onClose, onUpdate }: PanelProps) {
             onUpdate({ dueDate: null });
             onClose();
           }}
+          role="menuitem"
           type="button"
         >
           {t('properties.dueDate.clearDate')}
@@ -218,28 +246,26 @@ export const EstimatePanel = observer(function EstimatePanel({
   const scale = SCALE_OPTIONS[estimationType] ?? [];
   return (
     <>
-      <button
-        className={cn(POPOVER_ITEM_CLASS, issue.estimate == null && CURRENT)}
+      <MenuChoice
+        checked={issue.estimate == null}
         onClick={() => {
           onUpdate({ estimate: null });
           onClose();
         }}
-        type="button"
       >
         {t('properties.estimate.noEstimate')}
-      </button>
+      </MenuChoice>
       {scale.map(opt => (
-        <button
-          className={cn(POPOVER_ITEM_CLASS, issue.estimate === opt.value && CURRENT)}
+        <MenuChoice
+          checked={issue.estimate === opt.value}
           key={opt.value}
           onClick={() => {
             onUpdate({ estimate: opt.value });
             onClose();
           }}
-          type="button"
         >
           {opt.label}
-        </button>
+        </MenuChoice>
       ))}
     </>
   );
@@ -261,6 +287,7 @@ export const TeamPanel = observer(function TeamPanel({ issue, onClose, onUpdate 
             onUpdate({ teamId: team.id });
             onClose();
           }}
+          role="menuitem"
           type="button"
         >
           <span className="shrink-0 font-mono text-xs text-muted-foreground">{team.key}</span>
@@ -322,6 +349,7 @@ export const IssueSearchPanel = observer(function IssueSearchPanel({
               onSelect(issue);
               onClose();
             }}
+            role="menuitem"
             type="button"
           >
             <span className="shrink-0 font-mono text-xs text-muted-foreground">

@@ -642,6 +642,7 @@
     "usingDefault": "Predeterminado",
     "webhook": {
       "autoDisableAfter": "Desactivar tras fallos consecutivos",
+      "deliveryRetentionDays": "Conservar el historial de entregas de webhooks (días)",
       "maxAttempts": "Intentos de entrega de webhook",
       "requestTimeoutMs": "Tiempo de espera del webhook (ms)"
     }
@@ -764,6 +765,7 @@
       "archived": "Ciclo archivado",
       "archiveError": "No se pudo archivar el ciclo",
       "archiveTitle": "Archivar ciclo",
+      "back": "Volver a los ciclos",
       "clickToEditDates": "Haz clic para editar las fechas",
       "clickToEditDescription": "Haz clic para editar la descripción",
       "clickToEditName": "Haz clic para editar el nombre",
@@ -1997,7 +1999,8 @@
     "estimate": {
       "noEstimate": "Sin estimación",
       "set": "Definir",
-      "setEstimate": "Definir estimación"
+      "setEstimate": "Definir estimación",
+      "value": "Estimación"
     },
     "label": {
       "createFailed": "No se pudo crear la etiqueta",
@@ -2183,6 +2186,7 @@
           "updated": "Regla de automatización actualizada"
         },
         "github": {
+          "disconnected": "GitHub desconectado",
           "webhook_secret_revealed": "Secreto del webhook de GitHub mostrado",
           "webhook_secret_rotated": "Secreto del webhook de GitHub rotado"
         },
@@ -2209,9 +2213,16 @@
           "role_changed": "Rol de miembro cambiado"
         },
         "organization": {
+          "ai_settings_updated": "Funciones de IA activadas o desactivadas",
+          "exported": "Datos del espacio de trabajo exportados",
           "updated": "Espacio de trabajo actualizado"
         },
-        "project": {},
+        "project": {
+          "roadmap_visibility_changed": "Visibilidad del proyecto en la hoja de ruta cambiada"
+        },
+        "roadmap": {
+          "updated": "Hoja de ruta pública actualizada"
+        },
         "saml": {
           "configured": "SAML configurado",
           "disabled": "SAML desactivado",
@@ -2225,14 +2236,23 @@
           "token_revoked": "Token SCIM revocado",
           "user_deprovisioned": "Usuario eliminado por SCIM",
           "user_provisioned": "Usuario añadido por SCIM",
+          "user_staged": "Usuario inactivo enviado por SCIM",
           "user_updated": "Usuario renombrado por SCIM"
         },
         "settings": {
           "config_changed": "Configuración cambiada"
         },
+        "slack": {
+          "default_team_changed": "Equipo predeterminado de Slack cambiado",
+          "disconnected": "Slack desconectado"
+        },
         "team": {
           "created": "Equipo creado",
-          "deleted": "Equipo eliminado"
+          "deleted": "Equipo eliminado",
+          "member_added": "Miembro añadido al equipo",
+          "member_removed": "Miembro quitado del equipo",
+          "member_role_changed": "Rol de miembro del equipo cambiado",
+          "updated": "Equipo actualizado"
         },
         "webhook": {
           "archived": "Webhook archivado",
@@ -2297,8 +2317,12 @@
         "Organization": "Espacio de trabajo",
         "OrganizationInvite": "Invitación",
         "OrganizationMember": "Miembro",
+        "Project": "Proyecto",
+        "PublicRoadmap": "Hoja de ruta pública",
         "Setting": "Ajuste",
+        "SlackIntegration": "Integración de Slack",
         "Team": "Equipo",
+        "TeamMembership": "Miembro del equipo",
         "User": "Usuario",
         "Webhook": "Webhook"
       },
@@ -3012,6 +3036,7 @@
       "inviteReplaced": "Nueva invitación enviada a {email}. El enlace anterior ya no funciona.",
       "inviteResend": "Enviar de nuevo",
       "inviteRevoke": "Revocar",
+      "inviteRevokeConfirm": "¿Revocar la invitación de {email}? El enlace que recibió dejará de funcionar.",
       "inviteRevoked": "Invitación revocada",
       "inviteRevokeFailed": "No se pudo revocar la invitación",
       "inviteSend": "Enviar invitación",
@@ -3155,7 +3180,6 @@
     "roleGuest": "Invitado",
     "roleMember": "Miembro",
     "searchMembersToAdd": "Buscar miembros para agregar…",
-    "yes": "Sí",
     "you": "tú"
   },
   "theme": {

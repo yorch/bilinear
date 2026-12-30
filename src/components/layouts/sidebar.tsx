@@ -389,21 +389,10 @@ const SidebarTeamsSection = observer(function SidebarTeamsSection({
   const bootstrapping = syncStore.status === 'idle' || syncStore.status === 'bootstrapping';
 
   // Computed in render, not memoized: a rename, re-parent or archive replaces a
-  // pool entry without changing the pool's size. `teamStore.all` is already a
+  // pool entry without changing the pool's size. `teamStore.tree` is already a
   // MobX computed, so the observer re-renders on every one of those.
-  const allTeams = teamStore.all;
-  const childTeamsByParent = allTeams.reduce<Record<string, typeof allTeams>>((acc, t) => {
-    if (t.parentId) {
-      if (!acc[t.parentId]) {
-        acc[t.parentId] = [];
-      }
-      acc[t.parentId].push(t);
-    }
-    return acc;
-  }, {});
-  const teams = allTeams
-    .filter(t => !t.parentId)
-    .flatMap(t => [t, ...(childTeamsByParent[t.id] ?? [])]);
+  const teamRows = teamStore.tree;
+  const teams = teamRows.map(row => row.team);
 
   /**
    * Which teams show their sub-links.
@@ -477,8 +466,8 @@ const SidebarTeamsSection = observer(function SidebarTeamsSection({
                   </button>
                 </li>
               ) : (
-                teams.map(team => {
-                  const isChild = !!team.parentId;
+                teamRows.map(({ depth, team }) => {
+                  const isChild = depth > 0;
                   const href = `${base}/team/${team.key}`;
                   const cyclesHref = `${href}/cycles`;
                   const backlogHref = `${href}/backlog`;
@@ -507,7 +496,14 @@ const SidebarTeamsSection = observer(function SidebarTeamsSection({
                   const isAnalyticsActive = pathname.startsWith(analyticsHref);
                   const expanded = isExpanded(team.key);
                   return (
-                    <li className={cn('flex flex-col gap-0.5', isChild && 'ml-3')} key={team.id}>
+                    <li
+                      className={cn(
+                        'flex flex-col gap-0.5',
+                        depth === 1 && 'ml-3',
+                        depth > 1 && 'ml-6',
+                      )}
+                      key={team.id}
+                    >
                       <div className="flex items-center gap-0.5">
                         <button
                           aria-expanded={expanded}

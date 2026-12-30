@@ -106,6 +106,21 @@ describe('Sidebar teams', () => {
     expect(screen.queryByRole('link', { name: /Engineering/ })).toBeNull();
   });
 
+  it('keeps a sub-team when its parent goes away', async () => {
+    signInAs('member');
+    act(() => {
+      storeHolder.current.teamStore.upsertMany([
+        { ...team, id: 't2', key: 'WEB', name: 'Web', parentId: 't1' },
+      ]);
+    });
+    await act(async () => {
+      render(<Sidebar workspaceKey="acme" />);
+    });
+    act(() => storeHolder.current.teamStore.applySyncAction('D', 't1', null));
+    expect(screen.queryByRole('link', { name: /Engineering/ })).toBeNull();
+    expect(screen.getByRole('link', { name: /Web/ })).toBeInTheDocument();
+  });
+
   it('offers "New team" to admins only', async () => {
     signInAs('member');
     await act(async () => {

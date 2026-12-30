@@ -126,6 +126,45 @@ export function readTeamExtras(team: DBTeam | null | undefined): TeamExtras {
   };
 }
 
+/** The team settings form's fields as stored, in the order the page drafts them. */
+export function teamFormValues(team: DBTeam) {
+  const extras = readTeamExtras(team);
+  return [
+    team.name,
+    team.description ?? '',
+    team.private ?? false,
+    team.parentId ?? '',
+    team.triageEnabled,
+    team.icon ?? '',
+    team.color ?? '',
+    team.timezone || 'UTC',
+    (team.issueEstimationType as EstimationType) || 'notUsed',
+    team.cyclesEnabled,
+    String(extras.cycleDuration),
+    extras.cycleStartDay,
+    String(extras.cycleCooldownTime),
+    extras.autoClosePeriod === null ? '' : String(extras.autoClosePeriod),
+    extras.autoArchivePeriod === null ? '' : String(extras.autoArchivePeriod),
+    extras.autoCloseChildIssues,
+    extras.autoCloseParentIssues,
+    extras.defaultIssueStateId ?? '',
+  ] as const;
+}
+
+/**
+ * The draft to show when the stored team changes under an open form. A field
+ * still equal to what it was seeded with follows the store; an edited one keeps
+ * the edit. With nothing seeded (first load, another team) the store wins.
+ */
+export function mergeDraft<T extends readonly unknown[]>(draft: T, seeded: T | null, saved: T): T {
+  if (!seeded) {
+    return saved;
+  }
+  return draft.map((value, i) =>
+    value === seeded[i] ? saved[i] : value,
+  ) as readonly unknown[] as T;
+}
+
 /**
  * Parse a whole number and check it against an inclusive range. Empty input
  * is `null` (unset); anything else outside the range or non-integer is

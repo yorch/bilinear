@@ -21,6 +21,7 @@ import { useOrigin } from '@/hooks/use-origin';
 import { useRetryOnRoleChange } from '@/hooks/use-retry-on-role-change';
 import { useRetryableFetch } from '@/hooks/use-retryable-fetch';
 import { useTranslations } from '@/hooks/use-translations';
+import { copyToClipboard } from '@/lib/clipboard';
 import { gqlMutate, gqlQuery, isGqlErrorCode } from '@/lib/graphql';
 import {
   parseSsoReference,
@@ -451,9 +452,12 @@ const SecuritySettingsPage = observer(function SecuritySettingsPage() {
     }
   }
 
-  function copyToClipboard(value: string, label: string) {
-    void navigator.clipboard.writeText(value);
-    toast.success(t('settings.security.copiedToClipboard', { label }));
+  function copyValue(value: string, label: string) {
+    void copyToClipboard(value).then(ok =>
+      ok
+        ? toast.success(t('settings.security.copiedToClipboard', { label }))
+        : toast.error(t('issueDetail.properties.copyFailed')),
+    );
   }
 
   return (
@@ -494,9 +498,7 @@ const SecuritySettingsPage = observer(function SecuritySettingsPage() {
             </p>
             <ReadOnlyField
               label={t('settings.security.scimBaseUrlHint')}
-              onCopy={() =>
-                copyToClipboard(`${appUrl}/api/scim/v2`, t('settings.security.scimBaseUrl'))
-              }
+              onCopy={() => copyValue(`${appUrl}/api/scim/v2`, t('settings.security.scimBaseUrl'))}
               value={`${appUrl}/api/scim/v2`}
             />
           </div>
@@ -569,7 +571,7 @@ const SecuritySettingsPage = observer(function SecuritySettingsPage() {
                           TOUCH_TARGET,
                         )}
                         onClick={() =>
-                          copyToClipboard(scimNewPlaintext, t('settings.security.scimTokenLabel'))
+                          copyValue(scimNewPlaintext, t('settings.security.scimTokenLabel'))
                         }
                         title={t('settings.security.copyToken')}
                         type="button"
@@ -652,14 +654,12 @@ const SecuritySettingsPage = observer(function SecuritySettingsPage() {
                 <div className="space-y-2">
                   <ReadOnlyField
                     label={t('settings.security.spEntityIdLabel')}
-                    onCopy={() =>
-                      copyToClipboard(spEntityId, t('settings.security.metadataUrlLabel'))
-                    }
+                    onCopy={() => copyValue(spEntityId, t('settings.security.metadataUrlLabel'))}
                     value={metadataUrl}
                   />
                   <ReadOnlyField
                     label={t('settings.security.acsUrlLabel')}
-                    onCopy={() => copyToClipboard(acsUrl, t('settings.security.acsUrlShortLabel'))}
+                    onCopy={() => copyValue(acsUrl, t('settings.security.acsUrlShortLabel'))}
                     value={acsUrl}
                   />
                 </div>
@@ -820,7 +820,11 @@ const SecuritySettingsPage = observer(function SecuritySettingsPage() {
                     <>
                       {canTest && (
                         <Button asChild variant="outline">
-                          <a href={ssoTestStartPath(orgKey)} rel="noreferrer" target="_blank">
+                          <a
+                            href={ssoTestStartPath(orgKey)}
+                            rel="noopener noreferrer"
+                            target="_blank"
+                          >
                             <ExternalLink className="h-3.5 w-3.5" />
                             {t('settings.security.testSso')}
                           </a>

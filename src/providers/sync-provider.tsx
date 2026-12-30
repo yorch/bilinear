@@ -14,6 +14,7 @@ import { clearCommentDrafts } from '@/lib/comment-drafts';
 import { reportRejectedCreate, toIssueDraft } from '@/lib/issue-draft';
 import { describeIssueWriteError } from '@/lib/issue-write-error';
 import { createClientLogger } from '@/lib/logger';
+import { clearRecentIssues } from '@/lib/recent-issues';
 import { SyncManager } from '@/lib/sync-manager';
 import { toast } from '@/lib/toast';
 import { TransactionQueue } from '@/lib/transaction-queue';
@@ -104,6 +105,7 @@ export const SyncProvider = observer(function SyncProvider({
       }
       TransactionQueue.clearActiveSession();
       clearCommentDrafts();
+      clearRecentIssues();
       store.clearSession();
     });
 

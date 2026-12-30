@@ -15,6 +15,8 @@ const estimation = vi.hoisted(() => ({ type: 'notUsed' }));
 const archive = vi.hoisted(() => vi.fn());
 const update = vi.hoisted(() => vi.fn());
 const copy = vi.hoisted(() => vi.fn());
+const mayWrite = vi.hoisted(() => vi.fn(() => true));
+vi.mock('@/hooks/use-issue-write-guard', () => ({ useIssueWriteGuard: () => mayWrite }));
 vi.mock('@/hooks/use-issue-update', () => ({ useIssueUpdate: () => update }));
 vi.mock('@/hooks/use-issue-shortcuts', () => ({ copyIdentifier: copy }));
 vi.mock('@/hooks/use-issue-removal', () => ({
@@ -283,4 +285,17 @@ describe('useIssueListPage immediate hotkeys', () => {
     fireEvent.keyDown(window, { ctrlKey: true, key: '.' });
     expect(copy.mock.calls[0]?.[0]).toBe('ENG-1');
   });
+});
+
+describe('useIssueListPage bulk archive and delete', () => {
+  it.each(['handleArchiveMany', 'handleDeleteMany'] as const)(
+    '%s writes nothing when the write guard refuses',
+    name => {
+      mayWrite.mockReturnValueOnce(false);
+      const { result } = setup();
+      // The store and queue mocks have no write methods, so a write would throw.
+      expect(() => act(() => result.current[name](['a']))).not.toThrow();
+      expect(mayWrite).toHaveBeenLastCalledWith(['a']);
+    },
+  );
 });

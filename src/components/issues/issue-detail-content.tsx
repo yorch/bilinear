@@ -10,6 +10,7 @@ import { CustomFieldsEditor } from '@/components/custom-fields/custom-fields-edi
 import type { EditorChange } from '@/components/editor/tiptap-editor';
 import { TipTapEditor } from '@/components/editor/tiptap-editor.lazy';
 import { useUnsyncedBase } from '@/components/editor/use-unsynced-base';
+import { useSeededField } from '@/components/initiatives/use-seeded-field';
 import { useReadIssueNotifications } from '@/components/notifications/use-read-issue-notifications';
 import { AssigneeSelect } from '@/components/properties/assignee-select';
 import { CycleSelect } from '@/components/properties/cycle-select';
@@ -28,9 +29,11 @@ import { useFormatters } from '@/hooks/use-formatters';
 import { useLeavePage } from '@/hooks/use-leave-page';
 import { useOrgRole } from '@/hooks/use-org-role';
 import { useTranslations } from '@/hooks/use-translations';
+import { copyToClipboard } from '@/lib/clipboard';
 import { collectDescendantIds } from '@/lib/issue-hierarchy';
 import { buildIssueHref } from '@/lib/issue-nav';
 import { getBranchName } from '@/lib/issue-utils';
+import { pickableLabels } from '@/lib/labels';
 import { MAX_RICH_TEXT_LENGTH } from '@/lib/rich-text-limit';
 import { toast } from '@/lib/toast';
 import { cn, TOUCH_TARGET } from '@/lib/utils';
@@ -116,7 +119,9 @@ export const IssueDetailContent = observer(function IssueDetailContent({
   const estimationType = teamStore.findById(issue.teamId)?.issueEstimationType ?? 'notUsed';
 
   const [editingTitle, setEditingTitle] = useState(false);
-  const [titleDraft, setTitleDraft] = useState('');
+  // Saves only what was typed: an untouched field must not write its stale seed
+  // back over a collaborator's rename.
+  const titleField = useSeededField(issue.title);
   const [editingDesc, setEditingDesc] = useState(false);
   const [descDraft, setDescDraft] = useState('');
   // The user changed `descDraft` and it has not been saved.
@@ -136,32 +141,28 @@ export const IssueDetailContent = observer(function IssueDetailContent({
   // issue (e.g. a collaborator's edit arriving over WS).
   const prevIssueIdRef = useRef<string | null>(null);
 
-  // Reset title/description drafts when switching issues, and refresh
-  // whichever draft the user ISN'T actively editing when the same issue's
-  // title/description changes underneath us (e.g. a collaborator's edit).
+  // Reset the description draft when switching issues, and refresh it while the
+  // user ISN'T editing when the same issue's description changes underneath us
+  // (e.g. a collaborator's edit). The title follows `useSeededField`.
   // Two failure modes this balances:
   //  - Resetting on every render of the `issue` object (rebuilt on every
   //    pool change since callers pass a literal / observer() re-renders on
   //    any store change) would wipe in-progress typing on every unrelated
   //    property change — the original bug, fixed by keying off `issue.id`.
   //  - But keying ONLY off `issue.id` means a collaborator's incoming
-  //    title/description change while the panel stays open on the same
-  //    issue never refreshes the draft: clicking to edit later shows a
-  //    stale value, and blurring can stomp the collaborator's change right
-  //    back (`saveTitle`/`saveDesc` compare the stale draft against
-  //    `issue.title`/`issue.description` and "helpfully" re-save it).
-  // Switching issues (by id) always resets both drafts and collapses the
+  //    description change while the panel stays open on the same issue never
+  //    refreshes the draft: clicking to edit later shows a stale value, and
+  //    blurring can stomp the collaborator's change right back.
+  // Switching issues (by id) always resets the drafts and collapses the
   // description editor, regardless of any in-flight edit for the issue
   // being left, so the collab provider remounts for the new document room.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: intentionally excludes editingTitle — see comment above; only its freshest value at the moment id/title/description change matters, not a re-run when it toggles on its own
+  // biome-ignore lint/correctness/useExhaustiveDependencies: keyed off the issue's id and description only
   useEffect(() => {
     const switchedIssue = prevIssueIdRef.current !== issue.id;
     prevIssueIdRef.current = issue.id;
 
-    if (switchedIssue || !editingTitle) {
-      setTitleDraft(issue.title);
-    }
     if (switchedIssue) {
+      titleField.reset();
       setEditingTitle(false);
       // Collapse the description editor when switching issues so the collab
       // provider is remounted for the correct document room.
@@ -175,7 +176,7 @@ export const IssueDetailContent = observer(function IssueDetailContent({
     if (switchedIssue || !descDirtyRef.current) {
       setDescDraft(issue.description ?? '');
     }
-  }, [issue.id, issue.title, issue.description]);
+  }, [issue.id, issue.description]);
 
   const assignee = users.find(u => u.id === issue.assigneeId);
   const isPage = layout === 'page';
@@ -186,18 +187,20 @@ export const IssueDetailContent = observer(function IssueDetailContent({
   const branchName = storeRow?.branchName ?? getBranchName(issue.identifier, issue.title);
 
   const copyBranchName = () => {
-    navigator.clipboard
-      .writeText(branchName)
-      .then(() => {
-        setBranchCopied(true);
-        setTimeout(() => setBranchCopied(false), 1500);
-      })
-      .catch(() => toast.error(t('issueDetail.properties.copyFailed')));
+    void copyToClipboard(branchName).then(ok => {
+      if (!ok) {
+        toast.error(t('issueDetail.properties.copyFailed'));
+        return;
+      }
+      setBranchCopied(true);
+      setTimeout(() => setBranchCopied(false), 1500);
+    });
   };
 
   const saveTitle = () => {
-    if (titleDraft.trim() && titleDraft.trim() !== issue.title) {
-      onUpdate(issue.id, { title: titleDraft.trim() });
+    const next = titleField.value.trim();
+    if (titleField.finish() && next && next !== issue.title) {
+      onUpdate(issue.id, { title: next });
     }
     setEditingTitle(false);
   };
@@ -283,7 +286,11 @@ export const IssueDetailContent = observer(function IssueDetailContent({
         isPage ? 'text-2xl' : 'text-xl',
       )}
       onBlur={saveTitle}
-      onChange={e => setTitleDraft(e.target.value.replace(/\s*\n+\s*/g, ' '))}
+      onChange={e => {
+        e.target.value = e.target.value.replace(/\s*\n+\s*/g, ' ');
+        titleField.inputProps.onChange(e);
+      }}
+      onFocus={titleField.inputProps.onFocus}
       onKeyDown={e => {
         if (e.key === 'Enter' && !e.shiftKey) {
           e.preventDefault();
@@ -292,13 +299,14 @@ export const IssueDetailContent = observer(function IssueDetailContent({
         if (e.key === 'Escape') {
           e.preventDefault();
           e.stopPropagation();
-          setTitleDraft(issue.title);
+          titleField.reset();
+          titleField.finish();
           setEditingTitle(false);
         }
       }}
       ref={titleRef}
       rows={1}
-      value={titleDraft}
+      value={titleField.value}
     />
   ) : (
     <button
@@ -448,7 +456,11 @@ export const IssueDetailContent = observer(function IssueDetailContent({
         <div className="flex min-w-0 flex-wrap items-center gap-1">
           <LabelSelect
             forceOpen={openProperty === 'label'}
-            labels={labels}
+            labels={pickableLabels(
+              labels,
+              [issue.teamId],
+              issue.labels.map(l => l.id),
+            )}
             onChange={labelIds => onUpdate(issue.id, { labelIds })}
             onClose={closeOpened}
             showNames

@@ -1,146 +1,103 @@
 import { act, renderHook } from '@testing-library/react';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { runInAction } from 'mobx';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { clearRecentIssues } from '@/lib/recent-issues';
+import { RootStore } from '@/stores/root-store';
+
+const { holder } = vi.hoisted(() => ({ holder: {} as { store: RootStore } }));
+vi.mock('@/providers/store-provider', () => ({ useStore: () => holder.store }));
+
 import { useRecentItems } from './use-recent-items';
 
-function makeItem(
-  id: string,
-  overrides: Partial<{ identifier: string; teamKey: string; title: string }> = {},
-) {
-  return {
-    id,
-    identifier: overrides.identifier ?? `ENG-${id}`,
-    teamKey: overrides.teamKey ?? 'ENG',
-    title: overrides.title ?? `Issue ${id}`,
-  };
+const issue = (id: string) => ({
+  id,
+  identifier: `ENG-${id}`,
+  teamKey: 'ENG',
+  title: `Issue ${id}`,
+});
+const ids = (items: { id: string }[]) => items.map(i => i.id);
+const signInAs = (userId: string | null) =>
+  runInAction(() => {
+    holder.store.userStore.currentUserId = userId;
+  });
+
+function open(workspace: string, ...opened: string[]) {
+  const { result } = renderHook(() => useRecentItems(workspace));
+  for (const id of opened) {
+    act(() => result.current.addRecent(issue(id)));
+  }
+  return result;
 }
 
 describe('useRecentItems', () => {
   beforeEach(() => {
     localStorage.clear();
+    holder.store = new RootStore();
+    signInAs('ana');
   });
 
   it('starts empty when nothing is in storage', () => {
-    const { result } = renderHook(() => useRecentItems());
+    expect(open('acme').current.items).toEqual([]);
+  });
+
+  it('stores ids and times, and no text of the issue', () => {
+    open('acme', '1');
+    const stored = JSON.parse(localStorage.getItem('bilinear:acme:ana:recent-issues') ?? '');
+    expect(stored).toEqual([{ id: '1', visitedAt: expect.any(Number) }]);
+  });
+
+  it('lists the most recent first, each once, at most five', () => {
+    expect(ids(open('acme', '1', '2', '3', '1').current.items)).toEqual(['1', '3', '2']);
+    expect(ids(open('acme', '4', '5', '6').current.items)).toEqual(['6', '5', '4', '1', '3']);
+  });
+
+  it('shows what was opened from another component, and after a reload', () => {
+    const palette = open('acme');
+    open('acme', '1');
+    expect(ids(palette.current.items)).toEqual(['1']);
+    expect(ids(open('acme').current.items)).toEqual(['1']);
+  });
+
+  it('keeps workspaces apart, also when switching between them', () => {
+    open('beta', 'b');
+    const { rerender, result } = renderHook(({ workspace }) => useRecentItems(workspace), {
+      initialProps: { workspace: 'acme' },
+    });
+    act(() => result.current.addRecent(issue('a')));
+    expect(ids(result.current.items)).toEqual(['a']);
+    rerender({ workspace: 'beta' });
+    expect(ids(result.current.items)).toEqual(['b']);
+    rerender({ workspace: 'acme' });
+    expect(ids(result.current.items)).toEqual(['a']);
+  });
+
+  it('keeps users apart, and has no list before the user is known', () => {
+    open('acme', '1');
+    signInAs('bob');
+    expect(open('acme').current.items).toEqual([]);
+    signInAs(null);
+    expect(open('acme', '2').current.items).toEqual([]);
+    signInAs('ana');
+    expect(ids(open('acme').current.items)).toEqual(['1']);
+  });
+
+  it('empties when the lists are cleared', () => {
+    const result = open('acme', '1');
+    act(() => clearRecentIssues());
     expect(result.current.items).toEqual([]);
+    expect(localStorage).toHaveLength(0);
   });
 
-  it('adds an item and persists it to localStorage', () => {
-    const { result } = renderHook(() => useRecentItems('acme'));
-
-    act(() => {
-      result.current.addRecent(makeItem('1'));
-    });
-
-    expect(result.current.items).toHaveLength(1);
-    expect(result.current.items[0]?.id).toBe('1');
-
-    const raw = localStorage.getItem('bilinear:acme:recent-issues');
-    expect(raw).toBeTruthy();
-    const parsed = JSON.parse(raw ?? '[]');
-    expect(parsed).toHaveLength(1);
-    expect(parsed[0].id).toBe('1');
+  it('drops the lists of older versions, which held titles', () => {
+    localStorage.setItem('bilinear:acme:recent-issues', '[{"title":"classified"}]');
+    localStorage.setItem('bilinear:recent-issues', '[]');
+    localStorage.setItem('bilinear:acme:bob:recent-issues', '[]');
+    open('acme');
+    expect(Object.keys(localStorage)).toEqual(['bilinear:acme:bob:recent-issues']);
   });
 
-  it('prepends new items, most recent first', () => {
-    const { result } = renderHook(() => useRecentItems('acme'));
-
-    act(() => {
-      result.current.addRecent(makeItem('1'));
-    });
-    act(() => {
-      result.current.addRecent(makeItem('2'));
-    });
-
-    expect(result.current.items.map(i => i.id)).toEqual(['2', '1']);
-  });
-
-  it('dedups: re-adding an existing id moves it to the front instead of duplicating', () => {
-    const { result } = renderHook(() => useRecentItems('acme'));
-
-    act(() => {
-      result.current.addRecent(makeItem('1'));
-      result.current.addRecent(makeItem('2'));
-      result.current.addRecent(makeItem('3'));
-    });
-    act(() => {
-      result.current.addRecent(makeItem('1', { title: 'Updated title' }));
-    });
-
-    expect(result.current.items.map(i => i.id)).toEqual(['1', '3', '2']);
-    expect(result.current.items).toHaveLength(3);
-    expect(result.current.items[0]?.title).toBe('Updated title');
-  });
-
-  it('caps the list at the 5 most recent items', () => {
-    const { result } = renderHook(() => useRecentItems('acme'));
-
-    act(() => {
-      for (const id of ['1', '2', '3', '4', '5', '6']) {
-        result.current.addRecent(makeItem(id));
-      }
-    });
-
-    expect(result.current.items).toHaveLength(5);
-    // The oldest ('1') should have been dropped, most recent ('6') kept first.
-    expect(result.current.items.map(i => i.id)).toEqual(['6', '5', '4', '3', '2']);
-  });
-
-  it('loads existing items from localStorage on mount', () => {
-    const existing = [makeItem('1'), makeItem('2')].map(i => ({ ...i, visitedAt: Date.now() }));
-    localStorage.setItem('bilinear:acme:recent-issues', JSON.stringify(existing));
-
-    const { result } = renderHook(() => useRecentItems('acme'));
-
-    expect(result.current.items.map(i => i.id)).toEqual(['1', '2']);
-  });
-
-  it('scopes storage independently per workspaceKey', () => {
-    const acme = renderHook(() => useRecentItems('acme'));
-    const beta = renderHook(() => useRecentItems('beta'));
-
-    act(() => {
-      acme.result.current.addRecent(makeItem('acme-1'));
-    });
-    act(() => {
-      beta.result.current.addRecent(makeItem('beta-1'));
-    });
-
-    expect(localStorage.getItem('bilinear:acme:recent-issues')).toContain('acme-1');
-    expect(localStorage.getItem('bilinear:beta:recent-issues')).toContain('beta-1');
-    expect(localStorage.getItem('bilinear:acme:recent-issues')).not.toContain('beta-1');
-  });
-
-  it('reloads the list when workspaceKey changes on an existing hook instance', () => {
-    localStorage.setItem(
-      'bilinear:beta:recent-issues',
-      JSON.stringify([{ ...makeItem('beta-item'), visitedAt: Date.now() }]),
-    );
-
-    const { result, rerender } = renderHook(({ key }) => useRecentItems(key), {
-      initialProps: { key: 'acme' as string | undefined },
-    });
-
-    act(() => {
-      result.current.addRecent(makeItem('acme-item'));
-    });
-    expect(result.current.items.map(i => i.id)).toEqual(['acme-item']);
-
-    rerender({ key: 'beta' });
-
-    expect(result.current.items.map(i => i.id)).toEqual(['beta-item']);
-    // Switching workspaces must not have clobbered acme's storage.
-    const acmeRaw = localStorage.getItem('bilinear:acme:recent-issues');
-    expect(acmeRaw).toContain('acme-item');
-  });
-
-  it('falls back to the unscoped key when no workspaceKey is given', () => {
-    const { result } = renderHook(() => useRecentItems());
-
-    act(() => {
-      result.current.addRecent(makeItem('1'));
-    });
-
-    const raw = localStorage.getItem('bilinear:recent-issues');
-    expect(raw).toContain('"id":"1"');
+  it('survives a value it cannot read', () => {
+    localStorage.setItem('bilinear:acme:ana:recent-issues', '{nope');
+    expect(open('acme').current.items).toEqual([]);
   });
 });

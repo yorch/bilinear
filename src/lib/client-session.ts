@@ -11,6 +11,7 @@
 import { loginRedirectPath } from '@/lib/deep-link';
 import { createClientLogger } from '@/lib/logger';
 import { ACCOUNT_SUSPENDED, suspendedLoginPath } from '@/lib/session-renewal';
+import { SESSION_REQUEST_TIMEOUT_MS } from '@/lib/sync-config';
 
 const log = createClientLogger('ClientSession');
 
@@ -165,7 +166,12 @@ function settle(renewed: { orgId: string | null; userId: string }): RefreshOutco
 async function rotate(): Promise<
   { orgId: string | null; userId: string } | { refused: true; reason?: string }
 > {
-  const res = await fetch('/api/auth/refresh', { credentials: 'include', method: 'POST' });
+  // Bounded because the other tabs wait for this one's lock.
+  const res = await fetch('/api/auth/refresh', {
+    credentials: 'include',
+    method: 'POST',
+    signal: AbortSignal.timeout(SESSION_REQUEST_TIMEOUT_MS),
+  });
   if (res.status === 401) {
     const body = (await res.json().catch(() => null)) as { reason?: string } | null;
     return { reason: body?.reason, refused: true };
@@ -245,16 +251,30 @@ export async function withSessionRetry<T>(
   }
   const second = await send();
   if (isRejected(second) && active) {
-    await fetch('/api/auth/session', { method: 'DELETE' }).catch(() => undefined);
+    await fetch('/api/auth/session', {
+      method: 'DELETE',
+      signal: AbortSignal.timeout(SESSION_REQUEST_TIMEOUT_MS),
+    }).catch(() => undefined);
     loseSession('expired');
   }
   return second;
 }
 
-/** `fetch` for the session-authenticated REST endpoints. */
-export function fetchWithSession(url: string): Promise<Response> {
+/**
+ * `fetch` for the session-authenticated REST endpoints. Each attempt, reading the
+ * body included, rejects after `timeoutMs`.
+ */
+export function fetchWithSession(
+  url: string,
+  timeoutMs = SESSION_REQUEST_TIMEOUT_MS,
+): Promise<Response> {
   return withSessionRetry(
-    () => fetch(url, { credentials: 'include', method: 'GET' }),
+    () =>
+      fetch(url, {
+        credentials: 'include',
+        method: 'GET',
+        signal: AbortSignal.timeout(timeoutMs),
+      }),
     res => res.status === 401,
   );
 }

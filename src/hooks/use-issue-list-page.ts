@@ -10,6 +10,7 @@ import { useHotkeys } from '@/hooks/use-hotkeys';
 import { ISSUE_DELETE_MUTATION, useIssueRemoval } from '@/hooks/use-issue-removal';
 import { copyIdentifier } from '@/hooks/use-issue-shortcuts';
 import { useIssueUpdate } from '@/hooks/use-issue-update';
+import { useIssueWriteGuard } from '@/hooks/use-issue-write-guard';
 import { useTranslations } from '@/hooks/use-translations';
 import { ISSUE_ARCHIVE_MUTATION } from '@/lib/graphql-queries';
 import { toIssueDetail } from '@/lib/issue-mappers';
@@ -120,6 +121,7 @@ export function useIssueListPage({
 
   const { issueStore, labelStore, teamStore, userStore } = useStore();
   const updateIssue = useIssueUpdate();
+  const mayWrite = useIssueWriteGuard();
   const txQueue = useMemo(() => new TransactionQueue(), []);
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -245,7 +247,7 @@ export function useIssueListPage({
   /** Archive several issues with ONE undo toast instead of one per row. */
   const handleArchiveMany = useCallback(
     (ids: string[]) => {
-      if (ids.length === 0) {
+      if (ids.length === 0 || !mayWrite(ids)) {
         return;
       }
       const archivedAt = new Date().toISOString();
@@ -276,7 +278,7 @@ export function useIssueListPage({
       }
       setSelectedId(prev => (prev && ids.includes(prev) ? null : prev));
     },
-    [issueStore, txQueue, t, handleUnarchive],
+    [issueStore, mayWrite, txQueue, t, handleUnarchive],
   );
 
   /**
@@ -286,7 +288,7 @@ export function useIssueListPage({
    */
   const handleDeleteMany = useCallback(
     (ids: string[]) => {
-      if (ids.length === 0) {
+      if (ids.length === 0 || !mayWrite(ids)) {
         return;
       }
       for (const id of ids) {
@@ -310,7 +312,7 @@ export function useIssueListPage({
       }
       toast.success(t('issues.deletedManyToast', { count: ids.length }));
     },
-    [issueStore, txQueue, t, handleDeleted],
+    [issueStore, mayWrite, txQueue, t, handleDeleted],
   );
 
   // ── Keyboard shortcuts ─────────────────────────────────────────────────────

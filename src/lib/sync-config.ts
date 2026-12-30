@@ -82,6 +82,24 @@ export const WS_PONG_TIMEOUT_MS = WS_PING_INTERVAL_MS * 2 + 5_000;
 export const WS_HEARTBEAT_CLIENT_TIMEOUT_MS = 75_000;
 
 /**
+ * How long the client waits for each kind of request, body included. Without a
+ * limit, a request that is never answered (a dropped connection, a stalled
+ * proxy) holds up everything queued behind it until the page is reloaded.
+ */
+/** WebSocket ticket and session renewal: small, and other work waits for them. */
+export const SESSION_REQUEST_TIMEOUT_MS = 15_000;
+/** One page of `/api/sync/delta`. */
+export const DELTA_TIMEOUT_MS = 30_000;
+/** The whole workspace, possibly over a slow connection. */
+export const BOOTSTRAP_TIMEOUT_MS = 120_000;
+/**
+ * One queued write. Long, because giving up does not undo what the server may
+ * still commit: only a write that is safe to repeat is sent again, and any other
+ * is rolled back until a delta sync shows whether it happened.
+ */
+export const QUEUED_MUTATION_TIMEOUT_MS = 60_000;
+
+/**
  * How long `sync_actions` rows are retained. The table is append-only and
  * grows without bound otherwise — every mutation in the workspace writes one.
  *

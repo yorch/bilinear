@@ -236,8 +236,8 @@ export const CreateIssueModal = observer(function CreateIssueModal({
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      // Alt+C — open template selector
-      if (e.altKey && e.key === 'c') {
+      // Alt+C — open template selector. `code`, because Option+C types "ç" on macOS.
+      if (e.altKey && e.code === 'KeyC') {
         e.preventDefault();
         setTemplateOpen(true);
       }

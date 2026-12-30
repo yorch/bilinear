@@ -145,13 +145,8 @@ export function CreateTeamModal({ open, onClose, onSubmit }: CreateTeamModalProp
                 {t('teams.identifierHint', { key: key || 'ENG' })}
               </span>
             </label>
-            <input
-              className={cn(
-                'rounded-md border border-input bg-transparent px-3 py-1.5 font-mono text-sm text-foreground placeholder:text-muted-foreground outline-none',
-                keyError
-                  ? 'border-danger focus:ring-1 focus:ring-danger'
-                  : 'border-border focus:border-brand focus:ring-1 focus:ring-brand',
-              )}
+            <Input
+              className={cn('font-mono', keyError && 'border-danger focus:border-danger')}
               id="team-key"
               onChange={e => handleKeyChange(e.target.value)}
               placeholder="ENG"

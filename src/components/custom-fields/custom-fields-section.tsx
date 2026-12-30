@@ -6,6 +6,7 @@ import { useState } from 'react';
 import { FIELD_TYPE_LABEL_KEYS } from '@/components/custom-fields/field-types';
 import { NumberFormatPicker } from '@/components/custom-fields/number-format-picker';
 import { ConfirmDialog } from '@/components/shared/confirm-dialog';
+import { Input } from '@/components/ui/input';
 import { SimpleSelect } from '@/components/ui/select';
 import { useTranslations } from '@/hooks/use-translations';
 import {
@@ -371,8 +372,7 @@ function CustomFieldForm({
           <label className="text-xs font-medium text-muted-foreground" htmlFor="cf-name">
             {t('customFields.name')}
           </label>
-          <input
-            className="rounded-md border border-border bg-card px-2.5 py-1.5 text-sm"
+          <Input
             id="cf-name"
             onChange={e => setName(e.target.value)}
             placeholder={t('customFields.namePlaceholder')}
@@ -397,12 +397,7 @@ function CustomFieldForm({
         <label className="text-xs font-medium text-muted-foreground" htmlFor="cf-desc">
           {t('customFields.descriptionOptional')}
         </label>
-        <input
-          className="rounded-md border border-border bg-card px-2.5 py-1.5 text-sm"
-          id="cf-desc"
-          onChange={e => setDescription(e.target.value)}
-          value={description}
-        />
+        <Input id="cf-desc" onChange={e => setDescription(e.target.value)} value={description} />
       </div>
 
       {needsOptions && (
@@ -410,14 +405,16 @@ function CustomFieldForm({
           <p className="text-xs font-medium text-muted-foreground">{t('customFields.options')}</p>
           {options.map(opt => (
             <div className="flex items-center gap-2" key={opt.key}>
-              <input
-                className="w-24 rounded-md border border-border bg-card px-2 py-1 text-xs"
+              <Input
+                aria-label={t('customFields.optionValue')}
+                className="w-24 px-2 py-1 text-xs"
                 onChange={e => updateOption(opt.key, { value: e.target.value })}
                 placeholder={t('customFields.optionValue')}
                 value={opt.value}
               />
-              <input
-                className="flex-1 rounded-md border border-border bg-card px-2 py-1 text-xs"
+              <Input
+                aria-label={t('customFields.optionLabel')}
+                className="flex-1 px-2 py-1 text-xs"
                 onChange={e => updateOption(opt.key, { label: e.target.value })}
                 placeholder={t('customFields.optionLabel')}
                 value={opt.label}

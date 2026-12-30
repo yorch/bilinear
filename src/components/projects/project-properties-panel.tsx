@@ -126,15 +126,19 @@ export const ProjectPropertiesPanel = observer(function ProjectPropertiesPanel({
 
   async function saveName() {
     const trimmed = draftName.trim();
-    if (trimmed && trimmed !== project.name) {
-      await update({ name: trimmed });
+    if (trimmed && trimmed !== project.name && !(await update({ name: trimmed }))) {
+      // Keep the editor, and the typed text, for another try.
+      return;
     }
     setEditingName(false);
   }
 
   async function saveDescription() {
-    if (draftDescription !== project.description) {
-      await update({ description: draftDescription });
+    if (
+      draftDescription !== project.description &&
+      !(await update({ description: draftDescription }))
+    ) {
+      return;
     }
     setEditingDescription(false);
   }
@@ -187,7 +191,7 @@ export const ProjectPropertiesPanel = observer(function ProjectPropertiesPanel({
   const addableTeams = teamStore.all.filter(tm => !teamIds.has(tm.id));
   const addableUsers = userStore.all.filter(u => u.active && !memberIds.has(u.id));
 
-  const rowClass = 'grid grid-cols-3 items-start gap-3';
+  const rowClass = 'grid grid-cols-1 items-start gap-1 sm:grid-cols-3 sm:gap-3';
   const labelClass = 'pt-1 text-xs font-medium text-muted-foreground';
 
   return (
@@ -196,7 +200,7 @@ export const ProjectPropertiesPanel = observer(function ProjectPropertiesPanel({
       {/* Name */}
       <div className={rowClass}>
         <span className={labelClass}>{t('projects.name')}</span>
-        <div className="col-span-2 flex items-center gap-2">
+        <div className="sm:col-span-2 flex items-center gap-2">
           {editingName ? (
             <form
               className="flex flex-1 items-center gap-1"
@@ -248,7 +252,7 @@ export const ProjectPropertiesPanel = observer(function ProjectPropertiesPanel({
       {/* Description */}
       <div className={rowClass}>
         <span className={labelClass}>{t('projects.description')}</span>
-        <div className="col-span-2">
+        <div className="sm:col-span-2">
           {!canWriteContent ? (
             <span className="whitespace-pre-wrap text-sm text-foreground-secondary">
               {project.description || '—'}
@@ -303,7 +307,7 @@ export const ProjectPropertiesPanel = observer(function ProjectPropertiesPanel({
       {/* Lead */}
       <div className={rowClass}>
         <span className={labelClass}>{t('projects.lead')}</span>
-        <div className="col-span-2">
+        <div className="sm:col-span-2">
           <div className="flex items-center gap-1">
             <AssigneeSelect
               onChange={leadId => void update({ leadId })}
@@ -321,7 +325,7 @@ export const ProjectPropertiesPanel = observer(function ProjectPropertiesPanel({
       {/* Priority */}
       <div className={rowClass}>
         <span className={labelClass}>{t('properties.priority.label')}</span>
-        <div className="col-span-2">
+        <div className="sm:col-span-2">
           <div className="flex items-center gap-1">
             <PrioritySelect
               onChange={priority => void update({ priority })}
@@ -337,7 +341,7 @@ export const ProjectPropertiesPanel = observer(function ProjectPropertiesPanel({
       {/* Dates */}
       <div className={rowClass}>
         <span className={labelClass}>{t('projects.startDate')}</span>
-        <div className="col-span-2">
+        <div className="sm:col-span-2">
           <DueDatePicker
             label={t('properties.dueDate.setDate')}
             max={toDateOnly(project.targetDate) ?? undefined}
@@ -349,7 +353,7 @@ export const ProjectPropertiesPanel = observer(function ProjectPropertiesPanel({
       </div>
       <div className={rowClass}>
         <span className={labelClass}>{t('projects.targetDate')}</span>
-        <div className="col-span-2">
+        <div className="sm:col-span-2">
           <DueDatePicker
             label={t('properties.dueDate.setDate')}
             min={toDateOnly(project.startDate) ?? undefined}
@@ -372,7 +376,7 @@ export const ProjectPropertiesPanel = observer(function ProjectPropertiesPanel({
         <>
           <div className={rowClass}>
             <span className={labelClass}>{t('projects.teams')}</span>
-            <div className="col-span-2 flex flex-wrap items-center gap-1.5">
+            <div className="sm:col-span-2 flex flex-wrap items-center gap-1.5">
               {membership.teams.map(team => (
                 <Badge key={team.id} tone="outline">
                   {team.name}
@@ -429,7 +433,7 @@ export const ProjectPropertiesPanel = observer(function ProjectPropertiesPanel({
 
           <div className={rowClass}>
             <span className={labelClass}>{t('projects.members')}</span>
-            <div className="col-span-2 flex flex-wrap items-center gap-1.5">
+            <div className="sm:col-span-2 flex flex-wrap items-center gap-1.5">
               {membership.members.map(member => (
                 <Badge key={member.id} tone="muted">
                   {member.displayName}

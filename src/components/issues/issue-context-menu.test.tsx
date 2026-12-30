@@ -457,3 +457,41 @@ it('offers to leave a project or cycle only when there is one, and writes dates 
   seedIssue({ cycleId: 'c', projectId: 'p' });
   expect(panels().map((text, i) => text?.includes(leave[i] as string))).toEqual([true, true]);
 });
+
+describe('IssueContextMenu value submenus', () => {
+  const labels = [
+    { color: 'c', id: 'ws', name: 'Workspace' },
+    { color: 'c', id: 'own', name: 'Own', teamId: 't1' },
+    { color: 'c', id: 'foreign', name: 'Foreign', teamId: 't2' },
+  ];
+
+  it("offers only the issue's labels, and marks the applied ones for assistive tech", () => {
+    seedIssue();
+    render(
+      <IssueContextMenu
+        {...baseProps}
+        currentLabelIds={['own']}
+        labels={labels}
+        onUpdate={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByRole('menuitem', { name: 'commandPalette.submenu.setLabel' }));
+    const rows = screen.getAllByRole('menuitemcheckbox');
+    expect(rows.map(r => [r.textContent, r.getAttribute('aria-checked')])).toEqual([
+      ['Workspace', 'false'],
+      ['Own', 'true'],
+    ]);
+    expect(rows[1]?.querySelector('.lucide-check')).not.toBeNull();
+    expect(rows[0]?.querySelector('.lucide-check')).toBeNull();
+  });
+
+  it('exposes the current priority as the checked radio item', () => {
+    seedIssue();
+    render(<IssueContextMenu {...baseProps} currentPriority={2} onUpdate={vi.fn()} />);
+    fireEvent.click(screen.getByRole('menuitem', { name: 'commandPalette.submenu.setPriority' }));
+    const checked = screen
+      .getAllByRole('menuitemradio')
+      .filter(r => r.getAttribute('aria-checked') === 'true');
+    expect(checked).toHaveLength(1);
+  });
+});

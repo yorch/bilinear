@@ -20,6 +20,7 @@ export function toIssueLabels(labels: DBIssueLabel[]): IssueLabel[] {
     color: l.color,
     id: l.id,
     name: l.name,
+    ...(l.teamId && { teamId: l.teamId }),
   }));
 }
 

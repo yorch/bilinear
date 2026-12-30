@@ -271,12 +271,6 @@ export const FAVORITE_DELETE_MUTATION = `
 
 // ── Issues — queries ─────────────────────────────────────────────────────────
 
-export const ISSUE_TEMPLATES_QUERY = `
-  query GetIssueTemplates($teamId: ID!) {
-    issueTemplates(teamId: $teamId) { id name description templateData isDefault }
-  }
-`;
-
 export const ISSUE_ACTIVITIES_QUERY = `
   query GetIssueActivities($issueId: ID!, $limit: Int) {
     issueActivities(issueId: $issueId, limit: $limit) {
@@ -585,25 +579,6 @@ export const CYCLE_VELOCITY_QUERY = `
 `;
 
 // ── Notifications ─────────────────────────────────────────────────────────────
-
-export const GET_NOTIFICATIONS_QUERY = `
-  query GetNotifications($limit: Int) {
-    notifications(limit: $limit) {
-      id
-      type
-      read
-      readAt
-      snoozedUntilAt
-      data
-      createdAt
-      userId
-      actorId
-      issueId
-      organizationId
-      updatedAt
-    }
-  }
-`;
 
 export const NOTIFICATION_MARK_READ_MUTATION = `
   mutation NotificationMarkRead($id: ID!) {

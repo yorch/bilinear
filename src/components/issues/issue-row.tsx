@@ -18,6 +18,7 @@ import {
   readNumberFormat,
 } from '@/lib/custom-field-format';
 import type { DBCustomFieldDefinition } from '@/lib/db';
+import { pickableLabels } from '@/lib/labels';
 import { cn, TOUCH_TARGET_SQUARE } from '@/lib/utils';
 import type { IssueLabel, IssueUser, WorkflowState } from '@/types/issues';
 import { isIssueSnoozed } from './snooze-presets';
@@ -390,7 +391,11 @@ export function IssueRow({
           <div className="min-w-0 [&_[aria-haspopup]>span:not(:first-child)]:hidden [&_[aria-haspopup]]:max-w-full [&_[aria-haspopup]]:flex-nowrap [&_[aria-haspopup]]:overflow-hidden [&_[aria-haspopup]]:whitespace-nowrap">
             <LabelSelect
               forceOpen={openProperty === 'label'}
-              labels={allLabels}
+              labels={pickableLabels(
+                allLabels,
+                [issue.teamId ?? teamId],
+                issue.labels.map(l => l.id),
+              )}
               onChange={labelIds => onUpdate(issue.id, { labelIds })}
               onClose={onPropertyClosed}
               showNames

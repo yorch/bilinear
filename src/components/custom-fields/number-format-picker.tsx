@@ -84,7 +84,7 @@ export function NumberFormatPicker({
           </span>
         )}
       </p>
-      <p className="text-xs text-foreground-faint">{t('customFields.numberFormat.hint')}</p>
+      <p className="text-xs text-muted-foreground">{t('customFields.numberFormat.hint')}</p>
     </div>
   );
 }

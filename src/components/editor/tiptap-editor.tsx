@@ -143,6 +143,16 @@ const IMAGE_UPLOAD_FAILED_MESSAGE = { current: 'Image upload failed' };
 const hasRoomFor = (editor: Editor, more: number) =>
   editor.getHTML().length + more <= MAX_RICH_TEXT_LENGTH;
 
+/** The file's name without its extension, as the inserted picture's alt text. */
+export function imageAltFromName(name: string): string {
+  return name
+    .replace(/\.[^.]*$/, '')
+    .replace(/[\p{Cc}<>"]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 100);
+}
+
 /**
  * `/api/uploads/[...path]` only serves files that belong to an issue, project or
  * document the caller may see. Without such a parent (the text is not saved yet), or
@@ -157,6 +167,7 @@ async function insertPastedImage(
     return;
   }
 
+  const alt = imageAltFromName(file.name);
   let uploadFailed = false;
   if (ctx.issueId || ctx.projectId || ctx.documentId) {
     const fd = new FormData();
@@ -171,7 +182,7 @@ async function insertPastedImage(
       if (res.ok) {
         const json = (await res.json()) as { url?: string };
         if (json.url) {
-          editorRef.current?.chain().focus().setImage({ src: json.url }).run();
+          editorRef.current?.chain().focus().setImage({ alt, src: json.url }).run();
           return;
         }
       } else if (
@@ -207,11 +218,11 @@ async function insertPastedImage(
       return;
     }
     // `<img src="">` and a paragraph around it.
-    if (!hasRoomFor(editor, src.length + 30)) {
+    if (!hasRoomFor(editor, src.length + alt.length + 40)) {
       refuse();
       return;
     }
-    editor.chain().focus().setImage({ src }).run();
+    editor.chain().focus().setImage({ alt, src }).run();
   };
   reader.readAsDataURL(file);
 }

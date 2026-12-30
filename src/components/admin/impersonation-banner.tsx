@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button';
 import { useTranslations } from '@/hooks/use-translations';
 import { stopImpersonation } from '@/lib/admin-api';
 import { gql } from '@/lib/graphql';
+import { createClientLogger } from '@/lib/logger';
 import { toast } from '@/lib/toast';
 import { useStore } from '@/providers/store-provider';
 
@@ -14,6 +15,8 @@ interface ImpersonationState {
   adminEmail: string | null;
   adminName: string | null;
 }
+
+const log = createClientLogger('ImpersonationBanner');
 
 const IMPERSONATION_STATE_QUERY = `
   query ImpersonationState {
@@ -45,7 +48,7 @@ export const ImpersonationBanner = observer(function ImpersonationBanner() {
           setState(s);
         }
       })
-      .catch(() => {});
+      .catch(err => log.warn('Could not read the impersonation state', err));
     return () => {
       cancelled = true;
     };
