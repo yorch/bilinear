@@ -15,6 +15,9 @@ services:
       # The same-origin paths routed to `ws` and `yjs` below.
       WS_PUBLIC_URL: ${WS_PUBLIC_URL:-/ws}
       YJS_PUBLIC_URL: ${YJS_PUBLIC_URL:-/collab}
+      # Traefik overwrites client-supplied X-Forwarded-For, so it can be
+      # trusted: enables per-IP auth rate limits and IPs in audit records.
+      TRUST_PROXY_HEADERS: ${TRUST_PROXY_HEADERS:-1}
     networks:
       - default
       - traefik

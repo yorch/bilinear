@@ -16,7 +16,7 @@ CREATE UNIQUE INDEX "teams_organization_id_key_key"
   WHERE "archived_at" IS NULL;
 
 -- ---------------------------------------------------------------------------
--- Auth-token partial indexes: refresh unique, magic-link non-unique
+-- Auth-token partial indexes: refresh and API key unique, magic-link non-unique
 -- ---------------------------------------------------------------------------
 -- Magic-link rows hash a 6-digit numeric code (1M-value space) where
 -- cross-user hash collisions are mathematically expected; a blanket unique
@@ -32,6 +32,12 @@ CREATE UNIQUE INDEX "auth_tokens_token_hash_refresh_key"
 CREATE INDEX "auth_tokens_token_hash_magic_link_idx"
   ON "auth_tokens"("token_hash")
   WHERE "type" = 'magic_link';
+
+-- API-key authentication looks its row up by token_hash on every request, and
+-- the two indexes above exclude `api_key`.
+CREATE UNIQUE INDEX "auth_tokens_token_hash_api_key_key"
+  ON "auth_tokens"("token_hash")
+  WHERE "type" = 'api_key';
 
 -- ---------------------------------------------------------------------------
 -- sync_actions.xact_id covering index (commit-order fence)

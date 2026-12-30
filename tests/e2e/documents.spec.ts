@@ -77,10 +77,18 @@ test.describe('Documents', () => {
     await expect(titleInput).toBeVisible({ timeout: 10_000 });
 
     const title = `Doc title ${Date.now()}`;
+    // Registered before typing, so the debounced save cannot be missed.
+    const saved = page.waitForResponse(response => {
+      const body = response.request().postData();
+      return (
+        response.url().includes('/api/graphql') &&
+        !!body?.includes('mutation DocumentUpdate') &&
+        body.includes(title)
+      );
+    });
     await titleInput.fill(title);
-
-    // Auto-save debounces 1s; wait long enough for the mutation + WS update.
-    await page.waitForTimeout(2_000);
+    const payload = await (await saved).json();
+    expect(payload.data?.documentUpdate?.success).toBe(true);
 
     await page.reload();
     await expect(page.getByLabel('Document title')).toHaveValue(title, {

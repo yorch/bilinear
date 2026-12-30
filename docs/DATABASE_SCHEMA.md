@@ -1850,7 +1850,7 @@ The queries it runs, for when you want to inspect by hand. Keep
 `scripts/verify-schema.mjs` in step if you change them:
 
 ```sql
--- The three partial indexes, plus the xid8 covering index, the FTS GIN and
+-- The partial indexes, plus the xid8 covering index, the FTS GIN and
 -- the pg_trgm title index.
 SELECT indexname FROM pg_indexes
  WHERE schemaname = 'public'
@@ -1859,6 +1859,7 @@ SELECT indexname FROM pg_indexes
          'idx_issues_title_trgm'))
  ORDER BY 1;
 -- Expect exactly:
+--   auth_tokens_token_hash_api_key_key
 --   auth_tokens_token_hash_magic_link_idx
 --   auth_tokens_token_hash_refresh_key
 --   idx_issues_fts

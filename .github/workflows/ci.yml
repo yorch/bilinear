@@ -1,14 +1,15 @@
 name: CI
 
+# Pushes to main and v* tags run this through docker.yml, which publishes the
+# image only if every job here passes.
 on:
-  push:
-    branches: [main]
   pull_request:
     branches: [main]
+  workflow_call:
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 permissions:
   contents: read
@@ -131,33 +132,19 @@ jobs:
           yarn db:verify:fence
           yarn db:verify:config
 
-      # These suites skip themselves unless their variable is set, and only
-      # this job has a database. They create and delete their own throwaway
-      # organizations, so they are safe before seeding. One file at a time: the
-      # delta fence holds back rows while ANY transaction in the database is
-      # open, so a file reading the delta fails if another is mid-write.
+      # These suites (*.db.test.ts, *.pool.test.ts) skip themselves unless their
+      # variable is set, and only this job has a database. Name the variable
+      # `*_TEST_DB` or `*_PG_URL` and it is picked up here without an edit.
+      # They create and delete their own throwaway organizations, so they are
+      # safe before seeding. One file at a time: the delta fence holds back rows
+      # while ANY transaction in the database is open, so a file reading the
+      # delta fails if another is mid-write.
       - name: Tests against real Postgres
-        env:
-          DUPLICATE_SUGGESTION_TEST_DB: ${{ env.DATABASE_URL }}
-          GITHUB_IMPORT_PG_URL: ${{ env.DATABASE_URL }}
-          ISSUE_REMINDER_TEST_DB: ${{ env.DATABASE_URL }}
-          ISSUE_UPDATE_TEST_DB: ${{ env.DATABASE_URL }}
-          PROJECT_TEST_DB: ${{ env.DATABASE_URL }}
-          STALE_ISSUE_TEST_DB: ${{ env.DATABASE_URL }}
-          TEAM_TEST_DB: ${{ env.DATABASE_URL }}
-          YJS_TEXT_TEST_DB: ${{ env.DATABASE_URL }}
-        run: >-
-          yarn vitest run --no-file-parallelism
-          src/server/services/duplicate-suggestion.db.test.ts
-          src/server/services/github-import.pool.test.ts
-          src/server/services/project-visibility.db.test.ts
-          src/server/services/issue-reminder.db.test.ts
-          src/server/services/issue-update.db.test.ts
-          src/server/services/stale-issue.db.test.ts
-          src/server/services/team-config.db.test.ts
-          src/server/services/team.db.test.ts
-          src/server/yjs/save-text.db.test.ts
-          src/server/yjs/server.db.test.ts
+        run: |
+          vars=$(grep -rhoE 'process\.env\.[A-Z0-9_]+_(TEST_DB|PG_URL)' src | sed 's/^process\.env\.//' | sort -u)
+          test -n "$vars"
+          for var in $vars; do export "$var=$DATABASE_URL"; done
+          yarn vitest run --no-file-parallelism .db.test. .pool.test.
 
       - name: Seed test database
         run: yarn db:seed

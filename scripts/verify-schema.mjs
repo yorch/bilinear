@@ -37,6 +37,7 @@ import { Client } from 'pg';
 
 /** Every index the custom migration creates, from its CREATE INDEX statements. */
 const EXPECTED_INDEXES = [
+  'auth_tokens_token_hash_api_key_key',
   'auth_tokens_token_hash_magic_link_idx',
   'auth_tokens_token_hash_refresh_key',
   'idx_issues_fts',
