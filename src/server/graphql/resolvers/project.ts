@@ -437,10 +437,9 @@ export const projectResolvers = {
 
       await requireVisibleProject(ctx, input.projectId);
 
-      const { project: updatedProject, update } = await ctx.services.project.createProjectUpdate({
-        ...input,
-        userId: ctx.userId,
-      });
+      const { project: updatedProject, update } = await ctx.services.project
+        .createProjectUpdate({ ...input, userId: ctx.userId })
+        .catch(mapProjectError);
       let sync = await ctx.services.sync.createSyncAction(
         ctx.orgId,
         'I',
@@ -516,7 +515,9 @@ export const projectResolvers = {
         });
       }
 
-      const update = await ctx.services.project.updateProjectUpdate(id, input);
+      const update = await ctx.services.project
+        .updateProjectUpdate(id, input)
+        .catch(mapProjectError);
       const sync = await ctx.services.sync.createSyncAction(
         ctx.orgId,
         'U',

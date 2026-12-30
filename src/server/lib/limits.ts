@@ -17,6 +17,36 @@ export const MAX_BULK_OPERATION = 200;
 
 export { MAX_RICH_TEXT_LENGTH } from '@/lib/rich-text-limit';
 
+/**
+ * Request-body byte caps for routes that buffer the body before they can
+ * validate it. Enforced with `readBodyCapped`, which does not trust
+ * Content-Length; over the cap the route answers 413.
+ *
+ * GraphQL: the largest legitimate payloads are a rich-text write
+ * (`MAX_RICH_TEXT_LENGTH` characters — well under 1 MB even fully escaped) and
+ * a CSV import, which travels whole as one `csv` string variable (500 rows by
+ * default). 10 MB leaves a wide margin over both.
+ */
+export const MAX_GRAPHQL_BODY_BYTES = 10 * 1024 * 1024;
+/** A base64 SAMLResponse plus RelayState; real assertions are tens of KB. */
+export const MAX_SAML_CALLBACK_BODY_BYTES = 1024 * 1024;
+/** A Slack slash-command form post: a handful of short fields. */
+export const MAX_SLACK_COMMAND_BODY_BYTES = 64 * 1024;
+/** Two JWTs. */
+export const MAX_SESSION_BODY_BYTES = 16 * 1024;
+/** A SCIM resource or PatchOp document. */
+export const MAX_SCIM_BODY_BYTES = 1024 * 1024;
+
+/**
+ * Largest frame the collaborative editing server accepts. A client may send a
+ * whole document at once, with its edit history, so this is far above
+ * `MAX_RICH_TEXT_LENGTH`; `ws` itself would buffer 100 MiB, before any
+ * authentication.
+ */
+export const MAX_COLLAB_FRAME_BYTES = 8 * 1024 * 1024;
+/** A stored document this large is logged: it is heading for the limit above. */
+export const LARGE_COLLAB_STATE_BYTES = 4 * 1024 * 1024;
+
 /** Lower bound of the issue priority scale (0 = none). */
 export const MIN_PRIORITY = 0;
 
@@ -41,6 +71,14 @@ export const MAX_ORGANIZATION_NAME_LENGTH = 255;
  * bootstrap.
  */
 export const MAX_LOGO_URL_LENGTH = 2048;
+
+/**
+ * Cap on the serialized size of an editor document stored beside its text
+ * (`bodyData` on project and initiative updates). The JSON form of a document
+ * repeats node and mark names around every run of text, so it is allowed a
+ * multiple of the text cap rather than the cap itself.
+ */
+export const MAX_RICH_TEXT_DATA_LENGTH = 400_000;
 
 /**
  * Character-length cap for a single emoji reaction. Emoji (including ZWJ

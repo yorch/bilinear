@@ -3,15 +3,18 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { TEST_ORG, TEST_USER } from '@/test/fixtures';
 import type { MockPrismaClient } from '@/test/prisma-mock';
 
-const { prisma, parse, redis } = await vi.hoisted(async () => ({
+const { prisma, parse, redis, window } = await vi.hoisted(async () => ({
   parse: vi.fn(),
   prisma: (await import('@/test/prisma-mock')).createMockPrisma(),
   redis: { getdel: vi.fn(), publish: vi.fn(), set: vi.fn() },
+  window: vi.fn(),
 }));
 vi.mock('@/server/lib/prisma', () => ({ prisma }));
 vi.mock('@/server/lib/redis', () => ({ redis }));
+vi.mock('@/server/middleware/rate-limit', () => ({ checkFixedWindow: window }));
 
 import { verifyAccessToken, verifyRefreshToken } from '@/server/lib/jwt';
+import { MAX_SAML_CALLBACK_BODY_BYTES } from '@/server/lib/limits';
 import { SamlParseError, SamlService } from '@/server/services/saml.service';
 import { mockSyncActionInserts } from '@/test/sync-action-mock';
 import { POST } from './route';
@@ -41,6 +44,7 @@ function expectNoSession(res: NextResponse) {
 describe('POST /api/auth/saml/callback', () => {
   beforeEach(() => {
     vi.resetAllMocks();
+    window.mockResolvedValue({ count: 1, exceeded: false });
     // The signature checks have their own suite; this one starts from a valid
     // assertion, which is exactly what a hostile workspace owner can produce.
     vi.spyOn(SamlService.prototype, 'parseAndValidateResponse').mockImplementation(parse);
@@ -179,6 +183,56 @@ describe('POST /api/auth/saml/callback', () => {
     const target = targetOf(res as NextResponse);
     expect(target.pathname).toBe('/login');
     expect(target.searchParams.get('sso')).toBe('failed');
+  });
+
+  it('throttles before reading the body, on a shared bucket when the IP is unknown', async () => {
+    window.mockResolvedValue({ count: 3001, exceeded: true });
+    const res = await callback();
+    expect(targetOf(res).pathname).toBe('/login');
+    expect(targetOf(res).searchParams.get('sso')).toBe('failed');
+    expect(window).toHaveBeenCalledWith('rl:saml-callback:unknown-ip', 3000, 60);
+    expect(db.organization.findUnique).not.toHaveBeenCalled();
+    expect(parse).not.toHaveBeenCalled();
+    expectNoSession(res);
+  });
+
+  it('leaves room for a whole office behind one address', async () => {
+    vi.stubEnv('TRUST_PROXY_HEADERS', '1');
+    await POST(
+      new NextRequest('http://localhost:3000/api/auth/saml/callback', {
+        body: new URLSearchParams({ SAMLResponse: 'x' }),
+        headers: { 'x-forwarded-for': '203.0.113.7' },
+        method: 'POST',
+      }),
+    );
+    expect(window).toHaveBeenCalledWith('rl:saml-callback:203.0.113.7', 300, 60);
+    vi.unstubAllEnvs();
+  });
+
+  it('refuses a post over the size cap with 413, before any lookup', async () => {
+    const form = new URLSearchParams({ SAMLResponse: 'x'.repeat(MAX_SAML_CALLBACK_BODY_BYTES) });
+    const res = (await POST(
+      new NextRequest('http://localhost:3000/api/auth/saml/callback', {
+        body: form,
+        method: 'POST',
+      }),
+    )) as NextResponse;
+    expect(res.status).toBe(413);
+    expect(db.organization.findUnique).not.toHaveBeenCalled();
+    expect(parse).not.toHaveBeenCalled();
+  });
+
+  it('still reads an urlencoded post, the binding IdPs actually use', async () => {
+    db.organizationMember.findUnique.mockResolvedValue({ id: 'm', role: 'member' });
+    const relay = Buffer.from(JSON.stringify({ orgKey: 'acme' })).toString('base64url');
+    const res = (await POST(
+      new NextRequest('http://localhost:3000/api/auth/saml/callback', {
+        body: new URLSearchParams({ RelayState: relay, SAMLResponse: 'signed' }),
+        method: 'POST',
+      }),
+    )) as NextResponse;
+    expect(parse).toHaveBeenCalledWith(expect.anything(), 'signed');
+    expect(res.cookies.get('access_token')).toBeDefined();
   });
 
   it('refuses a suspended workspace', async () => {

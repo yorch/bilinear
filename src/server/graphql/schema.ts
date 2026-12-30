@@ -2027,7 +2027,13 @@ export const typeDefs = `
     createdAt cursor; 'snoozed: true' returns only the still-snoozed rows
     (the default hides them until they wake).
     """
-    notifications(limit: Int, before: DateTime, snoozed: Boolean): [Notification!]!
+    notifications(
+      limit: Int
+      before: DateTime
+      "Keyset cursor <createdAt>|<id> of the oldest row held; wins over before."
+      beforeCursor: String
+      snoozed: Boolean
+    ): [Notification!]!
     notificationUnreadCount: Int!
     """
     Exact unread totals for the Priority and Other inbox lanes (unsnoozed,

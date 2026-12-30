@@ -3,6 +3,14 @@ import crypto from 'node:crypto';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { PrismaClient, type WorkflowStateType } from '../src/generated/prisma';
 
+// The seed creates a platform admin and a demo owner with a well-known login
+// code, which must never reach a real deployment by accident.
+if (process.env.NODE_ENV === 'production' && process.env.ALLOW_PRODUCTION_SEED !== '1') {
+  throw new Error(
+    'Refusing to seed with NODE_ENV=production: the seed creates accounts with known credentials. Set ALLOW_PRODUCTION_SEED=1 to override.',
+  );
+}
+
 const connectionString = process.env.DATABASE_URL;
 if (!connectionString) {
   throw new Error('DATABASE_URL is not set');

@@ -5,6 +5,7 @@ import { NextResponse } from 'next/server';
 import type { PrismaClient } from '../../generated/prisma';
 import type { AccessTokenPayload } from '../lib/jwt';
 import { verifyAccessToken } from '../lib/jwt';
+import { logger } from '../lib/logger';
 
 export interface AuthContext {
   /**
@@ -240,7 +241,13 @@ export async function extractAuthContext(
           data: { lastUsedAt: new Date() },
           where: { id: authToken.id },
         })
-        .catch(() => {});
+        // `lastUsedAt` is display-only bookkeeping, written fire-and-forget
+        // off the request path: a failed write must not fail (or slow) the
+        // request the key just authenticated. Logged so a persistent failure
+        // is not invisible.
+        .catch(err => {
+          logger.debug({ err, tokenId: authToken.id }, 'Failed to stamp API key lastUsedAt');
+        });
       resolved = {
         apiKeyScopes: authToken.scopes,
         impersonatorId: null,
@@ -269,7 +276,8 @@ export async function extractAuthContext(
     // query count for no extra information.
     const orgId = resolved.orgId;
     const userId = resolved.userId;
-    const [user, membership] = await Promise.all([
+    const impersonatorId = resolved.impersonatorId;
+    const [user, membership, impersonator] = await Promise.all([
       prisma.user.findUnique({
         select: { active: true },
         where: { id: userId },
@@ -289,7 +297,20 @@ export async function extractAuthContext(
             where: { organizationId_userId: { organizationId: orgId, userId } },
           })
         : Promise.resolve(null),
+      // An impersonation token borrows the admin's authority for up to 30
+      // minutes, so that authority is re-read on every request too: suspending
+      // or demoting the admin must end the sessions they are driving, not just
+      // their own. Only impersonated sessions pay for the extra read.
+      impersonatorId
+        ? prisma.user.findUnique({
+            select: { active: true, isPlatformAdmin: true },
+            where: { id: impersonatorId },
+          })
+        : Promise.resolve(null),
     ]);
+    if (impersonatorId && !(impersonator?.active && impersonator.isPlatformAdmin)) {
+      return { ...EMPTY_CONTEXT };
+    }
     // No membership means no org row either, so `checkSessionValidity`
     // reports the org arm rather than the membership arm. Both drop `orgId`
     // and nothing branches on the difference — it only affects which reason

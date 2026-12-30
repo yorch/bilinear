@@ -626,6 +626,32 @@ describe('InitiativeService', () => {
       });
     });
 
+    describe('limits on an update', () => {
+      const NEW_UPDATE = {
+        body: 'Note',
+        bodyData: {},
+        health: 'onTrack',
+        initiativeId: TEST_INITIATIVE.id,
+        userId: TEST_USER.id,
+      };
+
+      it.each([
+        ['a health the form does not offer', { health: 'excellent' }],
+        ['a health too long for the column', { health: 'x'.repeat(21) }],
+        ['a body over the rich-text cap', { body: 'a'.repeat(100_001) }],
+        ['an oversized bodyData', { bodyData: { text: 'a'.repeat(400_001) } }],
+      ])('refuses %s on create and on edit, before any write', async (_name, bad) => {
+        await expect(
+          service.createInitiativeUpdate({ ...NEW_UPDATE, ...bad }),
+        ).rejects.toBeInstanceOf(InitiativeValidationError);
+        await expect(service.updateInitiativeUpdate(TEST_UPDATE.id, bad)).rejects.toBeInstanceOf(
+          InitiativeValidationError,
+        );
+        expect(prisma.initiativeUpdate.create).not.toHaveBeenCalled();
+        expect(prisma.initiativeUpdate.update).not.toHaveBeenCalled();
+      });
+    });
+
     describe('updateInitiativeUpdate', () => {
       it('stamps editedAt and only writes provided fields', async () => {
         prisma.initiativeUpdate.update.mockResolvedValue({ ...TEST_UPDATE, body: 'Updated' });

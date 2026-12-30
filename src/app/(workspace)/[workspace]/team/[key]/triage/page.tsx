@@ -37,6 +37,7 @@ import { useTranslations } from '@/hooks/use-translations';
 import type { DBIssue } from '@/lib/db';
 import { toIssueLabels, toIssueUsers } from '@/lib/issue-mappers';
 import { buildIssueHref } from '@/lib/issue-nav';
+import { pickableLabels } from '@/lib/labels';
 import { toast } from '@/lib/toast';
 import { cn, getErrorMessage, TOUCH_TARGET } from '@/lib/utils';
 import { useStore } from '@/providers/store-provider';
@@ -547,7 +548,7 @@ const TriagePage = observer(function TriagePage() {
                     value={focusedIssue.assigneeId}
                   />
                   <LabelSelect
-                    labels={labels}
+                    labels={pickableLabels(labels, [focusedIssue.teamId], focusedIssue.labelIds)}
                     onChange={labelIds => handleUpdate(focusedIssue.id, { labelIds })}
                     value={focusedIssue.labelIds ?? []}
                   />

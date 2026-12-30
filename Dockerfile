@@ -106,13 +106,19 @@ COPY --from=builder --chown=node:node /app/tsconfig.json ./tsconfig.json
 COPY --chown=node:node docker-entrypoint.sh ./docker-entrypoint.sh
 RUN chmod +x ./docker-entrypoint.sh
 
+# Attachment storage. /app is root-owned, so create it for the runtime user; a
+# fresh named volume mounted here inherits this ownership.
+RUN mkdir -p /app/uploads && chown node:node /app/uploads
+
 USER node
 
 EXPOSE 3000
 ENV PORT=3000
 ENV HOSTNAME="0.0.0.0"
 
-HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3   CMD ["node", "-e", "require('http').get('http://127.0.0.1:3000/health',r=>process.exit(r.statusCode===200?0:1)).on('error',()=>process.exit(1))"]
+# The start period must outlast the migration timeout in docker-entrypoint.sh
+# (120s): `ws` and `yjs` wait for this container to be healthy.
+HEALTHCHECK --interval=30s --timeout=3s --start-period=150s --start-interval=5s --retries=3 CMD ["node", "-e", "require('http').get('http://127.0.0.1:3000/health',r=>process.exit(r.statusCode===200?0:1)).on('error',()=>process.exit(1))"]
 
 # Runs migrations, then the command below
 ENTRYPOINT ["./docker-entrypoint.sh"]

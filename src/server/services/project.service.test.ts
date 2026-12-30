@@ -526,6 +526,36 @@ describe('ProjectService', () => {
       expect(prisma.project.update).not.toHaveBeenCalled();
     });
 
+    const NEW_UPDATE = {
+      body: 'Note',
+      bodyData: {},
+      health: 'onTrack',
+      projectId: TEST_PROJECT.id,
+      userId: TEST_USER.id,
+    };
+
+    it.each([
+      ['an unknown health', { health: 'x'.repeat(21) }],
+      ['a health the form does not offer', { health: 'excellent' }],
+      ['a body over the rich-text cap', { body: 'a'.repeat(100_001) }],
+      ['an oversized bodyData', { bodyData: { text: 'a'.repeat(400_001) } }],
+    ])('refuses %s on create and on edit, before any write', async (_name, bad) => {
+      await expect(service.createProjectUpdate({ ...NEW_UPDATE, ...bad })).rejects.toBeInstanceOf(
+        ProjectValidationError,
+      );
+      await expect(service.updateProjectUpdate('u1', bad)).rejects.toBeInstanceOf(
+        ProjectValidationError,
+      );
+      expect(prisma.projectUpdate.create).not.toHaveBeenCalled();
+      expect(prisma.projectUpdate.update).not.toHaveBeenCalled();
+      expect(prisma.project.update).not.toHaveBeenCalled();
+    });
+
+    it.each(['onTrack', 'atRisk', 'offTrack', ''])('accepts health %j on edit', async health => {
+      prisma.projectUpdate.update.mockResolvedValue({ id: 'u1' });
+      await expect(service.updateProjectUpdate('u1', { health })).resolves.toBeDefined();
+    });
+
     it('stamps editedAt on update', async () => {
       prisma.projectUpdate.update.mockResolvedValue({ id: 'u1' });
 

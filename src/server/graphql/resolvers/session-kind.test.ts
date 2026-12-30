@@ -3,6 +3,7 @@ import { testAuthGuard } from '@/test/auth-guard-helper';
 import { createMockContext, type MockGraphQLContext } from '@/test/context-mock';
 import { TEST_ORG, TEST_USER } from '@/test/fixtures';
 import { createCalendarFeedToken } from '../../lib/calendar-feed-token';
+import { githubResolvers } from './github';
 import { organizationResolvers } from './organization';
 import { platformAdminResolvers } from './platform-admin';
 import { samlResolvers } from './saml';
@@ -54,6 +55,10 @@ function expectNoWrites(ctx: MockGraphQLContext) {
     prisma.samlConfiguration.deleteMany,
     prisma.scimToken.create,
     prisma.webhook.create,
+    prisma.webhook.update,
+    prisma.gitHubIntegration.update,
+    prisma.organizationInvite.create,
+    prisma.organizationMember.update,
   ]) {
     expect(write).not.toHaveBeenCalled();
   }
@@ -83,6 +88,21 @@ describe('limited sessions', () => {
       webhookResolvers.Mutation.webhookCreate,
       { input: { events: ['Issue'], name: 'w', url: 'https://example.com' } },
     ] as Case,
+    ['webhookUpdate', webhookResolvers.Mutation.webhookUpdate, { id: 'w', input: { name: 'n' } }],
+    ['webhookRotateSecret', webhookResolvers.Mutation.webhookRotateSecret, { id: 'w' }],
+    ['githubRevealWebhookSecret', githubResolvers.Mutation.githubRevealWebhookSecret, {}],
+    ['githubRotateWebhookSecret', githubResolvers.Mutation.githubRotateWebhookSecret, {}],
+    [
+      'organizationInviteCreate',
+      org.organizationInviteCreate,
+      { email: 'new@example.com', role: 'member' },
+    ],
+    [
+      'organizationMemberUpdateRole',
+      org.organizationMemberUpdateRole,
+      { role: 'admin', userId: 'u' },
+    ],
+    ['organizationMemberRemove', org.organizationMemberRemove, { userId: 'u' }],
   ])('refuses %s while impersonating', async (_name, resolver, args) => {
     await testAuthGuard(resolver, args, { ...ctx, impersonatorId: 'admin-1' }, 'FORBIDDEN');
     expectNoWrites(ctx);
@@ -96,6 +116,14 @@ describe('limited sessions', () => {
     ...CREDENTIALS,
     ['apiTokenRevoke', userResolvers.Mutation.apiTokenRevoke, { id: 'k' }] as Case,
     ['scimTokenRevoke', scimResolvers.Mutation.scimTokenRevoke, { id: 'k' }] as Case,
+    ['webhookRotateSecret', webhookResolvers.Mutation.webhookRotateSecret, { id: 'w' }] as Case,
+    ['githubRevealWebhookSecret', githubResolvers.Mutation.githubRevealWebhookSecret, {}] as Case,
+    ['githubRotateWebhookSecret', githubResolvers.Mutation.githubRotateWebhookSecret, {}] as Case,
+    [
+      'organizationInviteCreate',
+      org.organizationInviteCreate,
+      { email: 'new@example.com', role: 'member' },
+    ] as Case,
   ])('refuses %s to an API key', async (_name, resolver, args) => {
     await testAuthGuard(resolver, args, { ...ctx, apiKeyScopes: ['read', 'write'] }, 'FORBIDDEN');
     expectNoWrites(ctx);

@@ -3,6 +3,7 @@ import { isProjectVisible } from '../../lib/entity-visibility';
 import { requireAuth, requireOrgAdmin } from '../../middleware/auth';
 import type { RoadmapUpsertInput } from '../../services/roadmap.service';
 import { RoadmapNotFoundError, RoadmapPasswordError } from '../../services/roadmap.service';
+import { audit } from '../audit';
 import type { GraphQLContext } from '../context';
 import { getRequestVisibility } from '../request-visibility';
 import { mapServiceError } from '../types/errors';
@@ -40,6 +41,7 @@ export const roadmapResolvers = {
       const updated = await ctx.services.project.setRoadmapVisible(id, visible);
 
       const sync = await ctx.services.sync.createSyncAction(ctx.orgId, 'U', 'Project', id, updated);
+      audit(ctx, 'project.roadmap_visibility_changed', 'Project', id, { visible });
       return {
         lastSyncId: sync.id.toString(),
         project: updated,
@@ -61,6 +63,16 @@ export const roadmapResolvers = {
         // PublicRoadmap is a workspace-only setting — no client-side sync store.
         // Return the current lastSyncId without creating a spurious sync action.
         const lastSyncId = await ctx.services.sync.getLastSyncId(ctx.orgId);
+        // What was sent and where the page now stands. The password itself is
+        // never recorded — only whether one was set or cleared.
+        audit(ctx, 'roadmap.updated', 'PublicRoadmap', roadmap.id, {
+          changed: Object.keys(input).filter(
+            k => (input as Record<string, unknown>)[k] !== undefined,
+          ),
+          enabled: roadmap.enabled,
+          hasPassword: !!roadmap.passwordHash,
+          slug: roadmap.slug,
+        });
         return {
           lastSyncId: lastSyncId.toString(),
           roadmap: { ...roadmap, hasPassword: !!roadmap.passwordHash },

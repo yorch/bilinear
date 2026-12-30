@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const findOrg = vi.fn();
 const validate = vi.fn();
+const handle = vi.fn().mockResolvedValue(undefined);
 vi.mock('@/server/lib/prisma', () => ({
   prisma: { organization: { findUnique: (a: unknown) => findOrg(a) } },
 }));
@@ -11,7 +12,7 @@ vi.mock('@/server/config', () => ({ config: {} }));
 vi.mock('@/server/services/github.service', () => ({
   GitHubService: class {
     validateWebhookSignature = validate;
-    handlePullRequestEvent = vi.fn().mockResolvedValue(undefined);
+    handlePullRequestEvent = handle;
   },
 }));
 
@@ -42,6 +43,23 @@ describe('github webhook route', () => {
     for (const r of results) {
       expect(r).toEqual({ body: { error: 'Invalid signature' }, status: 401 });
     }
+  });
+
+  it.each([
+    ['edited', 1],
+    ['ready_for_review', 1],
+    ['converted_to_draft', 1],
+    ['labeled', 0],
+  ])('dispatches a pull_request %s event %i time(s)', async (action, times) => {
+    handle.mockClear();
+    findOrg.mockResolvedValue({ id: 'org-1' });
+    validate.mockResolvedValue(true);
+
+    await post(`${BASE}?org=real`, JSON.stringify({ action }), {
+      'x-github-event': 'pull_request',
+    });
+
+    expect(handle).toHaveBeenCalledTimes(times);
   });
 
   it('does not resolve a suspended or archived org', async () => {

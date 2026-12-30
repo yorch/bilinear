@@ -163,6 +163,42 @@ describe('progress rollups when the hierarchy changes', () => {
   });
 });
 
+describe('limits on an initiative update', () => {
+  const UPDATE_ID = '00000000-0000-0000-0000-000000000a10';
+  let ctx: MockGraphQLContext;
+
+  beforeEach(() => {
+    ctx = createMockContext();
+    ctx.prisma.initiative.findFirst.mockResolvedValue(INITIATIVE);
+    ctx.prisma.initiative.findUnique.mockResolvedValue(INITIATIVE);
+  });
+
+  it('initiativeUpdateCreate answers BAD_USER_INPUT for a health the form does not offer', async () => {
+    await testAuthGuard(
+      initiativeResolvers.Mutation.initiativeUpdateCreate,
+      { input: { body: 'x', bodyData: {}, health: 'excellent', initiativeId: INITIATIVE.id } },
+      ctx,
+      'BAD_USER_INPUT',
+    );
+    expect(ctx.prisma.initiativeUpdate.create).not.toHaveBeenCalled();
+  });
+
+  it('initiativeUpdateUpdate answers BAD_USER_INPUT for an over-long body', async () => {
+    ctx.prisma.initiativeUpdate.findUnique.mockResolvedValue({
+      id: UPDATE_ID,
+      initiativeId: INITIATIVE.id,
+      userId: ctx.userId,
+    });
+    await testAuthGuard(
+      initiativeResolvers.Mutation.initiativeUpdateUpdate,
+      { id: UPDATE_ID, input: { body: 'a'.repeat(100_001) } },
+      ctx,
+      'BAD_USER_INPUT',
+    );
+    expect(ctx.prisma.initiativeUpdate.update).not.toHaveBeenCalled();
+  });
+});
+
 describe('workspace guests', () => {
   it('cannot run any initiative mutation', async () => {
     const guest = createMockContext({ orgRole: 'guest' });

@@ -105,6 +105,22 @@ describe('team settings with a team', () => {
     expect(push.mock.lastCall?.[0]).toBe('/acme/team/ENG');
   });
 
+  it('keeps unsaved edits when the team changes remotely, and takes the rest', async () => {
+    await renderTeam('admin');
+    const description = () => screen.getByLabelText('settings.team.description');
+    fireEvent.change(nameField(), { target: { value: 'Platform' } });
+    await act(async () => {
+      const { teamStore } = storeHolder.current;
+      teamStore.applySyncAction('U', 't1', {
+        ...teamStore.findById('t1'),
+        description: 'Changed elsewhere',
+        name: 'Renamed elsewhere',
+      } as never);
+    });
+    expect(nameField()).toHaveValue('Platform');
+    expect(description()).toHaveValue('Changed elsewhere');
+  });
+
   it('is read-only for a workspace guest', async () => {
     await renderTeam('guest');
     expect(nameField()).toBeDisabled();

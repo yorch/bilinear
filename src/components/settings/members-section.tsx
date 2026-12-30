@@ -98,6 +98,7 @@ export const MembersSection = observer(function MembersSection({ orgName }: Memb
   const [inviting, setInviting] = useState(false);
   /** The pending invitation being revoked or sent again. */
   const [busyInvite, setBusyInvite] = useState<string | null>(null);
+  const [revoking, setRevoking] = useState<{ email: string; id: string } | null>(null);
   const [ownershipChange, setOwnershipChange] = useState<OwnershipChange | null>(null);
 
   // The roster comes from the sync pipeline, not a query of its own.
@@ -492,7 +493,7 @@ export const MembersSection = observer(function MembersSection({ orgName }: Memb
                           TOUCH_TARGET,
                         )}
                         disabled={busyInvite === invite.id}
-                        onClick={() => void revokeInvite(invite.id)}
+                        onClick={() => setRevoking({ email: invite.email, id: invite.id })}
                         title={t('settings.workspace.inviteRevoke')}
                         type="button"
                       >
@@ -541,6 +542,21 @@ export const MembersSection = observer(function MembersSection({ orgName }: Memb
           </div>
         </section>
       )}
+
+      <ConfirmDialog
+        confirmLabel={t('settings.workspace.inviteRevoke')}
+        message={t('settings.workspace.inviteRevokeConfirm', { email: revoking?.email ?? '' })}
+        onCancel={() => setRevoking(null)}
+        onConfirm={() => {
+          const invite = revoking;
+          setRevoking(null);
+          if (invite) {
+            void revokeInvite(invite.id);
+          }
+        }}
+        open={revoking !== null}
+        title={t('settings.workspace.inviteRevoke')}
+      />
 
       <ConfirmDialog
         confirmLabel={t('settings.workspace.leave')}

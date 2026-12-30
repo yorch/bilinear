@@ -356,4 +356,16 @@ describe('NotificationStore', () => {
       stop();
     });
   });
+
+  it('builds the load-more cursor from the oldest row, breaking createdAt ties by id', () => {
+    const store = new NotificationStore();
+    const createdAt = '2025-01-01T00:00:00.000Z';
+    store.upsertMany([
+      makeNotification({ createdAt: '2025-02-01T00:00:00.000Z', id: 'a' }),
+      makeNotification({ createdAt, id: 'c' }),
+      makeNotification({ createdAt, id: 'b' }),
+    ]);
+
+    expect(store.oldestActiveCursor).toBe(`${createdAt}|b`);
+  });
 });

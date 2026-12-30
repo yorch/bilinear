@@ -1,5 +1,6 @@
 import type { DndContext } from '@dnd-kit/core';
 import { act, fireEvent, render, screen } from '@testing-library/react';
+import { observable, runInAction } from 'mobx';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { BoardView, boardKeyboardCoordinates } from './board-view';
 import type { IssueRowData } from './issue-row';
@@ -37,8 +38,10 @@ vi.mock('@/hooks/use-formatters', () => ({
 }));
 vi.mock('@/hooks/use-pending-ids', () => ({ usePending: () => false }));
 vi.mock('@/providers/store-provider', () => ({
-  useStore: () => ({ workflowStateStore: { findById: () => null } }),
+  useStore: () => ({ workflowStateStore: { findById: (id: string) => stateTypes.get(id) } }),
 }));
+
+const stateTypes = observable.map<string, { type: string }>();
 
 const states = [
   { color: 'c', id: 'todo', name: 'Todo', position: 1, type: 'unstarted' },
@@ -326,5 +329,16 @@ describe('BoardView with a long column', () => {
       100,
     );
     vi.unstubAllGlobals();
+  });
+});
+
+describe('BoardView card', () => {
+  it("restyles its due date when the workflow state's type arrives or changes", () => {
+    render(board({ issues: [issue('A', { dueDate: '2020-01-01' })] }));
+    const due = () => screen.getByText('2020-01-01').className;
+    expect(due()).not.toContain('text-muted-foreground');
+    act(() => runInAction(() => stateTypes.set('todo', { type: 'completed' })));
+    expect(due()).toContain('text-muted-foreground');
+    stateTypes.clear();
   });
 });

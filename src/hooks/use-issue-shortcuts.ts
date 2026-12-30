@@ -4,15 +4,17 @@ import { useState } from 'react';
 import type { OpenProperty } from '@/components/issues/issue-row';
 import { useHotkeys } from '@/hooks/use-hotkeys';
 import { useTranslations } from '@/hooks/use-translations';
+import { copyToClipboard } from '@/lib/clipboard';
 import { toast } from '@/lib/toast';
 import { useStore } from '@/providers/store-provider';
 
 /** Copy an issue's identifier and say whether it worked. */
 export function copyIdentifier(identifier: string, t: ReturnType<typeof useTranslations>) {
-  navigator.clipboard
-    .writeText(identifier)
-    .then(() => toast.success(t('issues.idCopied', { identifier })))
-    .catch(() => toast.error(t('issueDetail.properties.copyFailed')));
+  void copyToClipboard(identifier).then(ok =>
+    ok
+      ? toast.success(t('issues.idCopied', { identifier }))
+      : toast.error(t('issueDetail.properties.copyFailed')),
+  );
 }
 
 interface UseIssueShortcutsOptions {

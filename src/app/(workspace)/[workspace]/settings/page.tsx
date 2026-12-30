@@ -15,7 +15,7 @@ import { observer } from 'mobx-react-lite';
 import Image from 'next/image';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
-import { useMemo, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import { AccentToggle } from '@/components/accent-toggle';
 import { LanguageToggle } from '@/components/language-toggle';
 import { MembersSection } from '@/components/settings/members-section';
@@ -37,6 +37,7 @@ import { useFormatters } from '@/hooks/use-formatters';
 import { ORGANIZATIONS_CHANGED_EVENT } from '@/hooks/use-organization-switch';
 import { useRetryableFetch } from '@/hooks/use-retryable-fetch';
 import { useTranslations } from '@/hooks/use-translations';
+import { copyToClipboard } from '@/lib/clipboard';
 import { gqlMutate, gqlQuery } from '@/lib/graphql';
 import { type OrganizationPlanLimits, PLAN_LIMIT_FIELDS } from '@/lib/plan-limits';
 import { toast } from '@/lib/toast';
@@ -448,20 +449,7 @@ const WorkspaceSettingsPage = observer(function WorkspaceSettingsPage() {
     toast.success(t('settings.workspace.notificationPrefsSaved'));
   }
 
-  const allTeams = teamStore.all;
-  const teams = useMemo(() => {
-    const rootTeams = allTeams.filter(t => !t.parentId);
-    const childTeamsByParent = allTeams.reduce<Record<string, typeof allTeams>>((acc, t) => {
-      if (t.parentId) {
-        if (!acc[t.parentId]) {
-          acc[t.parentId] = [];
-        }
-        acc[t.parentId].push(t);
-      }
-      return acc;
-    }, {});
-    return rootTeams.flatMap(t => [t, ...(childTeamsByParent[t.id] ?? [])]);
-  }, [allTeams]);
+  const teams = teamStore.tree;
 
   return (
     <div className="flex flex-1 flex-col overflow-y-auto">
@@ -487,11 +475,11 @@ const WorkspaceSettingsPage = observer(function WorkspaceSettingsPage() {
               <RowsSkeleton count={2} />
             ) : org ? (
               <dl className="flex flex-col gap-4">
-                <div className="grid grid-cols-3 gap-4">
+                <div className="grid grid-cols-1 gap-1 sm:grid-cols-3 sm:gap-4">
                   <dt className="text-xs font-medium text-muted-foreground pt-0.5">
                     {t('settings.workspace.logo')}
                   </dt>
-                  <dd className="col-span-2 flex items-center gap-3">
+                  <dd className="sm:col-span-2 flex items-center gap-3">
                     {org.logoUrl ? (
                       <Image
                         alt={org.name}
@@ -547,11 +535,11 @@ const WorkspaceSettingsPage = observer(function WorkspaceSettingsPage() {
                     )}
                   </dd>
                 </div>
-                <div className="grid grid-cols-3 gap-4">
+                <div className="grid grid-cols-1 gap-1 sm:grid-cols-3 sm:gap-4">
                   <dt className="text-xs font-medium text-muted-foreground pt-0.5">
                     {t('settings.workspace.name')}
                   </dt>
-                  <dd className="col-span-2">
+                  <dd className="sm:col-span-2">
                     {canManageOrg ? (
                       <form
                         className="flex items-center gap-2"
@@ -579,11 +567,11 @@ const WorkspaceSettingsPage = observer(function WorkspaceSettingsPage() {
                     )}
                   </dd>
                 </div>
-                <div className="grid grid-cols-3 gap-4">
+                <div className="grid grid-cols-1 gap-1 sm:grid-cols-3 sm:gap-4">
                   <dt className="text-xs font-medium text-muted-foreground pt-0.5">
                     {t('settings.workspace.urlKey')}
                   </dt>
-                  <dd className="col-span-2">
+                  <dd className="sm:col-span-2">
                     {canManageOrg ? (
                       <form
                         className="flex flex-col gap-1.5"
@@ -631,19 +619,19 @@ const WorkspaceSettingsPage = observer(function WorkspaceSettingsPage() {
                     )}
                   </dd>
                 </div>
-                <div className="grid grid-cols-3 gap-4">
+                <div className="grid grid-cols-1 gap-1 sm:grid-cols-3 sm:gap-4">
                   <dt className="text-xs font-medium text-muted-foreground pt-0.5">
                     {t('settings.workspace.dataRegion')}
                   </dt>
-                  <dd className="col-span-2 text-sm text-foreground-secondary capitalize">
+                  <dd className="sm:col-span-2 text-sm text-foreground-secondary capitalize">
                     {org.dataRegion}
                   </dd>
                 </div>
-                <div className="grid grid-cols-3 gap-4">
+                <div className="grid grid-cols-1 gap-1 sm:grid-cols-3 sm:gap-4">
                   <dt className="text-xs font-medium text-muted-foreground pt-0.5">
                     {t('settings.workspace.created')}
                   </dt>
-                  <dd className="col-span-2 text-sm text-muted-foreground">
+                  <dd className="sm:col-span-2 text-sm text-muted-foreground">
                     {formatDate(org.createdAt, {
                       day: 'numeric',
                       month: 'long',
@@ -682,11 +670,11 @@ const WorkspaceSettingsPage = observer(function WorkspaceSettingsPage() {
             ) : org ? (
               <dl className="flex flex-col gap-4">
                 {PLAN_LIMIT_FIELDS.map(({ key, labelKey }) => (
-                  <div className="grid grid-cols-3 gap-4" key={key}>
-                    <dt className="col-span-2 text-xs font-medium text-muted-foreground pt-0.5">
+                  <div className="grid grid-cols-1 gap-1 sm:grid-cols-3 sm:gap-4" key={key}>
+                    <dt className="sm:col-span-2 text-xs font-medium text-muted-foreground pt-0.5">
                       {t(`settings.workspace.${labelKey}`)}
                     </dt>
-                    <dd className="text-right text-sm tabular-nums text-foreground">
+                    <dd className="text-sm tabular-nums sm:text-right text-foreground">
                       {org.planLimits[key].toLocaleString(intlLocale)}
                     </dd>
                   </div>
@@ -750,11 +738,14 @@ const WorkspaceSettingsPage = observer(function WorkspaceSettingsPage() {
               </div>
             ) : (
               <ul className="divide-y divide-border">
-                {teams.map(team => {
-                  const isChild = !!team.parentId;
+                {teams.map(({ depth, team }) => {
+                  const isChild = depth > 0;
                   return (
                     <li
-                      className={cn(isChild && 'border-l-2 border-brand-border ml-4')}
+                      className={cn(
+                        isChild && 'border-l-2 border-brand-border ml-4',
+                        depth > 1 && 'ml-8',
+                      )}
                       key={team.id}
                     >
                       <Link
@@ -868,8 +859,11 @@ const WorkspaceSettingsPage = observer(function WorkspaceSettingsPage() {
                           TOUCH_TARGET,
                         )}
                         onClick={() => {
-                          void navigator.clipboard.writeText(calendarFeedUrl);
-                          toast.success(t('settings.workspace.copiedToClipboard'));
+                          void copyToClipboard(calendarFeedUrl).then(ok =>
+                            ok
+                              ? toast.success(t('settings.workspace.copiedToClipboard'))
+                              : toast.error(t('issueDetail.properties.copyFailed')),
+                          );
                         }}
                         title={t('settings.workspace.copyUrl')}
                         type="button"
@@ -935,8 +929,11 @@ const WorkspaceSettingsPage = observer(function WorkspaceSettingsPage() {
                       TOUCH_TARGET,
                     )}
                     onClick={() => {
-                      void navigator.clipboard.writeText(newPlaintext);
-                      toast.success(t('settings.workspace.copiedToClipboard'));
+                      void copyToClipboard(newPlaintext).then(ok =>
+                        ok
+                          ? toast.success(t('settings.workspace.copiedToClipboard'))
+                          : toast.error(t('issueDetail.properties.copyFailed')),
+                      );
                     }}
                     title={t('settings.workspace.copyToken')}
                     type="button"

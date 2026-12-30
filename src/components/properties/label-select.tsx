@@ -1,6 +1,7 @@
 'use client';
 
 import { Plus, Tag } from 'lucide-react';
+import { observer } from 'mobx-react-lite';
 import { PropertyPlaceholder } from '@/components/properties/property-placeholder';
 import { resolveCssVar } from '@/components/teams/color-swatch-picker';
 import { ColorDot } from '@/components/ui/color-dot';
@@ -142,7 +143,7 @@ export function LabelSelect({
  * "Create label “x”" under the list. Reads the store only here, so a plain
  * label picker (no `teamId`) never needs the provider.
  */
-function CreateLabelRow({
+const CreateLabelRow = observer(function CreateLabelRow({
   existing,
   name,
   onCreated,
@@ -198,4 +199,4 @@ function CreateLabelRow({
       <span className="truncate">{t('properties.label.createLabel', { name })}</span>
     </button>
   );
-}
+});

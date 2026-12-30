@@ -153,3 +153,28 @@ describe('MembersSection', () => {
     ]);
   });
 });
+
+describe('revoking an invitation', () => {
+  it('asks first', async () => {
+    net.gqlMutate.mockReset().mockResolvedValue({});
+    net.gqlQuery
+      .mockReset()
+      .mockImplementation((_query: string, _vars: unknown, field: string) =>
+        Promise.resolve(
+          field === 'organizationInvites'
+            ? [{ email: 'new@x.com', expiresAt: '1', id: 'inv', role: 'member', teams: [] }]
+            : [],
+        ),
+      );
+    signIn('owner');
+    render(<MembersSection orgName="Acme" />);
+    fireEvent.click(await screen.findByRole('button', { name: 'settings.workspace.inviteRevoke' }));
+    expect(net.gqlMutate).not.toHaveBeenCalled();
+    const dialog = screen.getByRole('dialog');
+    fireEvent.click(
+      within(dialog).getByRole('button', { name: 'settings.workspace.inviteRevoke' }),
+    );
+    await waitFor(() => expect(net.gqlMutate).toHaveBeenCalledTimes(1));
+    expect(net.gqlMutate.mock.calls[0]?.[1]).toEqual({ id: 'inv' });
+  });
+});

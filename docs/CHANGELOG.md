@@ -17,6 +17,83 @@ Conventions elsewhere live in [`PATTERNS.md`](PATTERNS.md); open findings live i
 
 ---
 
+## Recently shipped (2026-12-30, full multi-angle review)
+
+Eight read-only reviewers over auth, GraphQL authorization, sync, server logic,
+frontend, UI/a11y, infrastructure and a mechanical scan. No critical findings; the
+high ones were all on the deployment side.
+
+**Upgrading a compose stack** (commands in the README): managed-Redis users move the
+value to `REDIS_URL_OVERRIDE`, and attachments must be copied out of the old `app`
+container *before* it is recreated. Watchtower does not re-read compose files, so it
+alone never adds the new volume.
+
+The new API-key index is in `00000000000001_custom_constraints_and_triggers`, as the
+unreleased-migration policy asks, and again in a forward migration
+(`20261230120000_api_key_token_hash_index`, `CREATE UNIQUE INDEX IF NOT EXISTS`). **Trap:**
+the policy's "nothing is deployed" no longer holds for every install, and a database that
+already applied the custom migration never re-runs it — without the forward copy,
+`migrate deploy` would leave API-key requests scanning `auth_tokens` and
+`yarn db:verify:schema` failing there. The forward copy is a no-op on a fresh database.
+
+### Deployment and CI
+
+- Containers no longer take `REDIS_URL` from `.env`, which points at localhost for native dev. `REDIS_URL_OVERRIDE` mirrors `DATABASE_URL_OVERRIDE`.
+- Attachments persist in an `uploads` volume; before, every recreate deleted them. The image creates `/app/uploads` owned by `node` so a fresh volume inherits it.
+- The Traefik overlay sets `TRUST_PROXY_HEADERS`. `ws` and `yjs` wait for the app to be healthy, i.e. migrated.
+- Images publish only after the whole CI workflow passes (`ci.yml` is `workflow_call`, `docker.yml` calls it).
+- CI finds every `*.db.test` / `*.pool.test` suite and its variable itself. The hand-kept list had always skipped the notification suite.
+- Partial unique index on `auth_tokens(token_hash)` for API keys. The seed refuses `NODE_ENV=production` without `ALLOW_PRODUCTION_SEED=1`. Directly imported packages are declared.
+
+### Auth and HTTP
+
+- Logout and reuse detection now revoke tokens inside the 30-minute rotation grace window, a replay no longer extends it, and `DELETE /api/auth/session` revokes server-side: the whole token family, since a rotated predecessor can still be in that window.
+- Request bodies are capped (413): GraphQL 10 MB, SAML and SCIM 1 MB, Slack 64 KB, session 16 KB.
+- Addresses with mail-parser structure characters are refused and recipients are passed as single mailboxes: `1,victim@x` had its own rate-limit bucket and delivered to the victim.
+- With `TRUST_PROXY_HEADERS` unset, client IPs are unknown and share one larger bucket instead of skipping the per-IP limit. Sign-in is the exception: there the shared bucket only logs a warning (300 logins/hour, 500 verifies/15 min) and the per-email limit refuses, because one client filling a deployment-wide bucket would lock everybody out. SAML callbacks allow 300 a minute per IP: they come from browsers, so one IP can be an office.
+- Impersonation ends when the admin is suspended or demoted. SAML metadata answers every miss alike and is throttled.
+- A SCIM user submitted inactive gets back only what the directory sent (audit `scim.user_staged`). Reconnecting Slack updates the team id.
+- **Trap:** a non-numeric `first` made the complexity `NaN`, `INCRBY` errored, and the catch failed open. The estimator also had a quadratic regex and crashed on a `null` body.
+
+### GraphQL authorization
+
+- Impersonation is refused for invite create, member role/removal, webhook update and secret rotation, and GitHub secret reveal/rotation. Invites and secrets also need a signed-in session. API keys may still create and update webhooks: a deliberate, owner-approved exception.
+- The auto-close-parent cascade stays within the team. Burndown and velocity are closed to guests.
+- New audit entries: workspace export, team membership and role, team update (including a private flip), AI settings, Slack and GitHub disconnect, roadmap changes.
+- Limits on status updates (`body`, `bodyData`, `health`), custom-field values, comment reactions and the bulk id count.
+
+### Server logic
+
+- `addedToCycleAt` / `addedToProjectAt` are stamped only when membership changes, and `completedAt` / `canceledAt` survive a move between two states of one terminal type. Re-stamping bent burndown and lead time.
+- Triage accept/decline/duplicate go through the ordinary update path, so they run automations and notifications like any state change. The auto-close parent / sub-issue cascade is deliberately left out (owner decision): Undo restores one issue, so a decision may change no other. A triage-type target is refused. **Trap:** Undo is allowed only while `updatedAt === triagedAt`, and the automations a decision now triggers bumped `updatedAt`, so Undo was refused seconds after the decision. `triageDecisionAutomation` keeps the two equal for a rule's edit when nobody else has touched the issue, under the same row lock; an edit by a person still ends the undo. What a rule set besides the status (priority, label, assignee, comment) stays after an undo.
+- `cycleAddIssue` / `cycleRemoveIssue` use `applyIssueUpdate`, so history and webhooks see them. Rollover never targets a completed cycle.
+- CSV import opens a quote only at field start, escapes plain-text descriptions and keeps exported HTML.
+- Notifications page by `(createdAt, id)` (`beforeCursor`): bulk inserts share a `createdAt`.
+- A GitHub import page that outruns its markdown budget is asked for again; the client takes the first part back out of "already existing".
+- Also: team-health "overdue" excludes today; one-character team keys link PRs; PR `edited` / draft events are handled with state read from the PR; finished webhook deliveries are pruned (`webhook.deliveryRetentionDays`, 30); a backed-off delivery waits; the last-owner check runs under a per-org advisory lock; assignee eligibility is one function (`isAssignableUser`).
+
+### Sync and real time
+
+- Sub-teams whose parent is missing, and third-level teams, render (`TeamStore.tree` / `isRoot`).
+- Client requests time out (ticket and refresh 15s, delta 30s, bootstrap 120s, queued write 60s). **Trap: a timed-out write may already have committed.** Only writes known to be safe to repeat are sent again (`issueUpdate`, `issuesBulkUpdate`, `documentUpdate`, and `issueCreate` with its client id); any other is rolled back with its usual error. Either way of giving up is followed by a delta from the cursor held *before* the write was sent: the socket may have delivered the write before the rollback undid it, and an ordinary delta skips what it has seen.
+- An `online` event while a dead socket was still closing left two live sockets; the old one is now detached first.
+- The Yjs server caps frames at 8 MiB (`ws` defaulted to 100 MiB, before auth) and warns at 4 MiB of state.
+- Bootstrap filters `relatedIssue` by team visibility. WS admission re-validates the session and re-checks the socket cap without an await. Reconnects are jittered and immediate on `online`.
+- Recent issues are stored per user, by id only, and cleared on sign-out. Deleting an issue clears its reminder.
+
+### Frontend and UI
+
+- An untouched title or cycle field never writes back (`useSeededField`), and a sync update merges into the team-settings draft field by field instead of wiping it.
+- Label pickers offer only workspace and own-team labels (`src/lib/labels.ts`); the server silently dropped the rest.
+- `copyToClipboard` reports failure: plain-HTTP self-hosting has no `navigator.clipboard`.
+- Bulk archive/delete use the write guard; the issue page's `from` goes through `safePathUnder`.
+- Accessibility: submenus are `menuitemradio` / `menuitemcheckbox` with a visible check, editor popups set `aria-activedescendant`, plus names, `border-input`, contrast, stacking grids and default image alt text.
+- Invite revoke and team-member removal confirm; initiative create cannot be submitted twice.
+
+### Repository
+
+- `.claude/settings.json` allows named gate commands and read-only git instead of `node:*`, `python3:*`, `docker run:*`, `yarn:*` and `git:*` (owner decision).
+
 ## Recently shipped (2026-12-25, browser Sentry in the published image)
 
 `SENTRY_BROWSER_DSN` turns on browser error reporting at runtime. Until now it needed

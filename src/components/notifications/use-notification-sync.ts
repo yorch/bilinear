@@ -62,8 +62,8 @@ export async function fetchNotifications(
 
 /** "Load more": the page older than everything the inbox already holds. */
 export async function fetchOlderNotifications(notificationStore: NotificationStore): Promise<void> {
-  const before = notificationStore.oldestActiveCreatedAt;
-  const data = await gqlMutate(NOTIFICATIONS_PAGE_QUERY, { before, limit: PAGE_LIMIT });
+  const beforeCursor = notificationStore.oldestActiveCursor;
+  const data = await gqlMutate(NOTIFICATIONS_PAGE_QUERY, { beforeCursor, limit: PAGE_LIMIT });
   notificationStore.appendPage((data.notifications as DBNotification[] | null) ?? [], PAGE_LIMIT);
 }
 

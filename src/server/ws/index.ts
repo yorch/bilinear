@@ -360,6 +360,7 @@ wss.on(
       // skipped because the new client repopulated the count).
       void maybeReleaseOrgSubscription(orgId);
     },
+    revalidate: client => track(revalidateConnections([client])),
     subscribeOrg: ensureOrgSubscription,
     verifyTicket: verifyWsTicket,
   }),
@@ -425,6 +426,14 @@ startConfigInvalidation();
 const syncPruneTimer = setInterval(() => {
   track(syncService.pruneSyncActions()).catch((err: unknown) => {
     log.error({ err }, 'SyncAction retention sweep failed');
+  });
+}, SYNC_ACTION_PRUNE_INTERVAL_MS);
+
+// ─── Webhook delivery retention ─────────────────────────────────────────────
+// Same hourly cadence: a cheap delete that only has to run between requests.
+const deliveryPruneTimer = setInterval(() => {
+  track(webhookService.pruneDeliveries()).catch((err: unknown) => {
+    log.error({ err }, 'Webhook delivery retention sweep failed');
   });
 }, SYNC_ACTION_PRUNE_INTERVAL_MS);
 
@@ -506,6 +515,7 @@ async function shutdown() {
   }
   shuttingDown = true;
   clearInterval(webhookTimer);
+  clearInterval(deliveryPruneTimer);
   clearInterval(cycleRolloverTimer);
   clearInterval(reminderTimer);
   clearInterval(staleIssueTimer);

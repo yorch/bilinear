@@ -152,7 +152,7 @@ different relay. ~14 vars. **This is the primary migration target.**
 
 **(e) Deployment-orchestration vars the app never reads.** `APP_IMAGE`,
 `APP_PORT`, `POSTGRES_*`, `TRAEFIK_NAME`, `DOMAIN_APP`, `WATCHTOWER_*`,
-`COMPOSE_PROFILES`, `DATABASE_URL_OVERRIDE`, `REDIS_PASSWORD`. These are
+`COMPOSE_PROFILES`, `DATABASE_URL_OVERRIDE`, `REDIS_URL_OVERRIDE`, `REDIS_PASSWORD`. These are
 docker-compose inputs, not application config, and they sit in the same file
 with no separation. ~11 vars.
 

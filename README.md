@@ -144,6 +144,9 @@ In development, magic link codes are printed to the server console instead of be
 | `yarn analyze`               | Build with bundle analyzer (`ANALYZE=true`)            |
 | `node scripts/generate-pwa-icons.mjs` | Regenerate the committed PWA icons in `public/icons` |
 
+`db:seed` creates accounts with known credentials, so it refuses to run with
+`NODE_ENV=production` unless `ALLOW_PRODUCTION_SEED=1` is set.
+
 CI runs `lint`, `lint:tokens`, `typecheck`, `test` and `build` on every PR
 ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) — run all five locally
 before pushing.
@@ -292,7 +295,43 @@ The underlying `docker compose -f …` commands remain valid when Just is not
 installed; the recipes are a task-oriented interface over the existing overlay
 files, not a second deployment implementation.
 
-Required environment variables (in addition to defaults): `JWT_SECRET`, `JWT_REFRESH_SECRET`, `APP_URL`, `REDIS_URL`, and optionally `POSTGRES_PASSWORD`, `WS_PORT` (default 3001), SMTP / Google OAuth / GitHub OAuth settings. See `.env.example` for the full list.
+Required environment variables (in addition to defaults): `JWT_SECRET`, `JWT_REFRESH_SECRET`, `APP_URL`, and optionally `POSTGRES_PASSWORD`, `WS_PORT` (default 3001), SMTP / Google OAuth / GitHub OAuth settings. See `.env.example` for the full list.
+
+Inside the compose stacks, `DATABASE_URL` and `REDIS_URL` point at the bundled
+`postgres` and `redis` services whatever `.env` says. To use managed services,
+set `DATABASE_URL_OVERRIDE` and `REDIS_URL_OVERRIDE`.
+
+The `traefik` overlay sets `TRUST_PROXY_HEADERS=1`, so per-IP rate limits and
+audit-log IPs work behind it.
+
+#### Data and backups
+
+| Data        | Where                                             |
+| ----------- | ------------------------------------------------- |
+| Database    | `./data/postgres`                                 |
+| Redis       | `./data/redis`                                    |
+| Attachments | the `uploads` named volume (`/app/uploads` in `app`) |
+
+Back up the database and the attachments together:
+
+```bash
+P="docker compose -f docker-compose.prod.yml -f docker-compose.infra.yml"
+$P exec -T postgres pg_dump -U user bilinear > bilinear.sql   # your POSTGRES_USER / POSTGRES_DB
+$P cp app:/app/uploads ./uploads-backup
+```
+
+`down` keeps the volume; `down -v` deletes it.
+
+#### Upgrade notes
+
+- **Managed Redis:** `REDIS_URL` in `.env` is no longer passed to the containers.
+  Move the value to `REDIS_URL_OVERRIDE` before upgrading.
+- **Attachments:** stacks created before the `uploads` volume kept files inside
+  the `app` container, which recreating it deletes. Before upgrading, run
+  `$P cp app:/app/uploads ./uploads-backup`, then after `up` restore with
+  `$P cp ./uploads-backup/. app:/app/uploads` and
+  `$P exec -u root app chown -R node:node /app/uploads`.
+  Watchtower does not re-read compose files, so it alone never adds the volume.
 
 ### Production process requirements
 

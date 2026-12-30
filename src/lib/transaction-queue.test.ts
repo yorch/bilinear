@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { TransactionQueue } from './transaction-queue';
+import { useFakeAbortTimeouts as fakeAbortTimeouts } from '@/test/abort-timeout';
+import { QUEUED_MUTATION_TIMEOUT_MS } from './sync-config';
+import { TransactionQueue, WRITE_UNCONFIRMED_EVENT } from './transaction-queue';
 
 // `db` is Dexie-backed (IndexedDB) — unavailable in the node test
 // environment, so we mock only the surface `transaction-queue.ts` touches.
@@ -111,7 +113,7 @@ describe('TransactionQueue', () => {
     const queue = new TransactionQueue();
     queue.enqueue('m', { id: '1', input: { text: 'new' } }, undefined, { lateInput });
     await flushMicrotasks();
-    expect(gqlMock).toHaveBeenLastCalledWith('m', { id: '1', input: { text: 'new' } });
+    expect(gqlMock.mock.lastCall?.slice(0, 2)).toEqual(['m', { id: '1', input: { text: 'new' } }]);
 
     const row = dbMocks.put.mock.calls[0][0];
     // A reload: the page that comes back does not know what the last one sent.
@@ -120,10 +122,10 @@ describe('TransactionQueue', () => {
     stored = [{ ...row, createdAt: Date.now() - 3_600_000, tabId: 'closed' }];
     await TransactionQueue.hydrate({ orgId: 'org-1', userId: 'user-1' });
     await vi.waitFor(() => expect(gqlMock).toHaveBeenCalledTimes(2));
-    expect(gqlMock).toHaveBeenLastCalledWith('m', {
-      id: '1',
-      input: { text: 'new', textBase: 'old' },
-    });
+    expect(gqlMock.mock.lastCall?.slice(0, 2)).toEqual([
+      'm',
+      { id: '1', input: { text: 'new', textBase: 'old' } },
+    ]);
   });
 
   it('treats GraphQL application errors as permanent: drops the tx and calls onError', async () => {
@@ -254,6 +256,106 @@ describe('TransactionQueue', () => {
     expect(onError).not.toHaveBeenCalled();
     expect(onSuccess).toHaveBeenCalledWith({ ok: true });
     expect(gqlMock).toHaveBeenCalledTimes(3);
+  });
+
+  /** The server never answers `unanswered`, and answers everything else at once. */
+  async function stallServer(unanswered: string) {
+    vi.useFakeTimers();
+    fakeAbortTimeouts();
+    const { gql } = await vi.importActual<typeof import('./graphql')>('./graphql');
+    gqlMock.mockImplementation(gql as never);
+    const sent: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((_url: string, init: RequestInit) => {
+        const { query } = JSON.parse(init.body as string) as { query: string };
+        sent.push(query);
+        if (query === unanswered) {
+          return new Promise((_, reject) => {
+            init.signal?.addEventListener('abort', () => reject(init.signal?.reason));
+          });
+        }
+        return Promise.resolve({ json: async () => ({ data: {} }), ok: true });
+      }),
+    );
+    const page = new EventTarget();
+    const unconfirmed: unknown[] = [];
+    page.addEventListener(WRITE_UNCONFIRMED_EVENT, e =>
+      unconfirmed.push((e as CustomEvent).detail),
+    );
+    vi.stubGlobal('window', page);
+    return { sent, unconfirmed };
+  }
+
+  it.each([
+    ['a create without a client id', '($i: I!) { issueCreate(input: $i) { success } }', {}],
+    ['a relation', '($i: I!) {\n  issueRelationCreate(input: $i) { success }\n}', { id: 'r' }],
+    ['a delete', '($id: ID!) { issueDelete(id: $id) { success } }', undefined],
+  ])('never sends %s twice when the first got no answer', async (_what, body, input) => {
+    const { sent, unconfirmed } = await stallServer(`mutation${body}`);
+    let cursor = '10-1';
+    TransactionQueue.setCursorSource(() => cursor);
+    const onError = vi.fn();
+    const onSuccess = vi.fn();
+    const queue = new TransactionQueue();
+    queue.enqueue(`mutation${body}`, input ? { input } : { id: 'a' }, { onError });
+    queue.enqueue('mutation Second', { id: 'b' }, { onSuccess });
+    await vi.advanceTimersByTimeAsync(1_000);
+    cursor = '20-2';
+
+    await vi.advanceTimersByTimeAsync(QUEUED_MUTATION_TIMEOUT_MS);
+
+    expect(sent).toEqual([`mutation${body}`, 'mutation Second']);
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onSuccess).toHaveBeenCalledTimes(1);
+    expect(TransactionQueue.pendingCount()).toBe(0);
+    // Where to look for the write, should the server have committed it.
+    expect(unconfirmed).toEqual([{ since: '10-1' }]);
+    await vi.advanceTimersByTimeAsync(4 * QUEUED_MUTATION_TIMEOUT_MS);
+    expect(sent).toHaveLength(2);
+    vi.mocked(AbortSignal.timeout).mockRestore();
+  });
+
+  it('does not keep an unanswered write for later when the connection is gone', async () => {
+    const mutation = 'mutation D($id: ID!) { issueDelete(id: $id) { success } }';
+    const { sent } = await stallServer(mutation);
+    const onError = vi.fn();
+    new TransactionQueue().enqueue(mutation, { id: 'a' }, { onError });
+    await vi.advanceTimersByTimeAsync(1_000);
+    vi.stubGlobal('navigator', { onLine: false });
+    await vi.advanceTimersByTimeAsync(QUEUED_MUTATION_TIMEOUT_MS);
+    expect(sent).toHaveLength(1);
+    expect(onError).toHaveBeenCalledTimes(1);
+    vi.mocked(AbortSignal.timeout).mockRestore();
+  });
+
+  it.each([
+    [
+      'an edit',
+      'mutation IssueUpdate($id: ID!) {\n    issueUpdate(id: $id) { success } }',
+      { id: 'a', input: {} },
+    ],
+    [
+      'a create with a client id',
+      'mutation C($input: I!) { issueCreate(input: $input) { success } }',
+      { input: { id: 'a' } },
+    ],
+  ])('repeats %s that got no answer, then gives up and moves on', async (_w, mutation, vars) => {
+    const { sent, unconfirmed } = await stallServer(mutation);
+    const onError = vi.fn();
+    const onSuccess = vi.fn();
+    const queue = new TransactionQueue();
+    queue.enqueue(mutation, vars, { onError });
+    queue.enqueue('mutation Second', { id: 'b' }, { onSuccess });
+
+    await vi.advanceTimersByTimeAsync(4 * QUEUED_MUTATION_TIMEOUT_MS + 14_000);
+
+    expect(sent.filter(q => q === mutation)).toHaveLength(4);
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onSuccess).toHaveBeenCalledTimes(1);
+    expect(TransactionQueue.pendingCount()).toBe(0);
+    expect(unconfirmed).toHaveLength(1);
+    vi.mocked(AbortSignal.timeout).mockRestore();
   });
 
   // §1.5: a RATELIMITED GraphQL error is the one application error the server

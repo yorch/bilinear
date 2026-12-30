@@ -642,6 +642,7 @@
     "usingDefault": "Default",
     "webhook": {
       "autoDisableAfter": "Auto-disable after consecutive failures",
+      "deliveryRetentionDays": "Keep webhook delivery history (days)",
       "maxAttempts": "Webhook delivery attempts",
       "requestTimeoutMs": "Webhook request timeout (ms)"
     }
@@ -764,6 +765,7 @@
       "archived": "Cycle archived",
       "archiveError": "Failed to archive cycle",
       "archiveTitle": "Archive cycle",
+      "back": "Back to cycles",
       "clickToEditDates": "Click to edit dates",
       "clickToEditDescription": "Click to edit description",
       "clickToEditName": "Click to edit name",
@@ -1997,7 +1999,8 @@
     "estimate": {
       "noEstimate": "No estimate",
       "set": "Set",
-      "setEstimate": "Set estimate"
+      "setEstimate": "Set estimate",
+      "value": "Estimate"
     },
     "label": {
       "createFailed": "Couldn't create label",
@@ -2183,6 +2186,7 @@
           "updated": "Automation rule updated"
         },
         "github": {
+          "disconnected": "GitHub disconnected",
           "webhook_secret_revealed": "GitHub webhook secret revealed",
           "webhook_secret_rotated": "GitHub webhook secret rotated"
         },
@@ -2209,9 +2213,16 @@
           "role_changed": "Member role changed"
         },
         "organization": {
+          "ai_settings_updated": "AI features turned on or off",
+          "exported": "Workspace data exported",
           "updated": "Workspace updated"
         },
-        "project": {},
+        "project": {
+          "roadmap_visibility_changed": "Project roadmap visibility changed"
+        },
+        "roadmap": {
+          "updated": "Public roadmap updated"
+        },
         "saml": {
           "configured": "SAML configured",
           "disabled": "SAML disabled",
@@ -2225,14 +2236,23 @@
           "token_revoked": "SCIM token revoked",
           "user_deprovisioned": "User removed by SCIM",
           "user_provisioned": "User added by SCIM",
+          "user_staged": "Inactive user submitted by SCIM",
           "user_updated": "User renamed by SCIM"
         },
         "settings": {
           "config_changed": "Configuration changed"
         },
+        "slack": {
+          "default_team_changed": "Slack default team changed",
+          "disconnected": "Slack disconnected"
+        },
         "team": {
           "created": "Team created",
-          "deleted": "Team deleted"
+          "deleted": "Team deleted",
+          "member_added": "Team member added",
+          "member_removed": "Team member removed",
+          "member_role_changed": "Team member role changed",
+          "updated": "Team updated"
         },
         "webhook": {
           "archived": "Webhook archived",
@@ -2297,8 +2317,12 @@
         "Organization": "Workspace",
         "OrganizationInvite": "Invite",
         "OrganizationMember": "Member",
+        "Project": "Project",
+        "PublicRoadmap": "Public roadmap",
         "Setting": "Setting",
+        "SlackIntegration": "Slack integration",
         "Team": "Team",
+        "TeamMembership": "Team member",
         "User": "User",
         "Webhook": "Webhook"
       },
@@ -3012,6 +3036,7 @@
       "inviteReplaced": "New invitation sent to {email}. The earlier link no longer works.",
       "inviteResend": "Send again",
       "inviteRevoke": "Revoke",
+      "inviteRevokeConfirm": "Revoke the invitation for {email}? The link they were sent will stop working.",
       "inviteRevoked": "Invitation revoked",
       "inviteRevokeFailed": "Could not revoke the invitation",
       "inviteSend": "Send invitation",
@@ -3155,7 +3180,6 @@
     "roleGuest": "Guest",
     "roleMember": "Member",
     "searchMembersToAdd": "Search members to add…",
-    "yes": "Yes",
     "you": "you"
   },
   "theme": {

@@ -37,6 +37,15 @@ describe('AUDIT_ACTIONS', () => {
       .join('\n');
     expect(AUDIT_ACTIONS.filter(a => !sources.includes(`'${a}'`))).toEqual([]);
   });
+
+  it('offers every action the server type allows', () => {
+    const union = readFileSync('src/server/services/audit-log.service.ts', 'utf8')
+      .split('export type AuditAction =')[1]
+      .split(';')[0];
+    const actions = [...union.matchAll(/'([^']+)'/g)].map(m => m[1]);
+    expect(actions.length).toBeGreaterThan(0);
+    expect([...AUDIT_ACTIONS].sort()).toEqual(actions.sort());
+  });
 });
 
 describe('auditActionLabel', () => {

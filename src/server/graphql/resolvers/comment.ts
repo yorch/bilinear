@@ -192,7 +192,8 @@ export const commentResolvers = {
             issueId: comment.issueId,
             newValue: id,
           })
-          .catch(() => {});
+          // History is best-effort: the comment is already resolved and synced.
+          .catch(err => logger.warn({ err }, 'activity write failed: commentResolved'));
         return { comment, lastSyncId: sync.id.toString(), success: true };
       } catch (err) {
         handleCommentError(err);
@@ -217,7 +218,7 @@ export const commentResolvers = {
             issueId: comment.issueId,
             oldValue: id,
           })
-          .catch(() => {});
+          .catch(err => logger.warn({ err }, 'activity write failed: commentUnresolved'));
         return { comment, lastSyncId: sync.id.toString(), success: true };
       } catch (err) {
         handleCommentError(err);

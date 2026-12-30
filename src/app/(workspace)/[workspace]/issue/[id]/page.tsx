@@ -20,6 +20,7 @@ import { useIssueShortcuts } from '@/hooks/use-issue-shortcuts';
 import { useIssueUpdate } from '@/hooks/use-issue-update';
 import { useRetryableFetch } from '@/hooks/use-retryable-fetch';
 import { useTranslations } from '@/hooks/use-translations';
+import { safePathUnder } from '@/lib/deep-link';
 import { gqlMutate, isGqlErrorCode, isPermissionError } from '@/lib/graphql';
 import { toIssueDetail, toIssueLabels, toIssueSyncRow, toIssueUsers } from '@/lib/issue-mappers';
 import { getErrorMessage } from '@/lib/utils';
@@ -47,7 +48,7 @@ const ISSUE_QUERY = `
       id identifier number title description priority estimate stateId teamId organizationId
       assigneeId projectId cycleId parentId dueDate startDate snoozedUntilAt projectMilestoneId
       branchName sortOrder prioritySortOrder trashed createdAt updatedAt
-      labels { id name color }
+      labels { id name color teamId }
       team {
         id key
         states { id name color type }
@@ -55,7 +56,7 @@ const ISSUE_QUERY = `
       }
     }
     labels {
-      nodes { id name color }
+      nodes { id name color teamId }
     }
   }
 `;
@@ -74,7 +75,7 @@ const IssueDetailPage = observer(function IssueDetailPage() {
   // issue's own team page. Validated to stay within this workspace.
   const fromPath = searchParams.get('from');
   const fromLabel = searchParams.get('fromLabel');
-  const returnTo = fromPath?.startsWith(`/${workspace}/`) && fromLabel ? fromPath : null;
+  const returnTo = fromLabel ? safePathUnder(fromPath, `/${workspace}`) : null;
 
   // The page renders from the shared `issueStore` — the same pool the list and
   // the overlay panel read — so a remote edit (WS SyncAction), a start date or a

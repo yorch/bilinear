@@ -242,3 +242,34 @@ describe('BulkActionBar', () => {
     expect(onUpdate).toHaveBeenLastCalledWith({ removeLabelIds: ['l1'] });
   });
 });
+
+describe('BulkActionBar labels', () => {
+  const labels = [
+    { color: 'c', id: 'ws', name: 'Workspace' },
+    { color: 'c', id: 'eng', name: 'EngOnly', teamId: 't-eng' },
+    { color: 'c', id: 'ops', name: 'OpsOnly', teamId: 't-ops' },
+  ];
+  const shown = () =>
+    ['Workspace', 'EngOnly', 'OpsOnly'].filter(
+      name => screen.queryByRole('button', { name }) !== null,
+    );
+
+  it('offers workspace labels only for a selection spanning teams', () => {
+    render(<BulkActionBar {...base} labels={labels} mixedTeams />);
+    fireEvent.click(screen.getByRole('button', { name: 'issues.label' }));
+    expect(shown()).toEqual(['Workspace']);
+  });
+
+  it("adds the shared team's labels", () => {
+    render(<BulkActionBar {...base} labels={labels} teamId="t-eng" />);
+    fireEvent.click(screen.getByRole('button', { name: 'issues.label' }));
+    expect(shown()).toEqual(['Workspace', 'EngOnly']);
+  });
+
+  it('can still remove a label the selection carries', () => {
+    render(<BulkActionBar {...base} appliedLabelIds={['ops']} labels={labels} mixedTeams />);
+    fireEvent.click(screen.getByRole('button', { name: 'issues.bulkMore' }));
+    fireEvent.click(screen.getByRole('button', { name: 'issues.bulkRemoveLabel' }));
+    expect(shown()).toEqual(['Workspace', 'OpsOnly']);
+  });
+});

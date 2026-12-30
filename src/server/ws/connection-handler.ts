@@ -19,6 +19,8 @@ interface ConnectionDeps {
   getVisibility: (userId: string, orgId: string) => Promise<SyncVisibility>;
   /** Called after an org's last socket closed. */
   releaseOrg: (orgId: string) => void;
+  /** Closes the socket if its session no longer holds, else refreshes its scope. */
+  revalidate: (client: ClientInfo) => Promise<void>;
   /** Resolves once the org's stream is flowing; rejects if it cannot. */
   subscribeOrg: (orgId: string) => Promise<void>;
   verifyTicket: (token: string) => Promise<WsTicketPayload>;
@@ -85,8 +87,14 @@ export function createConnectionHandler(deps: ConnectionDeps) {
       }
       const { orgId, ssoExempt, userId } = session;
 
-      if (connections.countForUser(orgId, userId) >= MAX_SOCKETS_PER_USER) {
-        ws.close(4004, 'Too many connections');
+      const refuseOverCap = () => {
+        const isOver = connections.countForUser(orgId, userId) >= MAX_SOCKETS_PER_USER;
+        if (isOver) {
+          ws.close(4004, 'Too many connections');
+        }
+        return isOver;
+      };
+      if (refuseOverCap()) {
         return;
       }
 
@@ -97,8 +105,18 @@ export function createConnectionHandler(deps: ConnectionDeps) {
         return;
       }
 
-      client = connections.add(orgId, userId, ws, visibility, ssoExempt);
+      // Again, with no await before `add`: sockets opened at the same time all
+      // passed the check above.
+      if (refuseOverCap()) {
+        return;
+      }
+
+      const admitted = connections.add(orgId, userId, ws, visibility, ssoExempt);
+      client = admitted;
       await deps.subscribeOrg(orgId);
+      // The ticket only says the session was good when it was issued. Checked once
+      // subscribed, so that a revocation from here on reaches this socket too.
+      await deps.revalidate(admitted);
       if (ws.readyState !== OPEN) {
         return;
       }

@@ -344,3 +344,23 @@ describe('GlobalCreateIssueModal defaults', () => {
     });
   });
 });
+
+describe('GlobalCreateIssueModal template shortcut', () => {
+  it('opens the templates on Option+C, which types another character on macOS', () => {
+    const { issueTemplateStore, teamStore, uiStore, workflowStateStore } = storeHolder.current;
+    runInAction(() => {
+      teamStore.upsertMany([{ createdAt: '1', id: 'eng', key: 'ENG', name: 'Eng' } as never]);
+      workflowStateStore.upsertMany([
+        { color: 'c', id: 's', name: 's', position: 0, teamId: 'eng', type: 'backlog' } as never,
+      ]);
+      issueTemplateStore.upsertMany([
+        { id: 'tpl', name: 'Bug report', teamId: 'eng', templateData: {} } as never,
+      ]);
+      uiStore.createIssueModalOpen = true;
+    });
+    render(<GlobalCreateIssueModal />);
+    expect(screen.queryByText('issueDetail.templates.title')).toBeNull();
+    fireEvent.keyDown(window, { altKey: true, code: 'KeyC', key: 'ç' });
+    expect(screen.getByText('issueDetail.templates.title')).toBeInTheDocument();
+  });
+});

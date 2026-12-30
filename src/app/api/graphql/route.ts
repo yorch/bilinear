@@ -13,8 +13,13 @@ import { resolvers } from '@/server/graphql/resolvers';
 import { typeDefs } from '@/server/graphql/schema';
 import { env } from '@/server/lib/env';
 import { computeOperationComplexity, MAX_QUERY_COMPLEXITY } from '@/server/lib/graphql-complexity';
+import { MAX_GRAPHQL_BODY_BYTES } from '@/server/lib/limits';
 import { logger, runWithRequestContext } from '@/server/lib/logger';
-import { isOriginStringAllowed, rateLimitKeyIp } from '@/server/lib/request-security';
+import {
+  isOriginStringAllowed,
+  rateLimitKeyIp,
+  readBodyCapped,
+} from '@/server/lib/request-security';
 import {
   buildRateLimitedResponse,
   checkFixedWindow,
@@ -299,17 +304,40 @@ async function handleRequest(req: NextRequest): Promise<Response> {
       }
     }
 
+    // Read the body once, under a hard cap. Apollo's handler would otherwise
+    // `req.json()` an arbitrarily large upload into memory before any
+    // validation runs — for anonymous callers too. req.body is a one-shot
+    // ReadableStream and req.clone()'s tee semantics are unreliable in some
+    // Node.js / Next.js versions (they can leave Apollo with an empty body),
+    // so the buffered text is handed to Apollo in a fresh request instead.
+    const rawBody = await readBodyCapped(req, MAX_GRAPHQL_BODY_BYTES);
+    if (!rawBody) {
+      logger.warn({ clientIp: ctx.clientIp }, 'GraphQL request body over the size cap');
+      return new Response(
+        JSON.stringify({
+          errors: [
+            {
+              extensions: { code: 'BAD_USER_INPUT' },
+              message: `Request body exceeds ${MAX_GRAPHQL_BODY_BYTES} bytes`,
+            },
+          ],
+        }),
+        { headers: { 'Content-Type': 'application/json' }, status: 413 },
+      );
+    }
+    const bodyText = rawBody.toString('utf8');
+    const reqForApollo = new NextRequest(req.url, {
+      body: bodyText || null,
+      headers: req.headers,
+      method: req.method,
+    });
+    requestContextCache.set(reqForApollo, ctx);
+
     // Complexity-weighted per-user limiting for authenticated requests.
     if (ctx.userId) {
-      // req.body is a one-shot ReadableStream. Avoid req.clone() — tee semantics
-      // are unreliable in some Node.js / Next.js versions and can leave Apollo's
-      // handler with an empty body (SyntaxError: Unexpected end of JSON input).
-      // Instead, read the body text once and reconstruct a fresh request for Apollo.
-      let bodyText = '';
-      let body: { query?: string; variables?: Record<string, unknown> } = {};
+      let body: unknown;
       try {
-        bodyText = await req.text();
-        body = JSON.parse(bodyText) as typeof body;
+        body = JSON.parse(bodyText);
       } catch {
         // Non-JSON or empty body — proceed without complexity estimate.
       }
@@ -322,21 +350,13 @@ async function handleRequest(req: NextRequest): Promise<Response> {
         return buildRateLimitedResponse(headers);
       }
 
-      // Reconstruct a new request with the buffered body so Apollo can read it.
-      const reqForApollo = new NextRequest(req.url, {
-        body: bodyText || null,
-        headers: req.headers,
-        method: req.method,
-      });
-      requestContextCache.set(reqForApollo, ctx);
       const response = await handler(reqForApollo);
       // Return a cloned response with rate-limit headers (Response is immutable).
       // The per-operation access log is emitted by observabilityPlugin.
       return withRateLimitHeaders(response, headers);
     }
 
-    requestContextCache.set(req, ctx);
-    return handler(req);
+    return handler(reqForApollo);
   });
 }
 

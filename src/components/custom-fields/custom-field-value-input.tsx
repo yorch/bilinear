@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { DateField } from '@/components/ui/date-field';
+import { Input } from '@/components/ui/input';
 import { SimpleSelect } from '@/components/ui/select';
 import { useFormatters } from '@/hooks/use-formatters';
 import { useTranslations } from '@/hooks/use-translations';
@@ -134,9 +135,9 @@ function TextInput({
   const showDisplay = display !== undefined && !focused;
 
   return (
-    <input
+    <Input
       aria-label={label}
-      className="rounded-md border border-border bg-card px-2 py-1 text-xs"
+      className="w-auto px-2 py-1 text-xs"
       onBlur={() => {
         setFocused(false);
         if (draft !== value) {

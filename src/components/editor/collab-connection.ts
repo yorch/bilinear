@@ -14,6 +14,7 @@ import {
   COLLAB_STALE_REASON,
   COLLAB_TOKEN_SEPARATOR,
 } from '@/lib/collab';
+import { SESSION_REQUEST_TIMEOUT_MS } from '@/lib/sync-config';
 
 /** How long joining may take before the room counts as out of reach. */
 const GIVE_UP_MS = 4_000;
@@ -62,7 +63,12 @@ export interface CollabConnectionOptions {
 
 // A short-lived ticket: the Yjs server never sees the long-lived access cookie.
 async function fetchWsTicket(): Promise<string> {
-  const res = await fetch('/api/auth/ws-ticket', { cache: 'no-store', credentials: 'include' });
+  // A rejection, the timeout's included, reaches `onAuthenticationFailed`.
+  const res = await fetch('/api/auth/ws-ticket', {
+    cache: 'no-store',
+    credentials: 'include',
+    signal: AbortSignal.timeout(SESSION_REQUEST_TIMEOUT_MS),
+  });
   if (!res.ok) {
     throw new Error('Failed to fetch ws-ticket for YJS');
   }

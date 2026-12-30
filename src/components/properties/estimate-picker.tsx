@@ -4,6 +4,7 @@ import { Gauge } from 'lucide-react';
 import { useState } from 'react';
 import { PropertyPlaceholder } from '@/components/properties/property-placeholder';
 import { Badge } from '@/components/ui/badge';
+import { Input } from '@/components/ui/input';
 import { SelectPopover } from '@/components/ui/select-popover';
 import { useTranslations } from '@/hooks/use-translations';
 import { cn, TOUCH_TARGET } from '@/lib/utils';
@@ -220,8 +221,9 @@ function NumericInput({
           focuses on open too, and a child effect runs *before* its parent's, so
           the two fought and the panel won — landing focus on "Set" instead of
           this field. One mechanism, owned by the panel. */}
-      <input
-        className="w-20 rounded border border-border bg-transparent px-2 py-1 text-sm text-foreground outline-none focus:border-brand"
+      <Input
+        aria-label={t('properties.estimate.value')}
+        className="w-20 px-2 py-1"
         data-autofocus
         min={0}
         onChange={e => setDraft(e.target.value)}

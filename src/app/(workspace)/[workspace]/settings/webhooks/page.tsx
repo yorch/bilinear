@@ -21,6 +21,7 @@ import { useFormatters } from '@/hooks/use-formatters';
 import { useRetryOnRoleChange } from '@/hooks/use-retry-on-role-change';
 import { useRetryableFetch } from '@/hooks/use-retryable-fetch';
 import { useTranslations } from '@/hooks/use-translations';
+import { copyToClipboard } from '@/lib/clipboard';
 import { gql, gqlQuery, isPermissionError } from '@/lib/graphql';
 import { toast } from '@/lib/toast';
 import { cn, getErrorMessage, TOUCH_TARGET } from '@/lib/utils';
@@ -546,8 +547,11 @@ export default function WebhooksSettingsPage() {
   };
 
   const copySecret = (secret: string) => {
-    void navigator.clipboard.writeText(secret);
-    toast.success(t('settings.webhooks.secretCopied'));
+    void copyToClipboard(secret).then(ok =>
+      ok
+        ? toast.success(t('settings.webhooks.secretCopied'))
+        : toast.error(t('issueDetail.properties.copyFailed')),
+    );
   };
 
   if (loading) {

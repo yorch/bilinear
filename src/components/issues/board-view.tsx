@@ -23,15 +23,8 @@ import {
 import { CSS } from '@dnd-kit/utilities';
 import { defaultRangeExtractor, useVirtualizer } from '@tanstack/react-virtual';
 import { ChevronDown, ChevronRight, Columns3, GripVertical } from 'lucide-react';
-import {
-  memo,
-  type ReactNode,
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-} from 'react';
+import { observer } from 'mobx-react-lite';
+import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { LabelDot } from '@/components/properties/label-select';
 import { PriorityIcon, priorityLabelKey } from '@/components/properties/priority-icon';
 import { Badge } from '@/components/ui/badge';
@@ -107,11 +100,11 @@ interface BoardCardProps {
 }
 
 /**
- * Memoised: during a drag dnd-kit re-renders every sortable card each time the
- * card under the pointer changes, and on a long board the card's contents are
- * nearly all of that work.
+ * Memoised (by `observer`): during a drag dnd-kit re-renders every sortable card
+ * each time the card under the pointer changes, and on a long board the card's
+ * contents are nearly all of that work.
  */
-const BoardCardInner = memo(function BoardCardInner({
+const BoardCardInner = observer(function BoardCardInner({
   issue,
   users,
   selected,

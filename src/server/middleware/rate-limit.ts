@@ -1,6 +1,7 @@
 import { env } from '../lib/env';
 import { logger } from '../lib/logger';
 import { redis } from '../lib/redis';
+import { UNKNOWN_IP_BUCKET } from '../lib/request-security';
 
 /**
  * Per-user rate limit configuration.
@@ -14,6 +15,8 @@ const REQUEST_LIMIT = 5_000;
 // one per-hour) can't be confused with each other.
 const HOURLY_COMPLEXITY_BUDGET = 250_000;
 const MAX_SINGLE_COMPLEXITY = 10_000;
+/** Connection page size assumed when the request names none. */
+const DEFAULT_FIRST = 50;
 
 /**
  * Calculate GraphQL operation complexity.
@@ -27,14 +30,26 @@ const MAX_SINGLE_COMPLEXITY = 10_000;
  * A production implementation would use graphql-query-complexity, but this
  * approximation is sufficient for the Alpha milestone.
  */
-export function estimateComplexity(body: {
-  query?: string;
-  variables?: Record<string, unknown>;
-}): number {
-  const query = body.query ?? '';
-  // Count field selections as a proxy for complexity
-  const fieldMatches = query.match(/\w+\s*[{(]/g) ?? [];
-  const firstArg = (body.variables?.first as number | undefined) ?? 50;
+export function estimateComplexity(body: unknown): number {
+  // `body` is whatever the client's JSON parsed to — `null`, an array, a
+  // string — so nothing about its shape is assumed.
+  const { query, variables } = (body && typeof body === 'object' ? body : {}) as {
+    query?: unknown;
+    variables?: unknown;
+  };
+  // Count field selections as a proxy for complexity. The leading `\b` is
+  // load-bearing: without it the engine retries `\w+` from every offset inside
+  // a long word, which is quadratic — a multi-megabyte run of letters in
+  // `query` pinned a CPU for minutes.
+  const fieldMatches = typeof query === 'string' ? (query.match(/\b\w+\s*[{(]/g) ?? []) : [];
+  const first =
+    variables && typeof variables === 'object'
+      ? (variables as Record<string, unknown>).first
+      : undefined;
+  // A non-numeric `first` ({"first":"x"}) must not reach the arithmetic: NaN
+  // here became `INCRBY key NaN`, a Redis error, and the limiter failing open.
+  const firstArg =
+    typeof first === 'number' && Number.isFinite(first) && first > 0 ? first : DEFAULT_FIRST;
   // Rough formula: fields * first-arg multiplier, capped at max
   const estimate = Math.min(fieldMatches.length * firstArg * 0.1, MAX_SINGLE_COMPLEXITY);
   return Math.max(1, Math.round(estimate));
@@ -46,8 +61,15 @@ export function estimateComplexity(body: {
  */
 export async function checkRateLimit(
   userId: string,
-  complexity: number,
+  rawComplexity: number,
 ): Promise<{ headers: Record<string, string>; exceeded: boolean }> {
+  // INCRBY takes an integer. Anything else is a Redis error, which the catch
+  // below turns into "allow" — so an uncountable request is charged the
+  // single-request maximum rather than nothing.
+  const complexity =
+    Number.isFinite(rawComplexity) && rawComplexity > 0
+      ? Math.min(Math.round(rawComplexity), MAX_SINGLE_COMPLEXITY)
+      : MAX_SINGLE_COMPLEXITY;
   const bucketKey = `rl:${userId}:${Math.floor(Date.now() / 1000 / WINDOW_SECONDS)}`;
   const reqKey = `${bucketKey}:req`;
   const cmpKey = `${bucketKey}:cmp`;
@@ -179,6 +201,15 @@ export async function checkFixedWindow(
 }
 
 /**
+ * Per-email / per-IP caps on the unauthenticated auth mutations.
+ * `unknownIpWarning` refuses nobody; see `checkAuthMutationLimit`.
+ */
+const AUTH_LIMITS = {
+  login: { perEmail: 5, perIp: 20, unknownIpWarning: 300, windowSeconds: 60 * 60 },
+  verify: { perEmail: 10, perIp: 50, unknownIpWarning: 500, windowSeconds: 15 * 60 },
+} as const;
+
+/**
  * Enforce per-email + per-IP limits on an unauthenticated auth mutation.
  *
  * - login:  5 req / hour / email, 20 req / hour / IP
@@ -189,8 +220,12 @@ export async function checkFixedWindow(
  * 10 attempts/email × N emails = unbounded total attempts from one IP.
  * Capping per-IP closes that hole.
  *
- * IP is best-effort — requests without a forwarded IP only trip the
- * per-email limit.
+ * When the client IP cannot be established (`getClientIp` returned null) only
+ * the per-email cap refuses. All such requests are still counted together, but
+ * that one bucket covers the whole deployment: refusing on it would let a single
+ * anonymous client lock everybody out of sign-in. Crossing its threshold is
+ * logged instead, because until `TRUST_PROXY_HEADERS` is set the cross-email
+ * hole above is open.
  */
 export async function checkAuthMutationLimit(
   kind: 'login' | 'verify',
@@ -210,24 +245,29 @@ export async function checkAuthMutationLimit(
     return { exceeded: false };
   }
 
+  const limits = AUTH_LIMITS[kind];
   const emailKey = `rl:auth:${kind}:email:${email.toLowerCase()}`;
-  const ipKey = clientIp ? `rl:auth:${kind}:ip:${clientIp}` : null;
-
-  if (kind === 'login') {
-    const [byEmail, byIp] = await Promise.all([
-      checkFixedWindow(emailKey, 5, 60 * 60, failClosed),
-      ipKey
-        ? checkFixedWindow(ipKey, 20, 60 * 60, failClosed)
-        : Promise.resolve({ count: 0, exceeded: false }),
-    ]);
-    return { exceeded: byEmail.exceeded || byIp.exceeded };
-  }
+  const ipKey = `rl:auth:${kind}:ip:${clientIp ?? UNKNOWN_IP_BUCKET}`;
 
   const [byEmail, byIp] = await Promise.all([
-    checkFixedWindow(emailKey, 10, 15 * 60, failClosed),
-    ipKey
-      ? checkFixedWindow(ipKey, 50, 15 * 60, failClosed)
-      : Promise.resolve({ count: 0, exceeded: false }),
+    checkFixedWindow(emailKey, limits.perEmail, limits.windowSeconds, failClosed),
+    checkFixedWindow(
+      ipKey,
+      clientIp ? limits.perIp : limits.unknownIpWarning,
+      limits.windowSeconds,
+      failClosed,
+    ),
   ]);
-  return { exceeded: byEmail.exceeded || byIp.exceeded };
+  if (clientIp) {
+    return { exceeded: byEmail.exceeded || byIp.exceeded };
+  }
+  // The counter is shared by every server process and passes each value once, so
+  // this logs once per window.
+  if (byIp.count === limits.unknownIpWarning + 1) {
+    logger.warn(
+      { kind, threshold: limits.unknownIpWarning, windowSeconds: limits.windowSeconds },
+      'Unusually many sign-in requests from unknown client IPs. Only the per-email limit applies to them: set TRUST_PROXY_HEADERS=1 behind a proxy that overwrites X-Forwarded-For to get per-IP limits.',
+    );
+  }
+  return { exceeded: byEmail.exceeded };
 }

@@ -416,6 +416,9 @@ export class CycleService {
         orderBy: { startsAt: 'asc' },
         where: {
           archivedAt: null,
+          // A cycle someone completed early is closed: carrying work into it
+          // would strand the work in a cycle nobody is running.
+          completedAt: null,
           endsAt: { gt: now },
           id: { not: cycleId },
           organizationId: orgId,
@@ -635,28 +638,6 @@ export class CycleService {
         await sync.createSyncAction(orgId, 'U', 'Issue', issue.id, issue);
       }
     }
-  }
-
-  async addIssueToCycle(
-    cycleId: string,
-    issueId: string,
-    cycleTeamId: string,
-    issueTeamId: string,
-  ): Promise<void> {
-    if (cycleTeamId !== issueTeamId) {
-      throw new CycleCrossTeamError();
-    }
-    await this.prisma.issue.update({
-      data: { addedToCycleAt: new Date(), cycleId },
-      where: { id: issueId },
-    });
-  }
-
-  async removeIssueFromCycle(issueId: string): Promise<void> {
-    await this.prisma.issue.update({
-      data: { addedToCycleAt: null, cycleId: null },
-      where: { id: issueId },
-    });
   }
 
   /**

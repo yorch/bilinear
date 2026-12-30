@@ -1,6 +1,7 @@
 import { announceSession, endClientSession, getClientSession } from '@/lib/client-session';
 import { clearCommentDrafts } from '@/lib/comment-drafts';
 import { gql } from '@/lib/graphql';
+import { clearRecentIssues } from '@/lib/recent-issues';
 
 let signedInHere = false;
 
@@ -78,6 +79,8 @@ export async function signOut(): Promise<void> {
     throw new Error(`Sign-out failed: ${res.status}`);
   }
   endClientSession();
+  // Here too, for sign-outs on pages without a `SyncProvider` to do it.
+  clearRecentIssues();
   // Loaded on demand: the sign-in pages share this module and need no Dexie.
   const [{ db }, { clearCachedData }] = await Promise.all([
     import('@/lib/db'),

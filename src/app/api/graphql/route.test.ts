@@ -1,6 +1,7 @@
 import { NextRequest } from 'next/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { GraphQLContext } from '@/server/graphql/context';
+import { MAX_GRAPHQL_BODY_BYTES } from '@/server/lib/limits';
 import { createMockContext } from '@/test/context-mock';
 
 const h = vi.hoisted(() => ({ ctx: null as unknown, window: vi.fn() }));
@@ -60,5 +61,44 @@ describe('POST /api/graphql', () => {
   it('does not count a signed-in request against the anonymous bucket', async () => {
     await send({}, '{ __typename }');
     expect(h.window).not.toHaveBeenCalled();
+  });
+
+  it('still answers an anonymous query now that its body is read under the cap', async () => {
+    const res = await send({ clientIp: null, orgId: null, userId: null }, '{ __typename }');
+    expect(res.body.data).toEqual({ __typename: 'Query' });
+  });
+
+  it('refuses an oversized body with 413, signed in or not, without trusting Content-Length', async () => {
+    const huge = JSON.stringify({
+      query: `{ __typename } # ${'x'.repeat(MAX_GRAPHQL_BODY_BYTES)}`,
+    });
+    for (const ctx of [{}, { clientIp: null, orgId: null, userId: null }]) {
+      h.ctx = { ...createMockContext(), ...ctx } as unknown as GraphQLContext;
+      // A stream body carries no Content-Length, so only counting bytes catches it.
+      const res = await POST(
+        new NextRequest('http://localhost:3000/api/graphql', {
+          body: new Blob([huge]).stream(),
+          duplex: 'half',
+          headers: { 'content-type': 'application/json' },
+          method: 'POST',
+        } as never),
+      );
+      expect(res.status).toBe(413);
+      expect(await res.json()).toMatchObject({
+        errors: [{ extensions: { code: 'BAD_USER_INPUT' } }],
+      });
+    }
+  });
+
+  it('answers a signed-in `null` body as a bad request, not a 500', async () => {
+    h.ctx = createMockContext() as unknown as GraphQLContext;
+    const res = await POST(
+      new NextRequest('http://localhost:3000/api/graphql', {
+        body: 'null',
+        headers: { 'content-type': 'application/json' },
+        method: 'POST',
+      }),
+    );
+    expect(res.status).toBe(400);
   });
 });

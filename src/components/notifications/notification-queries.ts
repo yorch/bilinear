@@ -17,8 +17,10 @@ export const NOTIFICATIONS_WITH_COUNT_QUERY = `
 
 /** An older page, or the still-snoozed rows when `snoozed` is true. */
 export const NOTIFICATIONS_PAGE_QUERY = `
-  query NotificationsPage($limit: Int, $before: DateTime, $snoozed: Boolean) {
-    notifications(limit: $limit, before: $before, snoozed: $snoozed) { ${NOTIFICATION_FIELDS} }
+  query NotificationsPage($limit: Int, $beforeCursor: String, $snoozed: Boolean) {
+    notifications(limit: $limit, beforeCursor: $beforeCursor, snoozed: $snoozed) {
+      ${NOTIFICATION_FIELDS}
+    }
   }
 `;
 

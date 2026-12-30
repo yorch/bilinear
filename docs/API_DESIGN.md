@@ -803,7 +803,7 @@ type Query {
   comment(id: ID!): Comment!
 
   # Notifications
-  notifications(limit: Int): [Notification!]!
+  notifications(limit: Int, before: DateTime, beforeCursor: String, snoozed: Boolean): [Notification!]!  # beforeCursor: "<createdAt>|<id>", wins over before
   notificationUnreadCount: Int!
   notificationIsSubscribed(issueId: ID!): Boolean!
 

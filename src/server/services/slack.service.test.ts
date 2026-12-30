@@ -176,3 +176,30 @@ describe('SlackService.handleSlashCommand', () => {
     expect(issueService.create).not.toHaveBeenCalled();
   });
 });
+
+describe('SlackService.connect', () => {
+  it('moves the row to the new Slack workspace when reconnecting to a different one', async () => {
+    const prisma = createMockPrisma();
+    prisma.slackIntegration.deleteMany.mockResolvedValue({ count: 0 });
+    prisma.slackIntegration.upsert.mockResolvedValue({});
+    const service = new SlackService(prisma as never, {} as never);
+
+    await service.connect(TEST_ORG.id, TEST_USER.id, {
+      accessToken: 'xoxb-new',
+      botUserId: 'B2',
+      slackTeamId: 'T-NEW',
+      slackTeamName: 'New Workspace',
+    });
+
+    const args = prisma.slackIntegration.upsert.mock.calls[0][0];
+    expect(args.where).toEqual({ organizationId: TEST_ORG.id });
+    // The update branch is the reconnect: it must carry every field create does.
+    expect(args.update).toEqual({
+      accessToken: 'xoxb-new',
+      botUserId: 'B2',
+      slackTeamId: 'T-NEW',
+      slackTeamName: 'New Workspace',
+    });
+    expect(args.create).toMatchObject({ slackTeamId: 'T-NEW' });
+  });
+});

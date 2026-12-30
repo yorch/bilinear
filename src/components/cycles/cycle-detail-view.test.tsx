@@ -73,6 +73,8 @@ describe('CycleDetailView', () => {
   it('does not request the scope metrics a team guest is refused', async () => {
     const requested = () => gqlQuery.mock.calls.map(call => call[2]);
     expect(requested()).toContain('analyticsCycleScopeMetrics');
+    expect(requested()).toContain('cycleBurndown');
+    expect(requested()).toContain('cycleVelocity');
     cleanup();
     gqlQuery.mockResolvedValueOnce([{ role: 'guest', teamId: 't1' }]);
     await loadViewerTeamRoles(['t1']);
@@ -82,6 +84,9 @@ describe('CycleDetailView', () => {
       await act(async () => {});
       expect(requested()).toContain('cycle');
       expect(requested()).not.toContain('analyticsCycleScopeMetrics');
+      // Burndown and velocity are team-wide aggregates too: refused, so not asked.
+      expect(requested()).not.toContain('cycleBurndown');
+      expect(requested()).not.toContain('cycleVelocity');
     } finally {
       clearViewerTeamRoles();
     }
@@ -131,6 +136,82 @@ describe('CycleDetailView', () => {
     );
     expect(screen.getByText('cycles.detail.leftSinceCompleted')).toBeInTheDocument();
     expect(screen.queryByTitle('cycles.detail.removeFromCycle')).toBeNull();
+  });
+
+  it.each([
+    ['name', () => screen.getByRole('button', { name: 'Sprint' }), 'cycles.create.name'],
+    [
+      'description',
+      () => screen.getByRole('button', { name: 'cycles.detail.addDescription' }),
+      'cycles.create.description',
+    ],
+  ])('does not write an untouched %s over a remote edit', async (field, open, label) => {
+    const store = holder.current as RootStore;
+    const patch = vi.spyOn(store.cycleStore, 'optimisticUpdate');
+    fireEvent.click(open());
+    await act(async () =>
+      store.cycleStore.applySyncAction('U', 'c1', {
+        ...store.cycleStore.findById('c1'),
+        [field]: 'Renamed elsewhere',
+      } as never),
+    );
+    fireEvent.blur(screen.getByRole('textbox', { name: label }));
+    expect(patch).not.toHaveBeenCalled();
+  });
+
+  it('writes a typed name', () => {
+    const store = holder.current as RootStore;
+    const patch = vi.spyOn(store.cycleStore, 'optimisticUpdate');
+    fireEvent.click(screen.getByRole('button', { name: 'Sprint' }));
+    const input = screen.getByRole('textbox', { name: 'cycles.create.name' });
+    fireEvent.change(input, { target: { value: 'Next' } });
+    fireEvent.blur(input);
+    expect(patch).toHaveBeenCalledWith('c1', { name: 'Next' });
+  });
+
+  it.each(['', '  Sprint '])('forgets a name draft it did not save (%j)', draft => {
+    const store = holder.current as RootStore;
+    const patch = vi.spyOn(store.cycleStore, 'optimisticUpdate');
+    fireEvent.click(screen.getByRole('button', { name: 'Sprint' }));
+    const input = screen.getByRole('textbox', { name: 'cycles.create.name' });
+    fireEvent.change(input, { target: { value: draft } });
+    fireEvent.blur(input);
+    expect(patch).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Sprint' }));
+    expect(screen.getByRole('textbox', { name: 'cycles.create.name' })).toHaveValue('Sprint');
+  });
+
+  it('forgets a description draft that only added spaces', () => {
+    fireEvent.click(screen.getByRole('button', { name: 'cycles.detail.addDescription' }));
+    const box = screen.getByRole('textbox', { name: 'cycles.create.description' });
+    fireEvent.change(box, { target: { value: '   ' } });
+    fireEvent.blur(box);
+    fireEvent.click(screen.getByRole('button', { name: 'cycles.detail.addDescription' }));
+    expect(screen.getByRole('textbox', { name: 'cycles.create.description' })).toHaveValue('');
+  });
+
+  it.each([
+    ['name', 'Sprint', 'cycles.create.name'],
+    ['description', 'cycles.detail.addDescription', 'cycles.create.description'],
+  ])('follows remote edits of the %s again after Escape', async (field, button, label) => {
+    const store = holder.current as RootStore;
+    fireEvent.click(screen.getByRole('button', { name: button }));
+    const input = screen.getByRole('textbox', { name: label });
+    fireEvent.focus(input);
+    fireEvent.change(input, { target: { value: 'draft' } });
+    fireEvent.keyDown(input, { key: 'Escape' });
+    await act(async () =>
+      store.cycleStore.applySyncAction('U', 'c1', {
+        ...store.cycleStore.findById('c1'),
+        [field]: 'Renamed elsewhere',
+      } as never),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Renamed elsewhere' }));
+    expect(screen.getByRole('textbox', { name: label })).toHaveValue('Renamed elsewhere');
+  });
+
+  it('names the icon-only back link', () => {
+    expect(screen.getByRole('link', { name: 'cycles.detail.back' })).toBeInTheDocument();
   });
 
   it('asks before rolling over', () => {

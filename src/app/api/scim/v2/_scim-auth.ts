@@ -8,7 +8,7 @@ import { AuditLogService } from '@/server/services/audit-log.service';
 import { ScimService } from '@/server/services/scim.service';
 import { ScimProvisioningService } from '@/server/services/scim-provisioning.service';
 import { SyncService } from '@/server/services/sync.service';
-import { ScimRequestError } from './_scim-protocol';
+import { ScimPayloadTooLargeError, ScimRequestError } from './_scim-protocol';
 
 const scimService = new ScimService(prisma);
 
@@ -61,6 +61,9 @@ export function withScim<P extends { id?: string; rest?: string[] } = Record<str
       try {
         return await handler(req, auth.orgId, resolved);
       } catch (err) {
+        if (err instanceof ScimPayloadTooLargeError) {
+          return scimError(413, err.message);
+        }
         if (err instanceof ScimRequestError) {
           return scimError(400, err.message, err.scimType);
         }
@@ -110,6 +113,23 @@ export function userToScim(
     name: { formatted: user.displayName ?? user.email },
     schemas: ['urn:ietf:params:scim:schemas:core:2.0:User'],
     userName: user.email,
+  };
+}
+
+/**
+ * An inactive SCIM User built only from what the directory submitted, for an
+ * account this org has no claim on: no stored name and no timestamps.
+ */
+export function stagedUserToScim(id: string, email: string, name: string | undefined) {
+  return {
+    active: false,
+    displayName: name ?? email,
+    emails: [{ primary: true, value: email }],
+    id,
+    meta: { resourceType: 'User' },
+    name: { formatted: name ?? email },
+    schemas: ['urn:ietf:params:scim:schemas:core:2.0:User'],
+    userName: email,
   };
 }
 

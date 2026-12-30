@@ -1,9 +1,11 @@
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { config } from '@/server/config';
+import { MAX_SLACK_COMMAND_BODY_BYTES } from '@/server/lib/limits';
 import { childLogger } from '@/server/lib/logger';
 import { prisma } from '@/server/lib/prisma';
 import { bindRequestContext, withRequestContext } from '@/server/lib/request-context';
+import { readBodyCapped } from '@/server/lib/request-security';
 import { createIssueUpdateDeps } from '@/server/services/issue-update-deps';
 import { SlackService } from '@/server/services/slack.service';
 
@@ -18,7 +20,13 @@ const log = childLogger({ module: 'slack-commands' });
  * a fixed URL, so routing is by team_id rather than an org query param.
  */
 async function handlePost(req: NextRequest) {
-  const rawBody = await req.text();
+  // Bounded read first: the body is buffered before its signature can be
+  // checked, so an unauthenticated caller must not choose how much.
+  const body = await readBodyCapped(req, MAX_SLACK_COMMAND_BODY_BYTES);
+  if (!body) {
+    return NextResponse.json({ error: 'Payload too large' }, { status: 413 });
+  }
+  const rawBody = body.toString('utf8');
   const ok = SlackService.verifySlashSignature(
     rawBody,
     req.headers.get('x-slack-request-timestamp'),

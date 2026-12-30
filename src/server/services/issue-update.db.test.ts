@@ -148,8 +148,11 @@ describe.skipIf(!DB_URL)('issue updates against real Postgres', () => {
   it('cascades use each issue’s own team states', async () => {
     const parent = await create('B');
     const child = await create('A', { parentId: parent.id });
-    await issues.update(child.id, { stateId: teams.A.done });
-    expect(await stateOf(parent.id)).toBe(teams.B.done);
+    // Closing a parent stays within the team: the caller may not write to B.
+    const closed = await issues.update(child.id, { stateId: teams.A.done });
+    expect(closed.cascaded).toHaveLength(0);
+    expect(await stateOf(child.id)).toBe(teams.A.done);
+    expect(await stateOf(parent.id)).toBe(teams.B.todo);
 
     const top = await create('A');
     const kids = [await create('A', { parentId: top.id }), await create('B', { parentId: top.id })];

@@ -94,6 +94,20 @@ function fromAddress(appName: string): string {
   return `"${fromDisplayName(appName)}" <noreply@${domain}>`;
 }
 
+/**
+ * A `to:` nodemailer cannot re-parse.
+ *
+ * Given a string, nodemailer runs it through its address-list parser, so
+ * `1,victim@corp.test` is two recipients and `zz<victim@corp.test>` is a display
+ * name plus someone else's mailbox: the mail goes to the victim while every
+ * check upstream (rate-limit bucket, `users.email`) saw a different address.
+ * The object form is taken as exactly one mailbox. `isValidEmail` refuses those
+ * spellings too; this is the layer that still holds if a caller forgets it.
+ */
+function recipient(email: string): { address: string; name: string } {
+  return { address: email, name: '' };
+}
+
 // ---------------------------------------------------------------------------
 // Shared HTML building blocks
 // ---------------------------------------------------------------------------
@@ -152,7 +166,7 @@ export async function sendMagicLinkEmail(
     ),
     subject: emailT(locale, 'email.magicLink.subject', { code }),
     text: emailT(locale, 'email.magicLink.textBody', { code, url: verifyUrl }),
-    to: email,
+    to: recipient(email),
   });
 
   if (!IS_PRODUCTION) {
@@ -224,7 +238,7 @@ export async function sendOrganizationInviteEmail(params: {
       }),
       url: params.inviteUrl,
     }),
-    to: params.to,
+    to: recipient(params.to),
   });
 
   if (!IS_PRODUCTION) {
@@ -277,7 +291,7 @@ async function sendNotificationEmail(params: {
     html: htmlWrap(bodyHtml, emailT(locale, 'email.footer')),
     subject,
     text,
-    to,
+    to: recipient(to),
   });
 
   if (!IS_PRODUCTION) {
@@ -504,4 +518,4 @@ export async function sendStatusChangeNotificationEmail(
 }
 
 /** Exposed for tests only — see `email.test.ts`. */
-export const __testing = { fromDisplayName };
+export const __testing = { fromDisplayName, recipient };

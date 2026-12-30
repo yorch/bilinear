@@ -266,32 +266,35 @@ export class OrganizationService {
       throw new InvalidRoleError();
     }
 
-    const membership = await this.prisma.organizationMember.findUnique({
-      where: { organizationId_userId: { organizationId: orgId, userId } },
-    });
-    if (!membership) {
-      throw new MemberNotFoundError();
-    }
+    return this.prisma.$transaction(async tx => {
+      await this.lockOwners(tx, orgId);
+      const membership = await tx.organizationMember.findUnique({
+        where: { organizationId_userId: { organizationId: orgId, userId } },
+      });
+      if (!membership) {
+        throw new MemberNotFoundError();
+      }
 
-    // Only an owner may hand out or take away ownership. The resolver's
-    // `requireOrgRole(['owner', 'admin'])` gate alone let an admin promote
-    // anyone — including themselves via a second account — to owner, and
-    // demote the real owners: a full privilege escalation reachable from
-    // the ordinary members list.
-    if ((role === 'owner' || membership.role === 'owner') && actorRole !== 'owner') {
-      throw new OwnerRoleRequiredError();
-    }
+      // Only an owner may hand out or take away ownership. The resolver's
+      // `requireOrgRole(['owner', 'admin'])` gate alone let an admin promote
+      // anyone — including themselves via a second account — to owner, and
+      // demote the real owners: a full privilege escalation reachable from
+      // the ordinary members list.
+      if ((role === 'owner' || membership.role === 'owner') && actorRole !== 'owner') {
+        throw new OwnerRoleRequiredError();
+      }
 
-    // Demoting the last owner would leave the workspace with nobody able to
-    // manage ownership at all — the same reasoning as the last-platform-admin
-    // guard in the /admin console.
-    if (membership.role === 'owner' && role !== 'owner') {
-      await this.assertNotLastOwner(orgId, userId);
-    }
+      // Demoting the last owner would leave the workspace with nobody able to
+      // manage ownership at all — the same reasoning as the last-platform-admin
+      // guard in the /admin console.
+      if (membership.role === 'owner' && role !== 'owner') {
+        await this.assertNotLastOwner(tx, orgId, userId);
+      }
 
-    return this.prisma.organizationMember.update({
-      data: { role },
-      where: { organizationId_userId: { organizationId: orgId, userId } },
+      return tx.organizationMember.update({
+        data: { role },
+        where: { organizationId_userId: { organizationId: orgId, userId } },
+      });
     });
   }
 
@@ -329,21 +332,11 @@ export class OrganizationService {
       throw new CannotRemoveSelfError();
     }
 
-    const membership = await this.prisma.organizationMember.findUnique({
-      where: { organizationId_userId: { organizationId: orgId, userId } },
-    });
-    if (!membership) {
-      throw new MemberNotFoundError();
-    }
-
-    if (membership.role === 'owner') {
-      if (actor && actor.role !== 'owner') {
+    return this.deleteMembership(orgId, userId, role => {
+      if (role === 'owner' && actor && actor.role !== 'owner') {
         throw new OwnerRoleRequiredError();
       }
-      await this.assertNotLastOwner(orgId, userId);
-    }
-
-    return this.deleteMembership(orgId, userId);
+    });
   }
 
   /**
@@ -367,15 +360,6 @@ export class OrganizationService {
    * `user.active` is untouched: this is one workspace, not the account.
    */
   async leaveOrganization(orgId: string, userId: string): Promise<OrganizationMember> {
-    const membership = await this.prisma.organizationMember.findUnique({
-      where: { organizationId_userId: { organizationId: orgId, userId } },
-    });
-    if (!membership) {
-      throw new MemberNotFoundError();
-    }
-    if (membership.role === 'owner') {
-      await this.assertNotLastOwner(orgId, userId);
-    }
     return this.deleteMembership(orgId, userId);
   }
 
@@ -385,8 +369,24 @@ export class OrganizationService {
    * in an org they are not a member of is a state every team query would have
    * to defend against.
    */
-  private async deleteMembership(orgId: string, userId: string): Promise<OrganizationMember> {
+  private async deleteMembership(
+    orgId: string,
+    userId: string,
+    authorize?: (role: string) => void,
+  ): Promise<OrganizationMember> {
     return this.prisma.$transaction(async tx => {
+      await this.lockOwners(tx, orgId);
+      const membership = await tx.organizationMember.findUnique({
+        where: { organizationId_userId: { organizationId: orgId, userId } },
+      });
+      if (!membership) {
+        throw new MemberNotFoundError();
+      }
+      authorize?.(membership.role);
+      if (membership.role === 'owner') {
+        await this.assertNotLastOwner(tx, orgId, userId);
+      }
+
       await tx.teamMembership.deleteMany({
         where: { team: { organizationId: orgId }, userId },
       });
@@ -408,8 +408,22 @@ export class OrganizationService {
     });
   }
 
-  private async assertNotLastOwner(orgId: string, userId: string): Promise<void> {
-    const otherOwners = await this.prisma.organizationMember.count({
+  /**
+   * Serialises every change to who is a member or owner of one organization
+   * until the transaction ends, so the last-owner count cannot go stale between
+   * the check and the write: two owners demoting each other would otherwise
+   * each see the other and leave none.
+   */
+  private async lockOwners(tx: Pick<PrismaClient, '$queryRaw'>, orgId: string): Promise<void> {
+    await tx.$queryRaw`SELECT 1 AS locked FROM (SELECT pg_advisory_xact_lock(hashtextextended(${`org-owners:${orgId}`}, 0))) AS l`;
+  }
+
+  private async assertNotLastOwner(
+    tx: Pick<PrismaClient, 'organizationMember'>,
+    orgId: string,
+    userId: string,
+  ): Promise<void> {
+    const otherOwners = await tx.organizationMember.count({
       where: { organizationId: orgId, role: 'owner', userId: { not: userId } },
     });
     if (otherOwners === 0) {

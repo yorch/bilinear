@@ -14,7 +14,7 @@ export function AuditIpCell({ ip }: { ip: string | null }) {
   }
   const label = t('settings.auditLog.ipUnavailable');
   return (
-    <span className="cursor-help text-xs text-foreground-faint" title={label}>
+    <span className="cursor-help text-xs text-muted-foreground" title={label}>
       —<span className="sr-only">{label}</span>
     </span>
   );

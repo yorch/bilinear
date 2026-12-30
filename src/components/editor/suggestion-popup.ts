@@ -1,17 +1,46 @@
 import type { Editor } from '@tiptap/react';
 import { ReactRenderer } from '@tiptap/react';
-import type { ComponentType, RefAttributes } from 'react';
+import { type ComponentType, type RefAttributes, useEffect } from 'react';
 
 const POPUP_GAP = 4;
 
 type ClientRect = (() => DOMRect | null) | null | undefined;
 
+const EDITOR_ARIA = ['aria-activedescendant', 'aria-controls', 'aria-expanded'];
+
+function clearEditorAria(editorDom: Element) {
+  for (const name of EDITOR_ARIA) {
+    editorDom.removeAttribute(name);
+  }
+}
+
+/**
+ * Focus stays in the editor while a suggestion list is open, so the editor is
+ * what has to tell a screen reader which option is highlighted.
+ */
+export function useEditorActiveOption(
+  editorDom: Element | undefined,
+  listboxId: string,
+  activeOptionId: string | undefined,
+) {
+  useEffect(() => {
+    if (!editorDom || !activeOptionId) {
+      return;
+    }
+    editorDom.setAttribute('aria-controls', listboxId);
+    editorDom.setAttribute('aria-expanded', 'true');
+    editorDom.setAttribute('aria-activedescendant', activeOptionId);
+    return () => clearEditorAria(editorDom);
+  }, [editorDom, listboxId, activeOptionId]);
+}
+
 interface SuggestionListProps<Item> {
   command: (item: Item) => void;
+  editorDom?: Element;
   items: Item[];
 }
 
-interface SuggestionProps<Item> extends SuggestionListProps<Item> {
+interface SuggestionProps<Item> extends Omit<SuggestionListProps<Item>, 'editorDom'> {
   clientRect?: ClientRect;
   editor: Editor;
 }
@@ -67,8 +96,12 @@ export function createSuggestionRender<Item>(
   return () => {
     let component: ReactRenderer<{ onKeyDown: (event: KeyboardEvent) => boolean }> | null = null;
     let popup: HTMLDivElement | null = null;
+    let editorDom: Element | null = null;
 
     const close = () => {
+      if (editorDom) {
+        clearEditorAria(editorDom);
+      }
       component?.destroy();
       popup?.remove();
       component = null;
@@ -87,10 +120,11 @@ export function createSuggestionRender<Item>(
       onStart(props: SuggestionProps<Item>) {
         popup = document.createElement('div');
         popup.style.cssText = 'position:fixed;z-index:9999;pointer-events:auto;';
-        suggestionPopupHost(props.editor.view.dom).appendChild(popup);
+        editorDom = props.editor.view.dom;
+        suggestionPopupHost(editorDom).appendChild(popup);
         component = new ReactRenderer(List, {
           editor: props.editor,
-          props: { command: props.command, items: props.items },
+          props: { command: props.command, editorDom, items: props.items },
         });
         popup.appendChild(component.element);
         positionPopup(popup, props.clientRect, fallback);

@@ -25,16 +25,28 @@ export function isUnauthenticatedResponse(res: GqlResponse): boolean {
  *
  * Inside a signed-in workspace an expired access token is renewed and the
  * request repeated once; see `client-session.ts`.
+ *
+ * `timeoutMs` bounds each attempt. There is no limit by default: AI calls and
+ * imports may take minutes.
  */
-export function gql(query: string, variables: Record<string, unknown> = {}): Promise<GqlResponse> {
-  return withSessionRetry(() => post(query, variables), isUnauthenticatedResponse);
+export function gql(
+  query: string,
+  variables: Record<string, unknown> = {},
+  { timeoutMs }: { timeoutMs?: number } = {},
+): Promise<GqlResponse> {
+  return withSessionRetry(() => post(query, variables, timeoutMs), isUnauthenticatedResponse);
 }
 
-async function post(query: string, variables: Record<string, unknown>): Promise<GqlResponse> {
+async function post(
+  query: string,
+  variables: Record<string, unknown>,
+  timeoutMs?: number,
+): Promise<GqlResponse> {
   const res = await fetch('/api/graphql', {
     body: JSON.stringify({ query, variables }),
     headers: { 'Content-Type': 'application/json' },
     method: 'POST',
+    ...(timeoutMs !== undefined && { signal: AbortSignal.timeout(timeoutMs) }),
   });
   if (!res.ok) {
     throw new Error(`GraphQL request failed: ${res.status} ${res.statusText}`);

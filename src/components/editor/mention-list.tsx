@@ -1,8 +1,9 @@
 'use client';
 
-import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
+import { forwardRef, useEffect, useId, useImperativeHandle, useRef, useState } from 'react';
 import { useTranslations } from '@/hooks/use-translations';
 import { cn } from '@/lib/utils';
+import { useEditorActiveOption } from './suggestion-popup';
 
 export interface MentionItem {
   id: string;
@@ -13,6 +14,8 @@ export interface MentionItem {
 
 interface MentionListProps {
   command: (item: MentionItem) => void;
+  /** The editor that keeps focus while the list is open. */
+  editorDom?: Element;
   items: MentionItem[];
 }
 
@@ -26,12 +29,15 @@ export interface MentionListHandle {
  * navigation works without fighting focus.
  */
 export const MentionList = forwardRef<MentionListHandle, MentionListProps>(function MentionList(
-  { items, command },
+  { items, command, editorDom },
   ref,
 ) {
   const t = useTranslations();
   const [selectedIndex, setSelectedIndex] = useState(0);
   const listRef = useRef<HTMLDivElement>(null);
+  const listboxId = useId();
+  const active = items[selectedIndex];
+  useEditorActiveOption(editorDom, listboxId, active && `${listboxId}-${active.id}`);
 
   // Reset selection when the items array changes (items is the trigger, not read inside)
   // biome-ignore lint/correctness/useExhaustiveDependencies: items triggers reset
@@ -82,6 +88,7 @@ export const MentionList = forwardRef<MentionListHandle, MentionListProps>(funct
     <div
       aria-label={t('editor.suggestions')}
       className="mention-popup max-h-48 w-48 overflow-y-auto rounded-md border border-border bg-card py-1 shadow-e2"
+      id={listboxId}
       ref={listRef}
       role="listbox"
     >
@@ -95,6 +102,7 @@ export const MentionList = forwardRef<MentionListHandle, MentionListProps>(funct
                 ? 'bg-brand-subtle text-brand-subtle-foreground'
                 : 'text-foreground-secondary hover:bg-accent',
             )}
+            id={`${listboxId}-${item.id}`}
             onMouseDown={e => {
               e.preventDefault();
               command(item);

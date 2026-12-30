@@ -1,7 +1,13 @@
 import type { Table } from 'dexie';
 import { type ClientSession, fetchWithSession } from '@/lib/client-session';
 import { announceDiscussionChange, isDiscussionModel } from '@/lib/discussion-events';
-import { COMMIT_WATERMARK_LAG_MS, DELTA_PAGE_SIZE, MAX_PLAUSIBLE_XACT_ID } from '@/lib/sync-config';
+import {
+  BOOTSTRAP_TIMEOUT_MS,
+  COMMIT_WATERMARK_LAG_MS,
+  DELTA_PAGE_SIZE,
+  DELTA_TIMEOUT_MS,
+  MAX_PLAUSIBLE_XACT_ID,
+} from '@/lib/sync-config';
 import { normalizeIssueRow } from '@/stores/issue-store';
 import type { RootStore } from '@/stores/root-store';
 import type { IssueSyncRow } from './db';
@@ -13,6 +19,11 @@ import {
   stampCoversRequiredCollections,
 } from './db-collections';
 import { createClientLogger } from './logger';
+import {
+  TransactionQueue,
+  WRITE_UNCONFIRMED_EVENT,
+  type WriteUnconfirmedDetail,
+} from './transaction-queue';
 import type { SerializedSyncAction, WsClient } from './ws-client';
 
 const log = createClientLogger('SyncManager');
@@ -302,6 +313,13 @@ export class SyncManager {
   private deltaRequested = false;
   /** The cache cannot be caught up incrementally: the next sync must reload it. */
   private bootstrapOwed = false;
+  /**
+   * Where the next delta has to start instead of at the confirmed cursor: a write
+   * was rolled back here that the server may have committed, and the action saying
+   * so may have been applied before the rollback. A new object per request, so
+   * that one made during a delta outlives it.
+   */
+  private replay: { from: string } | null = null;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private retryDelay = RETRY_DELAY_MIN_MS;
   /** Whose rows this manager may write to the IndexedDB the tabs share. */
@@ -381,6 +399,8 @@ export class SyncManager {
     // delta-sync once the mutation's transaction has settled to catch it up —
     // this is the post-reload-hydrate case the offline tests exercise.
     window.addEventListener('bilinear:transaction-drained', this.handleTransactionDrained);
+    window.addEventListener(WRITE_UNCONFIRMED_EVENT, this.handleWriteUnconfirmed);
+    TransactionQueue.setCursorSource(this.readCursor);
   }
 
   stop() {
@@ -402,6 +422,7 @@ export class SyncManager {
       this.retryTimer = null;
     }
     window.removeEventListener('bilinear:transaction-drained', this.handleTransactionDrained);
+    window.removeEventListener(WRITE_UNCONFIRMED_EVENT, this.handleWriteUnconfirmed);
     for (const unsub of this.wsUnsubscribers) {
       unsub();
     }
@@ -635,7 +656,7 @@ export class SyncManager {
     } = this.stores;
 
     try {
-      const res = await fetchWithSession('/api/sync/bootstrap');
+      const res = await fetchWithSession('/api/sync/bootstrap', BOOTSTRAP_TIMEOUT_MS);
 
       if (!res.ok) {
         this.bootstrapOwed = true;
@@ -942,6 +963,8 @@ export class SyncManager {
   /** Reload the snapshot, then catch up on what committed while it loaded. */
   private async rebootstrap() {
     this.bootstrapOwed = false;
+    // The snapshot has whatever a replay would have found.
+    this.replay = null;
     await this.fullBootstrap();
     // Needed even with the WebSocket live: an action that applied while the
     // snapshot was in flight is erased by the authoritative write, and
@@ -962,6 +985,15 @@ export class SyncManager {
     // own contents, so nothing applied concurrently can move what is requested
     // next.
     let cursor = syncStore.lastSyncId;
+    const { replay } = this;
+    if (replay) {
+      if (compareCursor(replay.from, cursor) < 0) {
+        cursor = replay.from;
+      }
+      // Applied from the socket before the rollback, so they are due again.
+      // `latest` stays, which keeps an older action from undoing a newer one.
+      this.unconfirmed.ids.clear();
+    }
 
     try {
       // Server caps each delta response; loop until hasMore=false so a
@@ -972,6 +1004,7 @@ export class SyncManager {
         }
         const res = await fetchWithSession(
           `/api/sync/delta?lastSyncId=${encodeURIComponent(cursor)}`,
+          DELTA_TIMEOUT_MS,
         );
 
         if (res.status === 401 || res.status === 429 || res.status >= 500) {
@@ -1039,6 +1072,9 @@ export class SyncManager {
       // A page that filtered down to nothing moved the cursor without an apply.
       if (compareCursor(cursor, syncStore.lastSyncId) > 0) {
         syncStore.setLastSyncId(cursor);
+      }
+      if (this.replay === replay) {
+        this.replay = null;
       }
       this.retryDelay = RETRY_DELAY_MIN_MS;
       syncStore.setStatus('connected');
@@ -1177,6 +1213,7 @@ export class SyncManager {
     const {
       issueStore,
       issueRelationStore,
+      issueReminderStore,
       customFieldStore,
       notificationStore,
       projectStore,
@@ -1212,6 +1249,11 @@ export class SyncManager {
         const edge = row as { issueId?: string; relatedIssueId?: string } | null;
         if (edge?.issueId === issueId || edge?.relatedIssueId === issueId) {
           stage('issueRelations', id, null);
+        }
+      }
+      for (const [id, row] of staged.get('issueReminders') ?? []) {
+        if ((row as { issueId?: string } | null)?.issueId === issueId) {
+          stage('issueReminders', id, null);
         }
       }
     };
@@ -1262,7 +1304,7 @@ export class SyncManager {
             issueStore.applySyncAction(act, modelId, normalized);
             if (act === 'D') {
               stage('issues', modelId, null);
-              // Postgres cascades the issue's values and relations; the
+              // Postgres cascades the issue's values, relations and reminders; the
               // server emits nothing for those rows, so mirror the cascade
               // here or they linger in both MobX and Dexie until the next
               // bootstrap — a dangling relation edge points at an issue that
@@ -1270,6 +1312,7 @@ export class SyncManager {
               dropIssueDependents(modelId);
               customFieldStore.removeValuesForIssue(modelId);
               issueRelationStore.removeForIssue(modelId);
+              issueReminderStore.clearForIssue(modelId);
             } else if (normalized?.id) {
               // `db.issues` has an inbound `id` keyPath, and a put with no `id`
               // throws inside the shared transaction, rolling back every other
@@ -1604,10 +1647,23 @@ export class SyncManager {
     }, COMMIT_WATERMARK_LAG_MS + 100);
   };
 
+  private readCursor = () => this.stores.syncStore.lastSyncId;
+
+  /** Kept until a delta succeeds, however long the connection is down. */
+  private handleWriteUnconfirmed = (event: Event) => {
+    const { since } = (event as CustomEvent<WriteUnconfirmedDetail>).detail;
+    const from = since ?? this.readCursor();
+    const owed = this.replay?.from;
+    this.replay = { from: owed !== undefined && compareCursor(owed, from) < 0 ? owed : from };
+    // The same settle delay: the rollback comes right after this event.
+    this.handleTransactionDrained();
+  };
+
   private handleOnline = () => {
     const { syncStore } = this.stores;
     syncStore.setStatus('syncing');
     this.deltaSync();
+    this.wsClient.reconnectNow();
   };
 
   private handleOffline = () => {

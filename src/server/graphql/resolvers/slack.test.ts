@@ -9,7 +9,11 @@ const ctx = (orgRole = 'admin') =>
   ({
     orgId: TEST_ORG.id,
     orgRole,
-    services: { slack: { setDefaultTeam }, team: { findById } },
+    services: {
+      auditLog: { log: vi.fn().mockResolvedValue(undefined) },
+      slack: { setDefaultTeam },
+      team: { findById },
+    },
     userId: TEST_USER.id,
   }) as never;
 const call = (c = ctx()) =>

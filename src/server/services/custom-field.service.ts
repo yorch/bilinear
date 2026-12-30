@@ -8,6 +8,7 @@ import type {
 } from '../../generated/prisma';
 import { Prisma } from '../../generated/prisma';
 import { type ConfigReader, DEFAULTS_ONLY_CONFIG } from '../config/reader';
+import { MAX_BULK_OPERATION, MAX_RICH_TEXT_LENGTH } from '../lib/limits';
 
 const MAX_CUSTOM_FIELDS_PER_TEAM_KEY = 'limits.maxCustomFieldsPerTeam';
 const MAX_CUSTOM_FIELDS_PER_ORG_KEY = 'limits.maxCustomFieldsPerOrg';
@@ -167,6 +168,11 @@ export function validateValueForType(
     case 'url':
       if (typeof value !== 'string') {
         throw new CustomFieldInvalidValueError(`expected string, got ${typeof value}`);
+      }
+      if (value.length > MAX_RICH_TEXT_LENGTH) {
+        throw new CustomFieldInvalidValueError(
+          `must be ${MAX_RICH_TEXT_LENGTH} characters or fewer`,
+        );
       }
       if (type === 'url' && value.length > 0) {
         try {
@@ -463,6 +469,13 @@ export class CustomFieldService {
   ): Promise<void> {
     if (values.length === 0) {
       return;
+    }
+    // Every entry is a row write in one transaction; no issue has anywhere
+    // near this many fields (see the per-team and per-workspace field caps).
+    if (values.length > MAX_BULK_OPERATION) {
+      throw new CustomFieldInvalidValueError(
+        `at most ${MAX_BULK_OPERATION} values can be set at once`,
+      );
     }
 
     const issueId = issue.id;

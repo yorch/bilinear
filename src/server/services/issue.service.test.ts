@@ -722,6 +722,36 @@ describe('IssueService', () => {
       );
     });
 
+    it('does not close a parent that lives in another team', async () => {
+      // The flag is read from the CHILD's team and linking a parent only needs
+      // visibility — so without this a member of team A could complete an
+      // issue in a team B they cannot write to.
+      const OTHER_TEAM = '00000000-0000-0000-0000-0000000000ee';
+      mockTeamWithAutoCloseParent();
+      prisma.issue.update.mockResolvedValueOnce({ ...CHILD_ISSUE, stateId: COMPLETED_STATE.id });
+      prisma.issue.findMany.mockResolvedValue([
+        { id: CHILD_ISSUE.id, state: { type: 'completed' } },
+      ]);
+      // First read is the child's own row (beforeEach); the next is the parent.
+      prisma.issue.findUnique.mockResolvedValueOnce({ teamId: TEST_TEAM.id });
+      prisma.issue.findUnique.mockResolvedValue({
+        ...PARENT_ISSUE,
+        state: { type: 'started' },
+        teamId: OTHER_TEAM,
+      });
+      // The other team HAS a completed state, so nothing but the team check
+      // stands between this update and closing the parent.
+      prisma.workflowState.findMany.mockResolvedValue([{ id: 'other-done', teamId: OTHER_TEAM }]);
+
+      const result = await service.update(CHILD_ISSUE.id, { stateId: COMPLETED_STATE.id });
+
+      expect(result.cascaded).toEqual([]);
+      expect(prisma.issue.update).toHaveBeenCalledTimes(1);
+      expect(prisma.issue.update).not.toHaveBeenCalledWith(
+        expect.objectContaining({ where: { id: PARENT_ISSUE.id } }),
+      );
+    });
+
     it('skips the team-flag read and cascade for a non-terminal transition (§3.3)', async () => {
       // Moving to a `started` state can never satisfy either cascade
       // (`maybeCloseParentTx` needs the child to have just become done;
@@ -1818,6 +1848,185 @@ describe('IssueService', () => {
       await expect(service.update(A, { teamId: 'foreign' })).rejects.toThrow(
         IssueInvalidReferenceError,
       );
+    });
+  });
+
+  describe('membership stamps (addedToCycleAt / addedToProjectAt)', () => {
+    const CYCLE = '00000000-0000-0000-0000-0000000000a1';
+    const PROJECT = '00000000-0000-0000-0000-0000000000a2';
+    const JOINED = new Date('2026-01-05T00:00:00Z');
+
+    beforeEach(() => {
+      prisma.cycle.findUnique.mockResolvedValue({
+        organizationId: TEST_ORG.id,
+        teamId: TEST_TEAM.id,
+      });
+      prisma.project.findUnique.mockResolvedValue({ organizationId: TEST_ORG.id });
+      prisma.issue.update.mockResolvedValue(TEST_ISSUE);
+      prisma.issue.updateMany.mockResolvedValue({ count: 1 });
+    });
+
+    const updateData = () => prisma.issue.update.mock.calls[0][0].data;
+
+    it('update leaves the stamps alone when the same cycle and project are resent', async () => {
+      prisma.issue.findUnique.mockResolvedValue({
+        ...TEST_ISSUE,
+        addedToCycleAt: JOINED,
+        addedToProjectAt: JOINED,
+        cycleId: CYCLE,
+        projectId: PROJECT,
+      });
+
+      await service.update(TEST_ISSUE.id, { cycleId: CYCLE, projectId: PROJECT });
+
+      expect(updateData()).not.toHaveProperty('addedToCycleAt');
+      expect(updateData()).not.toHaveProperty('addedToProjectAt');
+    });
+
+    it('update stamps when the issue joins a cycle or project, and clears on leaving', async () => {
+      prisma.issue.findUnique.mockResolvedValue({
+        ...TEST_ISSUE,
+        cycleId: null,
+        projectId: PROJECT,
+      });
+
+      await service.update(TEST_ISSUE.id, { cycleId: CYCLE, projectId: null });
+
+      expect(updateData().addedToCycleAt).toBeInstanceOf(Date);
+      expect(updateData().addedToProjectAt).toBeNull();
+    });
+
+    it('bulkUpdate stamps only the rows whose cycle actually changes', async () => {
+      const already = {
+        ...TEST_ISSUE,
+        addedToCycleAt: JOINED,
+        cycleId: CYCLE,
+        id: '00000000-0000-0000-0000-0000000000b1',
+      };
+      const joining = { ...TEST_ISSUE, cycleId: null, id: '00000000-0000-0000-0000-0000000000b2' };
+      prisma.issue.findMany.mockResolvedValue([already, joining]);
+
+      await service.bulkUpdate(TEST_ORG.id, [already.id, joining.id], { cycleId: CYCLE });
+
+      const stampWrites = prisma.issue.updateMany.mock.calls
+        .map(([arg]) => arg)
+        .filter(arg => 'addedToCycleAt' in arg.data);
+      expect(stampWrites).toHaveLength(1);
+      expect(stampWrites[0].data.addedToCycleAt).toBeInstanceOf(Date);
+      expect(stampWrites[0].where.id).toEqual({ in: [joining.id] });
+    });
+
+    it('bulkUpdate stamps only the rows whose project actually changes', async () => {
+      const already = {
+        ...TEST_ISSUE,
+        addedToProjectAt: JOINED,
+        id: '00000000-0000-0000-0000-0000000000b3',
+        projectId: PROJECT,
+      };
+      const joining = { ...TEST_ISSUE, id: '00000000-0000-0000-0000-0000000000b4' };
+      prisma.issue.findMany.mockResolvedValue([already, joining]);
+
+      await service.bulkUpdate(TEST_ORG.id, [already.id, joining.id], { projectId: PROJECT });
+
+      const stampWrites = prisma.issue.updateMany.mock.calls
+        .map(([arg]) => arg)
+        .filter(arg => 'addedToProjectAt' in arg.data);
+      expect(stampWrites).toHaveLength(1);
+      expect(stampWrites[0].where.id).toEqual({ in: [joining.id] });
+    });
+  });
+
+  describe('a move between two states of the same terminal type keeps the first stamp', () => {
+    const FIRST_DONE = new Date('2026-01-10T00:00:00Z');
+    const RELEASED = '00000000-0000-0000-0000-0000000000f9';
+
+    beforeEach(() => {
+      prisma.issue.update.mockResolvedValue(TEST_ISSUE);
+      prisma.issue.updateMany.mockResolvedValue({ count: 1 });
+    });
+
+    it('update keeps completedAt for Done -> Released', async () => {
+      prisma.issue.findUnique.mockResolvedValue({
+        ...TEST_ISSUE,
+        completedAt: FIRST_DONE,
+        stateId: COMPLETED_STATE.id,
+      });
+      prisma.workflowState.findFirst.mockResolvedValue({ teamId: TEST_TEAM.id, type: 'completed' });
+      prisma.workflowState.findUnique.mockResolvedValue({ type: 'completed' });
+
+      await service.update(TEST_ISSUE.id, { stateId: RELEASED }, undefined, { cascade: false });
+
+      expect(prisma.issue.update.mock.calls[0][0].data).toMatchObject({
+        canceledAt: null,
+        completedAt: FIRST_DONE,
+      });
+    });
+
+    it('update keeps canceledAt between two canceled states', async () => {
+      prisma.issue.findUnique.mockResolvedValue({
+        ...TEST_ISSUE,
+        canceledAt: FIRST_DONE,
+        stateId: CANCELED_STATE.id,
+      });
+      prisma.workflowState.findFirst.mockResolvedValue({ teamId: TEST_TEAM.id, type: 'canceled' });
+      prisma.workflowState.findUnique.mockResolvedValue({ type: 'canceled' });
+
+      await service.update(TEST_ISSUE.id, { stateId: RELEASED }, undefined, { cascade: false });
+
+      expect(prisma.issue.update.mock.calls[0][0].data).toMatchObject({
+        canceledAt: FIRST_DONE,
+        completedAt: null,
+      });
+    });
+
+    it('update re-stamps when a leftover completedAt belongs to a different state type', async () => {
+      // The duplicate-relation path cancels without clearing completedAt, so a
+      // stamp alone does not prove the issue is currently completed.
+      prisma.issue.findUnique.mockResolvedValue({
+        ...TEST_ISSUE,
+        completedAt: FIRST_DONE,
+        stateId: CANCELED_STATE.id,
+      });
+      prisma.workflowState.findFirst.mockResolvedValue({ teamId: TEST_TEAM.id, type: 'completed' });
+      prisma.workflowState.findUnique.mockResolvedValue({ type: 'canceled' });
+
+      await service.update(TEST_ISSUE.id, { stateId: COMPLETED_STATE.id }, undefined, {
+        cascade: false,
+      });
+
+      const { completedAt } = prisma.issue.update.mock.calls[0][0].data;
+      expect(completedAt).toBeInstanceOf(Date);
+      expect(completedAt).not.toEqual(FIRST_DONE);
+    });
+
+    it('bulkUpdate keeps completedAt for the Done -> Released rows only', async () => {
+      const done = {
+        ...TEST_ISSUE,
+        completedAt: FIRST_DONE,
+        id: '00000000-0000-0000-0000-0000000000c5',
+        stateId: COMPLETED_STATE.id,
+      };
+      const open = {
+        ...TEST_ISSUE,
+        id: '00000000-0000-0000-0000-0000000000c6',
+        stateId: IN_PROGRESS_STATE.id,
+      };
+      prisma.issue.findMany.mockResolvedValue([done, open]);
+      prisma.workflowState.findFirst.mockResolvedValue({ teamId: TEST_TEAM.id, type: 'completed' });
+      prisma.workflowState.findMany.mockResolvedValue([
+        { id: COMPLETED_STATE.id, type: 'completed' },
+      ]);
+
+      await service.bulkUpdate(TEST_ORG.id, [done.id, open.id], { stateId: RELEASED });
+
+      const writes = prisma.issue.updateMany.mock.calls.map(([arg]) => arg);
+      const forDone = writes.filter(w => w.where.id.in.includes(done.id));
+      expect(forDone).toHaveLength(1);
+      expect(forDone[0].data).toMatchObject({ canceledAt: null, stateId: RELEASED });
+      expect(forDone[0].data).not.toHaveProperty('completedAt');
+      const forOpen = writes.filter(w => w.where.id.in.includes(open.id));
+      expect(forOpen).toHaveLength(1);
+      expect(forOpen[0].data.completedAt).toBeInstanceOf(Date);
     });
   });
 });

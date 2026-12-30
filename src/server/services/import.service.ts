@@ -3,6 +3,7 @@ import type { Issue, PrismaClient } from '../../generated/prisma';
 import { type ConfigReader, DEFAULTS_ONLY_CONFIG } from '../config/reader';
 import { MAX_PRIORITY, MIN_PRIORITY } from '../lib/limits';
 import { childLogger } from '../lib/logger';
+import { escapeHtml } from '../lib/markdown-to-html';
 import type { IssueService } from './issue.service';
 
 const log = childLogger({ module: 'import' });
@@ -59,17 +60,29 @@ const DELIMITERS = [',', ';', '\t'] as const;
 function detectDelimiter(src: string): (typeof DELIMITERS)[number] {
   const counts = { ',': 0, ';': 0, '\t': 0 };
   let inQuotes = false;
-  for (const ch of src) {
-    if (ch === '"') {
-      inQuotes = !inQuotes;
-    } else if (!inQuotes) {
-      if (ch === '\n') {
-        break;
+  // As in `parseCsv`, a quote opens a quoted field only where a field starts.
+  let atFieldStart = true;
+  for (let i = 0; i < src.length; i++) {
+    const ch = src[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (src[i + 1] === '"') {
+          i++;
+        } else {
+          inQuotes = false;
+        }
       }
-      if (ch === ',' || ch === ';' || ch === '\t') {
-        counts[ch]++;
-      }
+      continue;
     }
+    if (ch === '\n') {
+      break;
+    }
+    if (ch === '"' && atFieldStart) {
+      inQuotes = true;
+    } else if (ch === ',' || ch === ';' || ch === '\t') {
+      counts[ch]++;
+    }
+    atFieldStart = ch === ',' || ch === ';' || ch === '\t';
   }
   return DELIMITERS.reduce((best, d) => (counts[d] > counts[best] ? d : best));
 }
@@ -111,7 +124,8 @@ export function parseCsv(text: string): ParsedCsv {
       } else {
         field += ch;
       }
-    } else if (ch === '"') {
+    } else if (ch === '"' && field === '') {
+      // RFC 4180: anywhere else a quote is ordinary text (`Buy 5" screws`).
       inQuotes = true;
     } else if (ch === delimiter) {
       row.push(field);
@@ -142,6 +156,27 @@ export function parseCsv(text: string): ParsedCsv {
     }
   });
   return { headers, rowNumbers, rows: dataRows, unterminated: inQuotes };
+}
+
+// Block tags the editor stores a description under, so what our export emits.
+const HTML_OPEN = /^<(?:p|h[1-6]|ul|ol|blockquote|pre|table|div|hr|img)(?:\s[^<>]*)?\/?>/i;
+const HTML_CLOSE =
+  /(?:<\/(?:p|h[1-6]|ul|ol|blockquote|pre|table|div)|<(?:hr|img|br)(?:\s[^<>]*)?\/?)>$/i;
+
+/**
+ * A description cell as editor HTML. A cell that already is HTML (it starts and
+ * ends with block markup) is kept, so an export re-imports unchanged; anything
+ * else is plain text, where `Map<string>` is words and a newline is a line break.
+ */
+export function descriptionCellToHtml(cell: string): string {
+  const text = cell.trim();
+  if (!text || (HTML_OPEN.test(text) && HTML_CLOSE.test(text))) {
+    return text;
+  }
+  return text
+    .split(/\n\s*\n/)
+    .map(paragraph => `<p>${escapeHtml(paragraph.trim()).replace(/\r\n?|\n/g, '<br>')}</p>`)
+    .join('');
 }
 
 /** {@link parseCsv}, refusing a file that would import as something else than it is. */
@@ -370,7 +405,7 @@ export class ImportService {
       try {
         const issue = await this.issueService.create(orgId, userId, {
           assigneeId: assigneeEmail ? emailToUserId.get(assigneeEmail) : undefined,
-          description: cells[columns.description]?.trim() || undefined,
+          description: descriptionCellToHtml(cells[columns.description] ?? '') || undefined,
           priority:
             columns.priority !== -1 ? (parsePriority(cells[columns.priority]) ?? 0) : undefined,
           stateId: stateName ? stateNameToId.get(stateName) : undefined,

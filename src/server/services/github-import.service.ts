@@ -194,12 +194,20 @@ export class GithubImportBusyError extends Error {
   }
 }
 
+interface PreparedPage {
+  /** Left for the next call: this one's markdown budget ran out before them. */
+  deferred: Set<number>;
+  issues: Map<number, PreparedIssue>;
+}
+
 interface PreparedIssue {
   assigneeId?: string;
   commentBodies: string[];
   commentError?: string;
   commentsTruncated: boolean;
   description: string;
+  /** Alone it exceeds the budget, so it is imported with text missing. */
+  textCut?: boolean;
 }
 
 export class GithubImportService {
@@ -321,7 +329,7 @@ export class GithubImportService {
     }
     activeImportPhases++;
     try {
-      return await this.prisma.$transaction(async tx => {
+      const chunk = await this.prisma.$transaction(async tx => {
         // Non-blocking: a second run for the same team fails fast instead of
         // parking in the lock queue holding a connection.
         const rows = await tx.$queryRaw<
@@ -340,6 +348,19 @@ export class GithubImportService {
           empty,
         );
       }, LOCK_TX_OPTIONS);
+      if (prepared.deferred.size === 0) {
+        return chunk;
+      }
+      // Ask for this page again: what was just imported is skipped then. The
+      // counts of already-handled items are left to the call that finishes it.
+      if (chunk.createdIssues.length > 0) {
+        return { ...chunk, existing: 0, nextPage: page, processed: 0 };
+      }
+      // Nothing could be imported, so asking again would loop forever.
+      for (const number of prepared.deferred) {
+        chunk.errors.push(`#${number}: not imported (too much text for one page)`);
+      }
+      return chunk;
     } catch (err) {
       // Prisma's "could not start the transaction in time": the pool is busy.
       if ((err as { code?: string }).code === 'P2028' && !(err instanceof GithubImportBusyError)) {
@@ -365,7 +386,7 @@ export class GithubImportService {
     repo: string,
     token: string | undefined,
     items: GithubIssue[],
-  ): Promise<Map<number, PreparedIssue>> {
+  ): Promise<PreparedPage> {
     const field = await this.prisma.customFieldDefinition.findFirst({
       where: {
         archivedAt: null,
@@ -402,14 +423,17 @@ export class GithubImportService {
     }
     const loginToUserId = new Map<string, string | null>();
     let budget = MARKDOWN_BUDGET_PER_CALL;
+    let starved = false;
     const within = (src: string, cap: number): string => {
+      starved ||= src.length > budget;
       const cut = src.slice(0, Math.max(0, budget));
       budget -= cut.length;
       return markdownToHtmlWithin(cut, cap);
     };
 
     const out = new Map<number, PreparedIssue>();
-    for (const gh of fresh) {
+    const deferred = new Set<number>();
+    for (const [index, gh] of fresh.entries()) {
       const prep: PreparedIssue = { commentBodies: [], commentsTruncated: false, description: '' };
       const login = gh.assignee?.login ?? gh.assignees?.[0]?.login;
       if (login) {
@@ -426,6 +450,10 @@ export class GithubImportService {
           const comments = await this.client.listComments(repo, gh.number, token);
           prep.commentsTruncated = comments.truncated;
           for (const c of comments.items) {
+            // This issue will be deferred; converting more of it is wasted.
+            if (starved && out.size > 0) {
+              break;
+            }
             if (!c.body?.trim()) {
               continue;
             }
@@ -436,9 +464,17 @@ export class GithubImportService {
           prep.commentError = (err as Error).message;
         }
       }
+      // Never store text the budget cut while a later call can do it in full.
+      if (starved && out.size > 0) {
+        for (const rest of fresh.slice(index)) {
+          deferred.add(rest.number);
+        }
+        break;
+      }
+      prep.textCut = starved;
       out.set(gh.number, prep);
     }
-    return out;
+    return { deferred, issues: out };
   }
 
   /**
@@ -454,7 +490,7 @@ export class GithubImportService {
     userId: string,
     teamId: string,
     items: GithubIssue[],
-    prepared: Map<number, PreparedIssue>,
+    { deferred, issues: prepared }: PreparedPage,
     chunk: GithubImportChunk,
   ): Promise<GithubImportChunk> {
     // ── source field (idempotency key) ──
@@ -518,6 +554,9 @@ export class GithubImportService {
       // Throws if the lock transaction has expired (deliberately outside the
       // per-issue try: that is a stop, not an issue failure).
       await tx.$queryRaw`SELECT 1`;
+      if (deferred.has(gh.number)) {
+        continue;
+      }
       const prep = prepared.get(gh.number);
       if (!prep) {
         // Imported by a run that finished between prepare() and the lock.
@@ -614,6 +653,9 @@ export class GithubImportService {
           chunk.errors.push(
             `#${gh.number}: only the first ${GITHUB_MAX_COMMENTS_PER_ISSUE} of ${gh.comments} comments were imported`,
           );
+        }
+        if (prep.textCut) {
+          chunk.errors.push(`#${gh.number}: too much text; some of it was not imported`);
         }
         if (prep.commentError) {
           // The issue itself is in; a comment failure is reported, not fatal.

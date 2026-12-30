@@ -76,6 +76,7 @@ const RETRY_BACKOFF_SECONDS = [30, 120, 600, 1800, 7200];
 const MAX_ATTEMPTS_KEY = 'webhook.maxAttempts';
 const AUTO_DISABLE_AFTER_KEY = 'webhook.autoDisableAfter';
 const REQUEST_TIMEOUT_MS_KEY = 'webhook.requestTimeoutMs';
+const DELIVERY_RETENTION_DAYS_KEY = 'webhook.deliveryRetentionDays';
 
 /**
  * WebhookService manages outbound HTTP webhook subscriptions.
@@ -567,11 +568,12 @@ export class WebhookService {
       data: { nextAttemptAt: claimDeadline, status: 'in_flight' },
       where: {
         id: deliveryId,
-        // Claim if currently pending, OR if an earlier worker's claim
-        // window has elapsed (handles a crashed worker that never wrote
-        // success/failure).
+        // Claim if pending and due (a row backed off since it was queued must
+        // wait out the backoff), OR if an earlier worker's claim window has
+        // elapsed (handles a crashed worker that never wrote success/failure).
         OR: [
-          { status: 'pending' },
+          { nextAttemptAt: null, status: 'pending' },
+          { nextAttemptAt: { lte: new Date() }, status: 'pending' },
           { nextAttemptAt: { lte: claimableBefore }, status: 'in_flight' },
         ],
       },
@@ -785,6 +787,25 @@ export class WebhookService {
         where: { id: delivery.webhookId },
       }),
     ]);
+  }
+
+  /**
+   * Delete finished deliveries (each holds a full event payload) past the
+   * retention period. `updatedAt` is when it finished, or was last redelivered.
+   * Queued and in-flight rows are never touched. Returns how many went.
+   */
+  async pruneDeliveries(): Promise<number> {
+    const days = await this.config.getInt(DELIVERY_RETENTION_DAYS_KEY);
+    const { count } = await this.prisma.webhookDelivery.deleteMany({
+      where: {
+        status: { in: ['success', 'failed'] },
+        updatedAt: { lt: new Date(Date.now() - days * 24 * 60 * 60 * 1000) },
+      },
+    });
+    if (count > 0) {
+      log.info({ count, retentionDays: days }, 'Pruned old webhook deliveries');
+    }
+    return count;
   }
 
   /**

@@ -1,5 +1,6 @@
 import type { AutomationRule, Issue, PrismaClient } from '../../generated/prisma';
 import { Prisma } from '../../generated/prisma';
+import { isAssignableUser } from '../lib/assignee';
 import { logger } from '../lib/logger';
 import type { CommentService } from './comment.service';
 import { announceComment, type CommentEffectsDeps } from './comment-effects';
@@ -459,24 +460,14 @@ export class AutomationService {
       }
       case 'set_assignee': {
         const assigneeId = action.config.assigneeId as string | null | undefined;
-        // Tenant safety: a foreign-org UUID would otherwise be written
-        // straight into the issue's assignee_id (and resolve into our
-        // org via DataLoader). Mirror the team-membership check the
-        // GraphQL issueUpdate resolver depends on for human callers.
-        if (assigneeId) {
-          const membership = await this.prisma.teamMembership.findFirst({
-            where: {
-              team: { id: event.issue.teamId, organizationId: orgId },
-              userId: assigneeId,
-            },
-          });
-          if (!membership) {
-            logger.warn(
-              { assigneeId, issueId: event.issue.id, ruleId: rule.id },
-              'Automation set_assignee rejected: user not a member of issue team',
-            );
-            return false;
-          }
+        // Tenant safety: a foreign-org UUID must never reach the issue's
+        // assignee_id. Same rule as a human assigning it.
+        if (assigneeId && !(await isAssignableUser(this.prisma, orgId, assigneeId))) {
+          logger.warn(
+            { assigneeId, issueId: event.issue.id, ruleId: rule.id },
+            'Automation set_assignee rejected: user not a member of the organization',
+          );
+          return false;
         }
         await this.applyUpdate(orgId, event.issue.id, { assigneeId: assigneeId ?? null });
         return true;

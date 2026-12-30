@@ -241,6 +241,37 @@ describe('OrganizationService owner guards', () => {
   });
 });
 
+describe('OrganizationService last-owner guard is serialised per org', () => {
+  it.each([
+    [
+      'updateMemberRole',
+      (s: OrganizationService) => s.updateMemberRole(TEST_ORG.id, 'u2', 'member', 'owner'),
+    ],
+    ['removeMember', (s: OrganizationService) => s.removeMember(TEST_ORG.id, 'u2', null)],
+    ['leaveOrganization', (s: OrganizationService) => s.leaveOrganization(TEST_ORG.id, 'u2')],
+  ])('%s locks, then counts, then writes, in one transaction', async (_name, run) => {
+    const prisma = createMockPrisma();
+    const order: string[] = [];
+    const tx = createMockPrisma();
+    tx.$queryRaw.mockImplementation(async (sql: TemplateStringsArray, key: string) => {
+      order.push(`${sql.join('?').includes('pg_advisory_xact_lock') ? 'lock' : 'query'} ${key}`);
+    });
+    tx.organizationMember.findUnique.mockResolvedValue({ role: 'owner', userId: 'u2' });
+    tx.organizationMember.count.mockImplementation(async () => {
+      order.push('count');
+      return 1;
+    });
+    tx.organizationMember.update.mockImplementation(async () => order.push('write'));
+    tx.organizationMember.delete.mockImplementation(async () => order.push('write'));
+    prisma.$transaction.mockImplementation(async (fn: (client: unknown) => unknown) => fn(tx));
+
+    await run(new OrganizationService(prisma as never));
+
+    expect(order).toEqual([`lock org-owners:${TEST_ORG.id}`, 'count', 'write']);
+    expect(prisma.organizationMember.count).not.toHaveBeenCalled();
+  });
+});
+
 describe('OrganizationService.removeMember', () => {
   let prisma: MockPrismaClient;
   let svc: OrganizationService;

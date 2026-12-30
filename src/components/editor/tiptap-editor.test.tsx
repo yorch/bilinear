@@ -267,6 +267,7 @@ describe('what the editor cannot show or save', () => {
     pasteImage(el, image(500_000));
     await waitFor(() => expect(saved(onChange)).toContain('src="/api/uploads/doc-d1-1.png"'));
     expect([...upload.mock.calls[0][1].body.keys()]).toEqual(['file', 'documentId']);
+    expect(saved(onChange)).toContain('alt="a"');
     vi.unstubAllGlobals();
   });
 
@@ -279,6 +280,7 @@ describe('what the editor cannot show or save', () => {
     expect(onChange).not.toHaveBeenCalled();
     pasteImage(el, image(1_000));
     await waitFor(() => expect(saved(onChange)).toContain('data:image/png'));
+    expect(saved(onChange)).toContain('alt="a"');
     error.mockRestore();
   });
 

@@ -1,5 +1,5 @@
 import type { Comment, CommentReaction, Prisma, PrismaClient } from '../../generated/prisma';
-import { assertMaxLength, MAX_RICH_TEXT_LENGTH } from '../lib/limits';
+import { assertMaxLength, MAX_EMOJI_LENGTH, MAX_RICH_TEXT_LENGTH } from '../lib/limits';
 import { mentionedUserIdsFromHtml } from '../lib/rich-text';
 import { UUID_RE } from '../lib/uuid';
 
@@ -332,6 +332,9 @@ export class CommentService {
     userId: string,
     emoji: string,
   ): Promise<CommentReaction & { user: unknown }> {
+    // The column is VarChar(50) and the value is broadcast to every client;
+    // same cap as an issue reaction.
+    assertMaxLength(emoji, MAX_EMOJI_LENGTH, msg => new CommentValidationError(msg), 'emoji');
     const existing = await this.prisma.comment.findUnique({
       where: { id: commentId },
     });

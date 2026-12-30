@@ -8,7 +8,7 @@ import { createIssueUpdateDeps } from './issue-update-deps';
 const log = childLogger({ module: 'github' });
 
 // Regex that matches issue identifiers like ENG-123, PLAT-42, etc.
-const IDENTIFIER_RE = /\b([A-Z][A-Z0-9]{1,9}-\d+)\b/g;
+const IDENTIFIER_RE = /\b([A-Z][A-Z0-9]{0,9}-\d+)\b/g;
 
 export class GitHubIntegrationNotFoundError extends Error {
   constructor() {
@@ -155,19 +155,17 @@ export class GitHubService {
     const draft: boolean = pr.draft ?? false;
     const authorLogin: string = pr.user?.login ?? '';
 
-    let state: 'open' | 'closed' | 'merged' = 'open';
-    let mergedAt: Date | null = null;
-    let closedAt: Date | null = null;
-
-    if (action === 'closed') {
-      if (pr.merged) {
-        state = 'merged';
-        mergedAt = pr.merged_at ? new Date(pr.merged_at) : new Date();
-      } else {
-        state = 'closed';
-        closedAt = pr.closed_at ? new Date(pr.closed_at) : new Date();
-      }
-    }
+    // From what the PR is now, not from what happened: an `edited` event on a
+    // merged PR must not write it back as open.
+    const state: 'open' | 'closed' | 'merged' = pr.merged
+      ? 'merged'
+      : pr.state === 'closed'
+        ? 'closed'
+        : 'open';
+    const mergedAt: Date | null =
+      state === 'merged' ? (pr.merged_at ? new Date(pr.merged_at) : new Date()) : null;
+    const closedAt: Date | null =
+      state === 'closed' ? (pr.closed_at ? new Date(pr.closed_at) : new Date()) : null;
 
     // Collect unique identifiers from title + branch
     const identifiers = extractIdentifiers(`${title} ${headBranch}`);
@@ -235,8 +233,9 @@ export class GitHubService {
 
     log.info({ identifiers: issues.map(i => i.identifier), orgId, prNumber, state }, 'PR linked');
 
-    // Auto-close issues when PR merges
-    if (state === 'merged') {
+    // Auto-close issues when the PR merges — on that event only, so a later
+    // edit of the merged PR does not close an issue someone has since reopened.
+    if (action === 'closed' && state === 'merged') {
       await this.autoCloseIssuesOnMerge(
         orgId,
         issues.map(i => i.id),

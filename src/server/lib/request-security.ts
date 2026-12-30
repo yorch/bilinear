@@ -49,8 +49,11 @@ let warnedProxyTrustUnset = false;
  * socket. Next itself fills `x-forwarded-for` from the socket peer only when
  * the header is absent, so a client-sent value is indistinguishable from the
  * real one. The header is therefore trusted only with `TRUST_PROXY_HEADERS=1`
- * (deploy behind a proxy that overwrites it); otherwise the answer is null and
- * callers MUST still rate limit (use `rateLimitKeyIp`) rather than skip.
+ * (deploy behind a proxy that overwrites it); otherwise the answer is null.
+ * Callers MUST then still count the request in the shared bucket
+ * (`rateLimitKeyIp`) rather than skip. Refusing on that bucket is right only
+ * where a stranger filling it does no more than slow the endpoint down; sign-in
+ * has a per-email limit to fall back on (`checkAuthMutationLimit`).
  */
 export function getClientIp(req: NextRequest): string | null {
   if (env.TRUST_PROXY_HEADERS) {
@@ -74,7 +77,7 @@ export function getClientIp(req: NextRequest): string | null {
     warnedProxyTrustUnset = true;
     logger.warn(
       { module: 'request-security' },
-      'TRUST_PROXY_HEADERS is not set: client IPs are unavailable, so per-IP rate limits fall back to shared buckets and audit/impersonation records carry no IP. Set TRUST_PROXY_HEADERS=1 behind a proxy that overwrites X-Forwarded-For.',
+      'TRUST_PROXY_HEADERS is not set: client IPs are unavailable, so per-IP rate limits fall back to shared buckets, sign-in is limited per email only, and audit/impersonation records carry no IP. Set TRUST_PROXY_HEADERS=1 behind a proxy that overwrites X-Forwarded-For.',
     );
   }
   return null;

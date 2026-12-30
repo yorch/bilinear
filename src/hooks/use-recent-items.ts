@@ -1,90 +1,47 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react';
+import {
+  addRecentIssue,
+  dropLegacyRecentIssues,
+  parseRecentIssues,
+  readRecentIssues,
+  recentIssuesKey,
+  subscribeRecentIssues,
+} from '@/lib/recent-issues';
+import { useStore } from '@/providers/store-provider';
 
-export interface RecentItem {
-  id: string;
-  identifier: string;
-  teamKey: string;
-  title: string;
-  visitedAt: number; // ms timestamp
-}
-
-const MAX_RECENT = 5;
-
-function storageKey(workspaceKey?: string): string {
-  return workspaceKey ? `bilinear:${workspaceKey}:recent-issues` : 'bilinear:recent-issues';
-}
-
-function loadFromStorage(key: string): RecentItem[] {
-  if (typeof window === 'undefined') {
-    return [];
-  }
-  try {
-    const raw = localStorage.getItem(key);
-    if (!raw) {
-      return [];
-    }
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
-}
-
-function saveToStorage(key: string, items: RecentItem[]): void {
-  try {
-    localStorage.setItem(key, JSON.stringify(items));
-  } catch {
-    // Ignore storage errors (private browsing, quota exceeded)
-  }
-}
+export type { RecentItem } from '@/lib/recent-issues';
 
 /**
- * Tracks the last MAX_RECENT visited issues in localStorage.
- * Scoped by `workspaceKey` so multiple workspaces on the same origin
- * maintain independent recent-item lists. Re-loads from storage when
- * `workspaceKey` changes — without that, switching workspaces would
- * keep showing the previous workspace's list AND the persist effect
- * would silently overwrite the new workspace's storage with stale
- * items.
+ * The issues the signed-in user last opened in this workspace, newest first. Ids
+ * only: look the rest up in the issue store, which also leaves out what the user
+ * can no longer see. Call it from an `observer()` component; the list is empty
+ * until the user is known.
  */
-export function useRecentItems(workspaceKey?: string) {
-  const key = storageKey(workspaceKey);
-  const [items, setItems] = useState<RecentItem[]>(() => loadFromStorage(key));
+export function useRecentItems(workspaceKey: string) {
+  const { userStore } = useStore();
+  const userId = userStore.currentUserId;
+  const key = userId ? recentIssuesKey(workspaceKey, userId) : null;
 
-  // Track the key that produced the current `items` state. The persist
-  // effect must NOT write `items` into a newly-changed `key` before the
-  // load effect has had a chance to swap state to the new workspace's
-  // list, or it would corrupt the new workspace's localStorage.
-  const loadedKeyRef = useRef(key);
+  const raw = useSyncExternalStore(
+    subscribeRecentIssues,
+    () => (key ? readRecentIssues(key) : null),
+    () => null,
+  );
+  const items = useMemo(() => parseRecentIssues(raw), [raw]);
 
-  useEffect(() => {
-    if (loadedKeyRef.current === key) {
-      return;
-    }
-    loadedKeyRef.current = key;
-    setItems(loadFromStorage(key));
-  }, [key]);
+  useEffect(() => dropLegacyRecentIssues(), []);
 
-  useEffect(() => {
-    if (loadedKeyRef.current !== key) {
-      // We're between renders — `key` changed but the load effect above
-      // hasn't run yet. Skip the write so we don't corrupt the new key
-      // with the old workspace's items.
-      return;
-    }
-    saveToStorage(key, items);
-  }, [key, items]);
-
-  const addRecent = useCallback((item: Omit<RecentItem, 'visitedAt'>) => {
-    setItems(prev => {
-      // Remove any existing entry for this issue
-      const filtered = prev.filter(i => i.id !== item.id);
-      // Prepend new entry and trim to MAX_RECENT
-      return [{ ...item, visitedAt: Date.now() }, ...filtered].slice(0, MAX_RECENT);
-    });
-  }, []);
+  const addRecent = useCallback(
+    // Callers may pass more of the issue; only its id is kept.
+    ({ id }: { [detail: string]: unknown; id: string }) => {
+      if (key) {
+        addRecentIssue(key, id);
+      }
+    },
+    [key],
+  );
 
   return { addRecent, items };
 }

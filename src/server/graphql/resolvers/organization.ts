@@ -127,6 +127,7 @@ export const organizationResolvers = {
         organization.id,
         organization,
       );
+      audit(ctx, 'organization.ai_settings_updated', 'Organization', ctx.orgId, { enabled });
       return { lastSyncId: sync.id.toString(), organization, success: true };
     },
 
@@ -237,6 +238,10 @@ export const organizationResolvers = {
     ) => {
       requireAuth(ctx);
       const actorRole = requireOrgRole(ctx, ['owner', 'admin']);
+      // A borrowed session must not leave a membership change behind it.
+      refuseImpersonation(ctx);
+      // Nor may an API key: an invitation (to `owner`, even) outlives revoking it.
+      requireSessionAuth(ctx);
 
       let invite: Awaited<ReturnType<typeof ctx.services.organizationInvite.create>>;
       try {
@@ -374,6 +379,8 @@ export const organizationResolvers = {
     ) => {
       requireAuth(ctx);
       const actorRole = requireOrgRole(ctx, ['owner', 'admin']);
+      // A borrowed session must not leave a membership change behind it.
+      refuseImpersonation(ctx);
 
       let removed: OrganizationMember;
       try {
@@ -416,6 +423,8 @@ export const organizationResolvers = {
     ) => {
       requireAuth(ctx);
       const actorRole = requireOrgRole(ctx, ['owner', 'admin']);
+      // A borrowed session must not leave a membership change behind it.
+      refuseImpersonation(ctx);
 
       let updated: OrganizationMember;
       try {

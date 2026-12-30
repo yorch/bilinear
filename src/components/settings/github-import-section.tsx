@@ -99,6 +99,10 @@ export function GithubImportSection({ teams }: GithubImportSectionProps) {
   // run resumes at.
   const [resumePage, setResumePage] = useState<number | null>(null);
   const cancelRef = useRef(false);
+  // A page too large for one request comes back as its own `nextPage`, and the
+  // next request for it counts what this one created as already existing. Held
+  // until the page finishes, across Stop and Continue, then taken back out.
+  const splitCreatedRef = useRef(0);
 
   const ready = Boolean(teamId && repo.trim());
 
@@ -133,6 +137,9 @@ export function GithubImportSection({ teams }: GithubImportSectionProps) {
     // run (its own cap window) at the page the last one stopped on.
     const startPage = resumePage ?? 1;
     let acc: Totals = resumePage ? { ...totals } : { ...EMPTY_TOTALS };
+    if (!resumePage) {
+      splitCreatedRef.current = 0;
+    }
     setResumePage(null);
     setTotals(acc);
     let page: number | null = startPage;
@@ -153,13 +160,21 @@ export function GithubImportSection({ teams }: GithubImportSectionProps) {
         if (!chunk) {
           throw new Error(t('settings.import.importFailed'));
         }
+        let repeated = 0;
+        if (chunk.nextPage === page) {
+          splitCreatedRef.current += chunk.created;
+        } else {
+          repeated = splitCreatedRef.current;
+          splitCreatedRef.current = 0;
+        }
         acc = {
           closedAsOpen: acc.closedAsOpen + chunk.closedAsOpen,
           comments: acc.comments + chunk.commentsCreated,
           commentsTruncated: acc.commentsTruncated + chunk.commentsTruncated,
           created: acc.created + chunk.created,
-          errors: [...acc.errors, ...chunk.errors],
-          existing: acc.existing + chunk.existing,
+          // A split page retries what failed, which reports it again.
+          errors: [...new Set([...acc.errors, ...chunk.errors])],
+          existing: acc.existing + chunk.existing - repeated,
           labels: acc.labels + chunk.labelsCreated,
           processed: acc.processed + chunk.processed,
         };

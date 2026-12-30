@@ -6,13 +6,16 @@ services:
     restart: unless-stopped
     ports:
       - ${APP_PORT:-3000}:3000
+    volumes:
+      # Attachments and avatars. Without it every recreate deletes them.
+      - uploads:/app/uploads
     env_file:
       - .env
     environment:
       PORT: "3000"
       HOSTNAME: "0.0.0.0"
       DATABASE_URL: ${DATABASE_URL_OVERRIDE:-postgresql://${POSTGRES_USER:-user}:${POSTGRES_PASSWORD:-pass}@postgres:5432/${POSTGRES_DB:-bilinear}}
-      REDIS_URL: ${REDIS_URL:-redis://redis:6379}
+      REDIS_URL: ${REDIS_URL_OVERRIDE:-redis://redis:6379}
       # `.env` points SMTP at localhost, which inside a container is the
       # container itself; send to the Mailpit service instead.
       SMTP_HOST: ${SMTP_HOST_OVERRIDE:-mailpit}
@@ -45,7 +48,7 @@ services:
     environment:
       WS_PORT: "3001"
       DATABASE_URL: ${DATABASE_URL_OVERRIDE:-postgresql://${POSTGRES_USER:-user}:${POSTGRES_PASSWORD:-pass}@postgres:5432/${POSTGRES_DB:-bilinear}}
-      REDIS_URL: ${REDIS_URL:-redis://redis:6379}
+      REDIS_URL: ${REDIS_URL_OVERRIDE:-redis://redis:6379}
       # `.env` points SMTP at localhost, which inside a container is the
       # container itself; send to the Mailpit service instead.
       SMTP_HOST: ${SMTP_HOST_OVERRIDE:-mailpit}
@@ -64,6 +67,9 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      # The app container runs the migrations; it is healthy only after them.
+      app:
+        condition: service_healthy
 
   # See docker-compose.prod.yml. Only runs under `--profile collab`.
   yjs:
@@ -80,7 +86,7 @@ services:
     environment:
       YJS_PORT: "1234"
       DATABASE_URL: ${DATABASE_URL_OVERRIDE:-postgresql://${POSTGRES_USER:-user}:${POSTGRES_PASSWORD:-pass}@postgres:5432/${POSTGRES_DB:-bilinear}}
-      REDIS_URL: ${REDIS_URL:-redis://redis:6379}
+      REDIS_URL: ${REDIS_URL_OVERRIDE:-redis://redis:6379}
       # It saves text and tells the people mentioned in it, by email too.
       SMTP_HOST: ${SMTP_HOST_OVERRIDE:-mailpit}
       SMTP_PORT: ${SMTP_PORT_OVERRIDE:-1025}
@@ -105,3 +111,9 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      # The app container runs the migrations; it is healthy only after them.
+      app:
+        condition: service_healthy
+
+volumes:
+  uploads:

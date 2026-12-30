@@ -7,6 +7,7 @@ import { ConfirmDialog } from '@/components/shared/confirm-dialog';
 import { Button } from '@/components/ui/button';
 import { useTranslations } from '@/hooks/use-translations';
 import { gql } from '@/lib/graphql';
+import { pickableLabels } from '@/lib/labels';
 import { toast } from '@/lib/toast';
 import { cn, getErrorMessage, gqlError, TOUCH_TARGET } from '@/lib/utils';
 import { useStore } from '@/providers/store-provider';
@@ -188,7 +189,7 @@ export const IssueTemplatesSection = observer(({ teamId }: { teamId: string }) =
         {isAdding && (
           <div className="border-b border-border p-4">
             <TemplateForm
-              labels={labels}
+              labels={pickableLabels(labels, [teamId])}
               onCancel={() => setIsAdding(false)}
               onSubmit={handleCreate}
               states={states}
@@ -238,7 +239,7 @@ export const IssueTemplatesSection = observer(({ teamId }: { teamId: string }) =
                           stateId: (td.stateId as string | undefined) ?? undefined,
                         },
                       }}
-                      labels={labels}
+                      labels={pickableLabels(labels, [teamId], td.labelIds as string[] | undefined)}
                       onCancel={() => setEditingId(null)}
                       onSubmit={form => handleUpdate(tmpl.id, form)}
                       states={states}
@@ -372,6 +373,7 @@ interface DBLabelLike {
   archivedAt?: string | null;
   id: string;
   name: string;
+  teamId?: string | null;
 }
 
 interface DBUserLike {
@@ -441,10 +443,10 @@ function TemplateForm({
   };
 
   const inputCls =
-    'rounded-md border border-border bg-card px-2.5 py-1.5 text-sm dark:text-foreground';
+    'rounded-md border border-input bg-card px-2.5 py-1.5 text-sm dark:text-foreground';
 
   const selectCls =
-    'rounded-md border border-border bg-card px-2.5 py-1.5 text-sm outline-none focus:border-brand focus:ring-1 focus:ring-brand dark:text-foreground';
+    'rounded-md border border-input bg-card px-2.5 py-1.5 text-sm outline-none focus:border-brand focus:ring-1 focus:ring-brand dark:text-foreground';
 
   return (
     <div className="flex flex-col gap-4">

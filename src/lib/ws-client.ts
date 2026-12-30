@@ -61,8 +61,13 @@ export class WsClient {
   private reconnectDelay = INITIAL_RECONNECT_DELAY_MS;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private heartbeatTimer: ReturnType<typeof setTimeout> | null = null;
-  private destroyed = false;
+  /** Not running: before `connect()` and after `disconnect()`. */
+  private destroyed = true;
   private connected = false;
+  /** Fetching a ticket, with no socket to show for it yet. */
+  private opening = false;
+  /** Tells an attempt that finished late that a newer one replaced it. */
+  private attempt = 0;
 
   private messageHandlers: Set<MessageHandler> = new Set();
   private statusHandlers: Set<StatusHandler> = new Set();
@@ -107,28 +112,72 @@ export class WsClient {
     void this.openSocket();
   }
 
+  /**
+   * Skip what is left of the backoff, e.g. because the network is back. Does
+   * nothing while a socket is open or an attempt is under way.
+   */
+  reconnectNow() {
+    if (this.destroyed || this.isBusy()) {
+      return;
+    }
+    // A socket still closing (a dead connection can take minutes) would report
+    // its end during the new attempt.
+    const wasConnected = this.connected;
+    this.dropSocket();
+    if (wasConnected) {
+      this.connected = false;
+      this.notifyStatus(false);
+    }
+    this.clearReconnectTimer();
+    this.reconnectDelay = INITIAL_RECONNECT_DELAY_MS;
+    void this.openSocket();
+  }
+
   disconnect() {
     this.destroyed = true;
+    this.opening = false;
+    this.attempt++;
     this.clearReconnectTimer();
-    this.clearHeartbeatTimer();
-    this.ws?.close();
+    this.dropSocket();
+  }
+
+  /** An attempt is under way, or there is a socket that is not on its way out. */
+  private isBusy(): boolean {
+    return this.opening || (this.ws !== null && this.ws.readyState <= 1); /* CONNECTING or OPEN */
+  }
+
+  /** Close the current socket, if any, and hear nothing more from it. */
+  private dropSocket() {
+    const { ws } = this;
     this.ws = null;
+    this.clearHeartbeatTimer();
+    if (ws) {
+      ws.onopen = null;
+      ws.onmessage = null;
+      ws.onclose = null;
+      ws.onerror = null;
+      ws.close();
+    }
   }
 
   private async openSocket() {
-    if (this.destroyed) {
+    // Two sockets would both deliver messages, and only the last one is tracked.
+    if (this.destroyed || this.isBusy()) {
       return;
     }
 
+    const attempt = ++this.attempt;
+    this.opening = true;
     let session: WsTicket | null = null;
     try {
       session = await fetchWsTicket();
     } catch {
-      // Unreachable or failing; retried below.
+      // Unreachable, failing or not answering; retried below.
     }
-    if (this.destroyed) {
+    if (attempt !== this.attempt) {
       return;
     }
+    this.opening = false;
     if (!session) {
       // Usually a transient failure on the ticket endpoint. When the session
       // itself is gone `fetchWsTicket` has already started the navigation that
@@ -142,6 +191,7 @@ export class WsClient {
       return;
     }
 
+    this.clearReconnectTimer();
     const url = `${base}?token=${encodeURIComponent(session.ticket)}`;
     const ws = new WebSocket(url);
     this.ws = ws;
@@ -177,7 +227,7 @@ export class WsClient {
 
     ws.onclose = () => {
       if (this.ws !== ws) {
-        // Superseded (disconnect() + connect()): the live socket is another one.
+        // Superseded: the live socket is another one.
         return;
       }
       this.clearHeartbeatTimer();
@@ -203,11 +253,13 @@ export class WsClient {
     // Clear any pending timer first — without this, rapid open/close churn
     // can stack timers and produce duplicate sockets on every reconnect.
     this.clearReconnectTimer();
+    // Spread out, or every client would come back at once after a server restart.
+    const delay = this.reconnectDelay * (0.5 + Math.random() / 2);
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
       this.reconnectDelay = Math.min(this.reconnectDelay * 2, MAX_RECONNECT_DELAY_MS);
       void this.openSocket();
-    }, this.reconnectDelay);
+    }, delay);
   }
 
   private clearReconnectTimer() {

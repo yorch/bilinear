@@ -9,6 +9,7 @@ import { BarColumns } from '@/components/analytics/bar-columns';
 import { BurndownChart } from '@/components/cycles/burndown-chart';
 import { BurnupChart } from '@/components/cycles/burnup-chart';
 import { isValidCycleRange } from '@/components/cycles/create-cycle-modal';
+import { useSeededField } from '@/components/initiatives/use-seeded-field';
 import { ConfirmDialog } from '@/components/shared/confirm-dialog';
 import { InlineRetry } from '@/components/shared/inline-retry';
 import { IssueStateDot, IssueTrailing } from '@/components/shared/planning-issue-parts';
@@ -143,11 +144,11 @@ export const CycleDetailView = observer(function CycleDetailView({
   useDocumentTitle(cycle ? getCycleDisplayName(cycle, t) : null);
 
   const [editingName, setEditingName] = useState(false);
-  const [nameValue, setNameValue] = useState('');
+  const nameField = useSeededField(cycle?.name ?? '');
   const nameInputRef = useRef<HTMLInputElement>(null);
 
   const [editingDescription, setEditingDescription] = useState(false);
-  const [descriptionValue, setDescriptionValue] = useState('');
+  const descriptionField = useSeededField(cycle?.description ?? '');
   const [editingDates, setEditingDates] = useState(false);
   const [startValue, setStartValue] = useState('');
   const [endValue, setEndValue] = useState('');
@@ -168,6 +169,10 @@ export const CycleDetailView = observer(function CycleDetailView({
     }
   }, [editingName]);
 
+  // Team-wide aggregates (burndown, velocity, scope) are refused to guests by
+  // the server, so they are not asked for — a refusal would render as an error.
+  const mayReadScope = useTeamWideAccess(cycle?.teamId) === 'allowed';
+
   // Burndown/burnup data. A rejected read renders a retry instead of a blank
   // chart, which reads as "no work was done this cycle".
   const {
@@ -176,8 +181,11 @@ export const CycleDetailView = observer(function CycleDetailView({
     loading: burndownLoading,
     refetch: fetchBurndown,
   } = useRetryableFetch<BurndownPoint[] | null>(
-    () => gqlQuery<BurndownPoint[] | null>(CYCLE_BURNDOWN_QUERY, { cycleId }, 'cycleBurndown'),
-    [cycleId],
+    () =>
+      mayReadScope
+        ? gqlQuery<BurndownPoint[] | null>(CYCLE_BURNDOWN_QUERY, { cycleId }, 'cycleBurndown')
+        : Promise.resolve(null),
+    [cycleId, mayReadScope],
     null,
   );
 
@@ -197,7 +205,6 @@ export const CycleDetailView = observer(function CycleDetailView({
 
   // Scope / carryover metrics, which the server refuses to guests
   const isTeamGuest = !!cycle && isViewerTeamGuest(cycle.teamId);
-  const mayReadScope = useTeamWideAccess(cycle?.teamId) === 'allowed';
   const {
     data: scopeMetrics,
     error: scopeMetricsError,
@@ -224,14 +231,14 @@ export const CycleDetailView = observer(function CycleDetailView({
     refetch: fetchVelocity,
   } = useRetryableFetch<VelocityResult | null>(
     () =>
-      teamId
+      teamId && mayReadScope
         ? gqlQuery<VelocityResult | null>(
             CYCLE_VELOCITY_QUERY,
             { cycleCount: 6, teamId },
             'cycleVelocity',
           )
         : Promise.resolve(null),
-    [teamId],
+    [teamId, mayReadScope],
     null,
   );
 
@@ -384,18 +391,28 @@ export const CycleDetailView = observer(function CycleDetailView({
   };
 
   const handleSaveName = () => {
-    const trimmed = nameValue.trim();
     setEditingName(false);
+    // An untouched field holds a stale seed; writing it would undo a rename
+    // made by another client while the editor was open.
+    if (!nameField.finish()) {
+      return;
+    }
+    const trimmed = nameField.value.trim();
     if (!trimmed || trimmed === (cycle.name ?? '')) {
+      nameField.reset();
       return;
     }
     patchCycle({ name: trimmed }, 'cycles.detail.updateNameError');
   };
 
   const handleSaveDescription = () => {
-    const trimmed = descriptionValue.trim();
     setEditingDescription(false);
+    if (!descriptionField.finish()) {
+      return;
+    }
+    const trimmed = descriptionField.value.trim();
     if (trimmed === (cycle.description ?? '')) {
+      descriptionField.reset();
       return;
     }
     patchCycle(
@@ -546,6 +563,7 @@ export const CycleDetailView = observer(function CycleDetailView({
         leading={
           <>
             <Link
+              aria-label={t('cycles.detail.back')}
               className={cn(
                 'flex h-6 w-6 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground-secondary',
                 TOUCH_TARGET_SQUARE,
@@ -559,28 +577,28 @@ export const CycleDetailView = observer(function CycleDetailView({
         }
         title={
           editingName ? (
-            <input
-              className="flex-1 rounded border border-brand bg-transparent px-1 text-sm font-semibold text-foreground outline-none"
+            <Input
+              {...nameField.inputProps}
+              aria-label={t('cycles.create.name')}
+              className="h-auto flex-1 px-1 py-0 font-semibold"
               onBlur={handleSaveName}
-              onChange={e => setNameValue(e.target.value)}
               onKeyDown={e => {
                 if (e.key === 'Enter') {
                   handleSaveName();
                 }
                 if (e.key === 'Escape') {
+                  nameField.reset();
+                  nameField.finish();
                   setEditingName(false);
                 }
               }}
               ref={nameInputRef}
-              type="text"
-              value={nameValue}
             />
           ) : (
             <button
               className="text-sm font-semibold text-foreground enabled:hover:text-brand"
               disabled={!canEdit}
               onClick={() => {
-                setNameValue(cycle.name ?? '');
                 setEditingName(true);
               }}
               title={canEdit ? t('cycles.detail.clickToEditName') : undefined}
@@ -694,10 +712,12 @@ export const CycleDetailView = observer(function CycleDetailView({
               aria-label={t('cycles.create.description')}
               autoFocus
               className="mt-4 resize-none"
+              {...descriptionField.inputProps}
               onBlur={handleSaveDescription}
-              onChange={e => setDescriptionValue(e.target.value)}
               onKeyDown={e => {
                 if (e.key === 'Escape') {
+                  descriptionField.reset();
+                  descriptionField.finish();
                   setEditingDescription(false);
                 }
                 if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
@@ -706,7 +726,6 @@ export const CycleDetailView = observer(function CycleDetailView({
               }}
               placeholder={t('cycles.create.descriptionPlaceholder')}
               rows={3}
-              value={descriptionValue}
             />
           ) : !canEdit ? (
             cycle.description && (
@@ -716,7 +735,6 @@ export const CycleDetailView = observer(function CycleDetailView({
             <button
               className="mt-4 block w-full rounded px-1 py-0.5 text-left text-sm text-muted-foreground hover:bg-muted"
               onClick={() => {
-                setDescriptionValue(cycle.description ?? '');
                 setEditingDescription(true);
               }}
               title={t('cycles.detail.clickToEditDescription')}
@@ -808,7 +826,7 @@ export const CycleDetailView = observer(function CycleDetailView({
             )}
 
           {/* Burndown / burnup chart — active or completed cycles */}
-          {(isActive || isCompleted) && (
+          {(isActive || isCompleted) && mayReadScope && (
             <div className="mt-6 rounded-lg border border-border p-4">
               <div className="mb-3 flex items-center justify-between">
                 <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">

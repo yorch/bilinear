@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   fromDateInputValue,
   listTimezones,
+  mergeDraft,
   nextPosition,
   parseIntInRange,
   parseOptionalPositiveInt,
@@ -233,5 +234,15 @@ describe('validateTeamNumbers', () => {
     const result = validateTeamNumbers({ ...ok, cycleDuration: '99', cyclesEnabled: false });
     expect(result.errors).toEqual({});
     expect(result.values?.cycleDuration).toBeNull();
+  });
+});
+
+describe('mergeDraft', () => {
+  it('takes the stored values when nothing was seeded', () => {
+    expect(mergeDraft(['', false], null, ['a', true])).toEqual(['a', true]);
+  });
+
+  it('keeps edited fields and lets the others follow the store', () => {
+    expect(mergeDraft(['mine', 'old'], ['a', 'old'], ['b', 'new'])).toEqual(['mine', 'new']);
   });
 });

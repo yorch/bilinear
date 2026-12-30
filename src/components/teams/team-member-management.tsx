@@ -2,6 +2,7 @@
 
 import { Crown, UserMinus, UserPlus, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { ConfirmDialog } from '@/components/shared/confirm-dialog';
 import { RoleSelect } from '@/components/shared/role-select';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -68,6 +69,8 @@ export function TeamMemberManagement({
   const [loadingMembershipId, setLoadingMembershipId] = useState<string | null>(null);
   const [pendingRemoveId, setPendingRemoveId] = useState<string | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
+  const pendingRemove = members.find(m => m.membershipId === pendingRemoveId);
+  const removingSelf = pendingRemove?.userId === currentUserId;
 
   const memberUserIds = useMemo(() => new Set(members.map(m => m.userId)), [members]);
   const canManageMembers = useMemo(
@@ -85,7 +88,6 @@ export function TeamMemberManagement({
   useEffect(() => {
     if (addOpen) {
       setSearch('');
-      setPendingRemoveId(null);
       setTimeout(() => searchRef.current?.focus(), 50);
     }
   }, [addOpen]);
@@ -186,80 +188,62 @@ export function TeamMemberManagement({
                 </div>
               )}
               <div className="flex items-center gap-1">
-                {pendingRemoveId === member.membershipId ? (
-                  <>
-                    <span className="text-xs text-muted-foreground">
-                      {isSelf ? t('teams.leaveConfirm') : t('teams.removeConfirm')}
-                    </span>
-                    <Button
-                      disabled={isLoading}
-                      onClick={() => {
-                        setPendingRemoveId(null);
-                        handleRemove(member.membershipId);
-                      }}
-                      size="xs"
-                      type="button"
-                      variant="destructive"
-                    >
-                      {isLoading ? '…' : t('teams.yes')}
-                    </Button>
-                    <Button
-                      onClick={() => setPendingRemoveId(null)}
-                      size="xs"
-                      type="button"
-                      variant="ghost"
-                    >
-                      {t('common.cancel')}
-                    </Button>
-                  </>
-                ) : (
-                  <>
-                    {canManageMembers && (
-                      <button
-                        aria-label={
-                          member.isOwner ? t('teams.removeOwnerRole') : t('teams.makeOwner')
-                        }
-                        className={cn(
-                          'flex h-7 w-7 items-center justify-center rounded text-xs transition-colors disabled:opacity-50',
-                          TOUCH_TARGET_SQUARE,
-                          member.isOwner
-                            ? 'text-warning-subtle-foreground hover:bg-warning-subtle'
-                            : 'text-muted-foreground hover:bg-muted hover:text-foreground-secondary',
-                        )}
-                        disabled={isLoading}
-                        onClick={() => handleToggleOwner(member.membershipId, member.isOwner)}
-                        title={member.isOwner ? t('teams.removeOwnerRole') : t('teams.makeOwner')}
-                        type="button"
-                      >
-                        <Crown className="h-3.5 w-3.5" />
-                      </button>
+                {canManageMembers && (
+                  <button
+                    aria-label={member.isOwner ? t('teams.removeOwnerRole') : t('teams.makeOwner')}
+                    className={cn(
+                      'flex h-7 w-7 items-center justify-center rounded text-xs transition-colors disabled:opacity-50',
+                      TOUCH_TARGET_SQUARE,
+                      member.isOwner
+                        ? 'text-warning-subtle-foreground hover:bg-warning-subtle'
+                        : 'text-muted-foreground hover:bg-muted hover:text-foreground-secondary',
                     )}
-                    {(canManageMembers || isSelf) && (
-                      <button
-                        aria-label={isSelf ? t('teams.leaveTeam') : t('teams.removeMember')}
-                        className={cn(
-                          'flex h-7 w-7 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-danger-subtle hover:text-danger-subtle-foreground disabled:opacity-50',
-                          TOUCH_TARGET_SQUARE,
-                        )}
-                        disabled={isLoading}
-                        onClick={() => setPendingRemoveId(member.membershipId)}
-                        title={isSelf ? t('teams.leaveTeam') : t('teams.removeMember')}
-                        type="button"
-                      >
-                        {isSelf ? (
-                          <X className="h-3.5 w-3.5" />
-                        ) : (
-                          <UserMinus className="h-3.5 w-3.5" />
-                        )}
-                      </button>
+                    disabled={isLoading}
+                    onClick={() => handleToggleOwner(member.membershipId, member.isOwner)}
+                    title={member.isOwner ? t('teams.removeOwnerRole') : t('teams.makeOwner')}
+                    type="button"
+                  >
+                    <Crown className="h-3.5 w-3.5" />
+                  </button>
+                )}
+                {(canManageMembers || isSelf) && (
+                  <button
+                    aria-label={isSelf ? t('teams.leaveTeam') : t('teams.removeMember')}
+                    className={cn(
+                      'flex h-7 w-7 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-danger-subtle hover:text-danger-subtle-foreground disabled:opacity-50',
+                      TOUCH_TARGET_SQUARE,
                     )}
-                  </>
+                    disabled={isLoading}
+                    onClick={() => setPendingRemoveId(member.membershipId)}
+                    title={isSelf ? t('teams.leaveTeam') : t('teams.removeMember')}
+                    type="button"
+                  >
+                    {isSelf ? <X className="h-3.5 w-3.5" /> : <UserMinus className="h-3.5 w-3.5" />}
+                  </button>
                 )}
               </div>
             </li>
           );
         })}
       </ul>
+
+      <ConfirmDialog
+        confirmLabel={removingSelf ? t('teams.leaveTeam') : t('teams.removeMember')}
+        message={
+          removingSelf
+            ? t('teams.leaveConfirm')
+            : t('teams.removeConfirm', { name: pendingRemove?.displayName ?? '' })
+        }
+        onCancel={() => setPendingRemoveId(null)}
+        onConfirm={() => {
+          setPendingRemoveId(null);
+          if (pendingRemove) {
+            void handleRemove(pendingRemove.membershipId);
+          }
+        }}
+        open={pendingRemove !== undefined}
+        title={removingSelf ? t('teams.leaveTeam') : t('teams.removeMember')}
+      />
 
       {addOpen ? (
         <div className="rounded-md border border-border bg-card p-2">

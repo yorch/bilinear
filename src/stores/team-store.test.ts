@@ -44,6 +44,41 @@ describe('TeamStore', () => {
     expect(store.all.map(t => t.id)).toEqual(['1']);
   });
 
+  describe('tree', () => {
+    const rows = () => store.tree.map(({ depth, team }) => `${team.id}:${depth}`);
+
+    it('puts each sub-team under its parent, at every depth', () => {
+      store.upsertMany([
+        makeTeam({ createdAt: '2026-01-01T00:00:00Z', id: 'grandchild', parentId: 'child' }),
+        makeTeam({ createdAt: '2026-01-02T00:00:00Z', id: 'other' }),
+        makeTeam({ createdAt: '2026-01-03T00:00:00Z', id: 'child', parentId: 'top' }),
+        makeTeam({ createdAt: '2026-01-04T00:00:00Z', id: 'top' }),
+      ]);
+      expect(rows()).toEqual(['other:0', 'top:0', 'child:1', 'grandchild:2']);
+    });
+
+    it('promotes a team whose parent is archived or not in the pool', () => {
+      store.upsertMany([
+        makeTeam({ archivedAt: '2026-02-01T00:00:00Z', id: 'gone' }),
+        makeTeam({ id: 'a', parentId: 'gone' }),
+        makeTeam({ id: 'b', parentId: 'hidden' }),
+        makeTeam({ id: 'c', parentId: 'b' }),
+      ]);
+      expect(rows()).toEqual(['a:0', 'b:0', 'c:1']);
+      store.applySyncAction('D', 'b', null);
+      expect(rows()).toEqual(['a:0', 'c:0']);
+    });
+
+    it('shows every team of a parent cycle once', () => {
+      store.upsertMany([
+        makeTeam({ createdAt: '2026-01-01T00:00:00Z', id: 'below', parentId: 'a' }),
+        makeTeam({ createdAt: '2026-01-02T00:00:00Z', id: 'a', parentId: 'b' }),
+        makeTeam({ createdAt: '2026-01-03T00:00:00Z', id: 'b', parentId: 'a' }),
+      ]);
+      expect(rows()).toEqual(['a:0', 'below:1', 'b:1']);
+    });
+  });
+
   it('findById and findByKey', () => {
     store.upsertMany([makeTeam({ id: '1', key: 'ENG' }), makeTeam({ id: '2', key: 'DES' })]);
     expect(store.findById('2')?.key).toBe('DES');

@@ -1,5 +1,6 @@
 import { GraphQLError } from 'graphql';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { testAuthGuard } from '../../../test/auth-guard-helper';
 import { createMockContext, type MockGraphQLContext } from '../../../test/context-mock';
 import {
   DEFAULT_WORKFLOW_STATES,
@@ -563,12 +564,40 @@ describe('issueResolvers', () => {
     });
   });
 
+  describe('Mutation.issueReactionAdd', () => {
+    it('answers BAD_USER_INPUT for an over-long emoji instead of an internal error', async () => {
+      ctx.prisma.issue.findUnique.mockResolvedValue(TEST_ISSUE);
+      ctx.prisma.teamMembership.findUnique.mockResolvedValue({
+        team: { organizationId: TEST_ORG.id },
+        teamId: TEST_TEAM.id,
+        userId: TEST_USER.id,
+      });
+      await testAuthGuard(
+        issueResolvers.Mutation.issueReactionAdd,
+        { emoji: 'x'.repeat(33), issueId: TEST_ISSUE.id },
+        ctx,
+        'BAD_USER_INPUT',
+      );
+    });
+  });
+
   describe('Mutation.issuesBulkUpdate', () => {
     const member = {
       team: { organizationId: TEST_ORG.id },
       teamId: TEST_TEAM.id,
       userId: TEST_USER.id,
     };
+
+    it('refuses more ids than the bulk cap before reading any of them', async () => {
+      const ids = Array.from({ length: 201 }, (_, i) => `id-${i}`);
+      await testAuthGuard(
+        issueResolvers.Mutation.issuesBulkUpdate,
+        { ids, input: { priority: 1 } },
+        ctx,
+        'BAD_USER_INPUT',
+      );
+      expect(ctx.prisma.issue.findMany).not.toHaveBeenCalled();
+    });
 
     it('gives every changed row the side effects of a single update, batched', async () => {
       const before = { ...TEST_ISSUE, labelAssignments: [] };

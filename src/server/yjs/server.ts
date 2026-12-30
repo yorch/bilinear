@@ -44,6 +44,7 @@ import {
 } from '@/lib/collab';
 import { isProjectVisible } from '@/server/lib/entity-visibility';
 import { verifyWsTicket, type WsTicketPayload } from '@/server/lib/jwt';
+import { LARGE_COLLAB_STATE_BYTES, MAX_COLLAB_FRAME_BYTES } from '@/server/lib/limits';
 import { childLogger } from '@/server/lib/logger';
 import { prisma } from '@/server/lib/prisma';
 import { getSyncVisibility } from '@/server/lib/sync-visibility';
@@ -539,6 +540,9 @@ async function storeState(
 ): Promise<void> {
   const where = { id: entity.id };
   const state = packState(Y.encodeStateAsUpdate(document), baseline.settle(await readHtml(entity)));
+  if (state.byteLength > LARGE_COLLAB_STATE_BYTES) {
+    log.warn({ bytes: state.byteLength, entity }, 'Collaborative state is unusually large');
+  }
   if (entity.type === 'issue') {
     await prisma.issue.update({ data: { descriptionState: state }, where });
   } else {
@@ -985,11 +989,10 @@ export const server = new Server<HookContext>({
     // writer's connections are closed. Their entry stays recorded so later
     // stores keep failing closed rather than persisting the tainted in-memory
     // state once an entitled peer edits.
+    // Noted before the map is read: this may be what creates it, and a writer
+    // missing from the snapshot would go unchecked.
+    noteWriter(document, (lastContext ?? {}) as Partial<HookContext>);
     const writers = writersByDocument.get(document) ?? new Map<string, WriterEntry>();
-    const last = (lastContext ?? {}) as Partial<HookContext>;
-    if (last.orgId && last.userId) {
-      noteWriter(document, last);
-    }
     const snapshot = [...writers.entries()];
     // The access checks are inside too: they read the database, so an outage
     // fails there first, and that is no reason to lose the edits.
@@ -1051,6 +1054,7 @@ export const server = new Server<HookContext>({
   quiet: true,
   // `index.ts` owns shutdown; Hocuspocus's own handlers would race it.
   stopOnSignals: false,
+  websocketOptions: { maxPayload: MAX_COLLAB_FRAME_BYTES },
 });
 
 // ─── Periodic re-auth sweep ─────────────────────────────────────────────────

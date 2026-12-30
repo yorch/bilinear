@@ -112,6 +112,24 @@ export class ScimProvisioningService {
   }
 
   /**
+   * Record that the directory submitted someone as inactive: an account exists
+   * for the address, and this org was given nothing but its id. Deliberately
+   * its own action, not `scim.user_provisioned` — that one makes
+   * `hasManagedUser` true, which would hand the org the stored profile of an
+   * account it has never admitted. The metadata carries the submitted address
+   * only, for the same reason.
+   */
+  recordStagedUser(orgId: string, userId: string, email: string): void {
+    void this.auditLog.log({
+      action: 'scim.user_staged',
+      metadata: { name: email },
+      orgId,
+      resourceId: userId,
+      resourceType: 'OrganizationMember',
+    });
+  }
+
+  /**
    * Rename a member, but only one who belongs to no other org: the name is
    * shown in every workspace the person is in, and any org's admin can mint a
    * SCIM token. Otherwise the name is left alone, which is not an error — the

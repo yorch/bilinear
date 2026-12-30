@@ -1558,7 +1558,7 @@ const enteringTriage = stateId === triageStateId;
 // ...stamp `startedTriageAt` if enteringTriage.
 ```
 
-The `TriageService` exposes four mutations: `accept`, `decline`, `markDuplicate`, `snooze`. All four use **atomic CAS** via `updateMany({ where: { id, stateId: triageState.id } })` so two concurrent operators can't both succeed and emit conflicting SyncActions.
+The `TriageService` exposes four mutations: `accept`, `decline`, `markDuplicate`, `snooze`. `snooze` uses an **atomic CAS** via `updateMany({ where: { id, stateId: triageState.id } })`; since 2026-12-30 `accept`, `decline` and `markDuplicate` write through `IssueService.update` with `cascade: false`, re-checking the queue state under the row lock, and then run the shared update effects (automations, notifications). Either way two concurrent operators can't both succeed and emit conflicting SyncActions.
 
 | Action          | Effect                                                                                |
 | --------------- | ------------------------------------------------------------------------------------- |
@@ -2401,6 +2401,8 @@ Three constraints enforce Linear's label-group semantics:
 The label activity diff compares the persisted sets before and after, so labels
 dropped by single-select deduplication are not logged as added.
 
+Pickers offer only the labels the server will keep (workspace labels plus the issue's team's): take them from `pickableLabels` / `labelsForTeam` in `src/lib/labels.ts`.
+
 ## 58. Duplicate Relation Auto-Cancel Pattern (2026-05-24)
 
 When `IssueRelationService.create` is called with `type='duplicate'`:
@@ -2573,6 +2575,8 @@ Scoped long-lived tokens for programmatic API access (`bil_` prefix):
 - **GraphQL** — `apiTokens: [ApiToken!]!` query + `apiTokenCreate(label)` + `apiTokenRevoke(id)` mutations. All in `userResolvers`.
 - **Settings UI** — `/settings` page shows a one-time plaintext banner (copy + dismiss), label input, and a list of active tokens with revoke buttons.
 
+Copy through `copyToClipboard` (`src/lib/clipboard.ts`) and report its `false`: plain-HTTP self-hosting has no `navigator.clipboard`.
+
 ## 68. Keyboard Shortcut Help Modal (2026-06-07)
 
 `?` opens a full shortcut reference modal listing all registered hotkeys grouped into 5 sections: Global, Navigation, Issue List, Issue Actions, and View.
@@ -2630,6 +2634,8 @@ Convention for where to put GraphQL operation strings.
 - **Field-set fragments** — declare as a private (non-exported) `const` in the same file, then interpolate into mutations via template literals (e.g. `const ISSUE_FIELDS = \`...\``). This mirrors the existing `COMMENTS_FRAGMENT` pattern. Do **not** export the fragment unless a consumer outside the file needs it directly.
 - **File organisation** — `graphql-queries.ts` sections are ordered: Auth → Teams → Sidebar/Favorites → Issues (queries) → Issues (mutations) → Comments → Issue Reactions → Cycles → Notifications → Projects → Initiatives. New domains append a new `// ── Domain ──` section at the bottom.
 
+Client requests the sync path waits on carry `AbortSignal.timeout` with the constants in `src/lib/sync-config.ts` (`gql` takes `timeoutMs`; it has no default, since AI calls and imports may take minutes).
+
 ## 74. Platform Admin Console (2026-07-03)
 
 Cross-tenant operator layer that sits **above** every organization — the app's first privilege that is not org-scoped.
@@ -2638,7 +2644,7 @@ Cross-tenant operator layer that sits **above** every organization — the app's
 - **Authorization** — `requirePlatformAdmin(prisma, ctx)` in `src/server/middleware/auth.ts`. It rejects non-admins (FORBIDDEN), rejects any **impersonated** session (`ctx.impersonatorId` set), API key, or SSO session so borrowed or narrower credentials can't wield platform powers, and returns the admin's `userId`. Every `platform*` resolver and the impersonation routes call it first. Assertion signatures can't be async, so it returns the id rather than narrowing `ctx`.
 - **Cross-tenant service** — `PlatformAdminService` deliberately queries across orgs (no `orgId` scoping); this is only safe because it is unreachable except through `requirePlatformAdmin`. It owns tenants (list/detail/suspend/restore/soft-delete; restore un-archives first and only then lifts a suspension, and refuses when there is nothing to undo), users (list/suspend/reactivate/grant-revoke-admin, with a **last-admin guard**), metrics, impersonation-target resolution, and a `platform_audit_logs` write trail.
 - **Suspension enforcement** — `extractAuthContext` now does two PK lookups per authenticated request: a suspended user (`active=false`) is fully logged out; a suspended/archived org drops only `orgId` (so an admin whose own org is suspended keeps console access, which needs `userId` only). Suspension therefore takes effect on the very next request, no session revocation needed.
-- **Impersonation** — handled by API routes (`/api/admin/impersonate[/stop]`), NOT GraphQL, because they rewrite the `access_token` cookie server-side. Both routes carry the same Origin/CSRF guard as `/api/graphql` (via `isOriginAllowed`). Start mints a 30-min `signImpersonationToken` carrying an `impersonatorId` claim and swaps it into `access_token`; on expiry the next request or page load renews from the admin's own refresh token, so they are themselves again. Stop reads `impersonatorId` **directly from the token** (via `verifyAccessToken`, not `extractAuthContext`, so a mid-session target suspension can't strand the admin), re-verifies that account is still an admin, and re-issues a normal admin pair. Mutations that mint or change a credential, a membership or the login configuration call `refuseImpersonation(ctx)` (API and SCIM tokens, webhooks, SAML config, calendar feed, org create/switch/leave, invite accept) so a borrowed session can't leave something persistent behind; the credential ones also call `requireSessionAuth(ctx)`, which refuses API keys. `ImpersonationBanner` (mounted in the workspace layout) polls `impersonationState` and offers the one-click exit.
+- **Impersonation** — handled by API routes (`/api/admin/impersonate[/stop]`), NOT GraphQL, because they rewrite the `access_token` cookie server-side. Both routes carry the same Origin/CSRF guard as `/api/graphql` (via `isOriginAllowed`). Start mints a 30-min `signImpersonationToken` carrying an `impersonatorId` claim and swaps it into `access_token`; on expiry the next request or page load renews from the admin's own refresh token, so they are themselves again. Stop reads `impersonatorId` **directly from the token** (via `verifyAccessToken`, not `extractAuthContext`, so a mid-session target suspension can't strand the admin), re-verifies that account is still an active admin, and re-issues a normal admin pair (otherwise the browser is signed out; `extractAuthContext` also ends an impersonated session whose admin was suspended or demoted). Mutations that mint or change a credential, a membership or the login configuration call `refuseImpersonation(ctx)` (API and SCIM tokens, webhooks, SAML config, calendar feed, org create/switch/leave, invite accept) so a borrowed session can't leave something persistent behind; the credential ones also call `requireSessionAuth(ctx)`, which refuses API keys. Invite create, member role/removal, webhook update and secret rotation, and GitHub secret reveal/rotate refuse impersonation; invite create and the secret ones also refuse API keys. API keys may still create and update webhooks, a deliberate, owner-approved exception. `ImpersonationBanner` (mounted in the workspace layout) polls `impersonationState` and offers the one-click exit.
 - **UI** — a dedicated `(admin)` route group with its own server-component layout guard (bounces non-admins/impersonators before render) and `AdminShell` chrome. Pages: `/admin` (metrics), `/admin/tenants` (+ `/admin/tenants/[id]` detail with owners and per-owner impersonation), `/admin/users`, `/admin/audit`, `/admin/config`. The tenant page edits plan limits as `SettingRow`s at org scope: `settingSet`/`settingClear` let a platform admin name another workspace, write only that knob, and log it in both audit logs. Discoverable via a "Platform admin console" card on the workspace settings page, gated on `viewer.isPlatformAdmin`.
 - **E2E** — `tests/e2e/platform-admin.spec.ts`. The seed marks `e2e@test.local` as a platform admin; the spec asserts the authz gate (non-admin `platform*` → FORBIDDEN), console navigation, the non-admin `/admin` redirect, and a full impersonation round-trip (start → scoped-down → banner → stop).
 ## 75. Internationalization (i18n) — English/Spanish (2026-07-03)
@@ -3501,7 +3507,9 @@ directly exposed server and recording it would let anyone forge an audit trail.
 Consequences of leaving it unset (the default):
 
 - `audit_logs.ip_address` (and impersonation / SAML records) is `null`.
-- Per-IP rate limits fall back to a shared bucket.
+- Per-IP rate limits fall back to a shared bucket with a larger limit. Sign-in is
+  the exception: filling a deployment-wide bucket would lock everybody out, so
+  there it only logs a warning and the per-email limit is what refuses.
 
 This is a documented limitation, not a bug, and the default must not be
 loosened. Set `TRUST_PROXY_HEADERS=1` only behind a proxy/edge that overwrites

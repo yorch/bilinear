@@ -1,5 +1,7 @@
-import { cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { gql } from '@/lib/graphql';
+import { toast } from '@/lib/toast';
 import { RootStore } from '@/stores/root-store';
 
 vi.mock('@/hooks/use-translations', () => {
@@ -49,6 +51,43 @@ describe('InitiativesPage', () => {
     as('guest');
     render(<InitiativesPage />);
     expect(screen.queryByText('initiatives.page.newInitiative')).toBeNull();
+  });
+
+  describe('creating', () => {
+    const openRow = () => {
+      as('member');
+      render(<InitiativesPage />);
+      fireEvent.click(screen.getAllByText('initiatives.page.newInitiative')[0] as HTMLElement);
+      const input = screen.getByRole('textbox', { name: 'initiatives.page.namePlaceholder' });
+      fireEvent.change(input, { target: { value: 'Q3' } });
+      return input.closest('form') as HTMLFormElement;
+    };
+
+    it('sends one create however often the form is submitted', async () => {
+      vi.mocked(gql)
+        .mockReset()
+        .mockReturnValue(new Promise(() => {}));
+      const form = openRow();
+      await act(async () => {
+        fireEvent.submit(form);
+      });
+      await act(async () => {
+        fireEvent.submit(form);
+      });
+      expect(gql).toHaveBeenCalledTimes(1);
+      expect(screen.getByRole('button', { name: 'common.create' })).toBeDisabled();
+    });
+
+    it('says so when the request fails', async () => {
+      vi.mocked(gql).mockReset().mockRejectedValue(new Error('offline'));
+      const error = vi.spyOn(toast, 'error');
+      const form = openRow();
+      await act(async () => {
+        fireEvent.submit(form);
+      });
+      expect(error).toHaveBeenCalledWith('initiatives.page.createFailed');
+      expect(screen.getByRole('button', { name: 'common.create' })).toBeEnabled();
+    });
   });
 
   it('shows the load failure instead of an empty list', () => {

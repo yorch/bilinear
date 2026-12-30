@@ -3,14 +3,18 @@ import { NextResponse } from 'next/server';
 import { ACCENT_COOKIE, ACCENT_COOKIE_MAX_AGE, isAccent } from '@/lib/accent';
 import { isLocale, LOCALE_COOKIE, LOCALE_COOKIE_MAX_AGE } from '@/lib/i18n';
 import { verifyAccessToken, verifyRefreshToken } from '@/server/lib/jwt';
+import { MAX_SESSION_BODY_BYTES } from '@/server/lib/limits';
 import { logger } from '@/server/lib/logger';
 import { prisma } from '@/server/lib/prisma';
 import {
   ACCESS_TOKEN_MAX_AGE,
   isOriginAllowed,
   REFRESH_TOKEN_MAX_AGE,
+  readBodyCapped,
   setSessionCookie,
 } from '@/server/lib/request-security';
+import { AuthService } from '@/server/services/auth.service';
+import { UserService } from '@/server/services/user.service';
 
 /**
  * Cookie-rewriting routes outside Apollo get no csrfPrevention, so they carry
@@ -36,9 +40,14 @@ export async function POST(req: NextRequest) {
   if (!req.headers.get('content-type')?.toLowerCase().startsWith('application/json')) {
     return NextResponse.json({ error: 'Expected application/json' }, { status: 415 });
   }
+  // Two JWTs; read under a hard cap rather than buffering whatever arrives.
+  const rawBody = await readBodyCapped(req, MAX_SESSION_BODY_BYTES);
+  if (!rawBody) {
+    return NextResponse.json({ error: 'Payload too large' }, { status: 413 });
+  }
   let body: unknown;
   try {
-    body = await req.json();
+    body = JSON.parse(rawBody.toString('utf8'));
   } catch {
     return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
   }
@@ -128,6 +137,25 @@ export async function DELETE(req: NextRequest) {
   if (refused) {
     return refused;
   }
+  // Revoke the session server-side, not just in this browser. The `logout`
+  // mutation needs a live access token, so once that has expired (or the
+  // client only calls this route) the refresh token would otherwise stay
+  // valid for its remaining 30 days in anyone's hands who had copied it.
+  //
+  // Strictly best-effort: clearing the cookies below must happen whatever
+  // goes wrong here — a sign-out that fails because the database blinked
+  // leaves the user signed in on a machine they are walking away from.
+  const refreshToken = req.cookies.get('refresh_token')?.value;
+  if (refreshToken) {
+    try {
+      const { userId } = await verifyRefreshToken(refreshToken);
+      await new AuthService(prisma, new UserService(prisma)).logout(userId, refreshToken);
+    } catch (err) {
+      // An expired or forged cookie lands here too; there is nothing to revoke.
+      logger.debug({ err }, 'Sign-out could not revoke the refresh token');
+    }
+  }
+
   const res = NextResponse.json({ success: true });
   res.cookies.delete('access_token');
   res.cookies.delete('refresh_token');

@@ -15,7 +15,9 @@ import { useIssueReminders } from '@/hooks/use-issue-reminders';
 import { useIssueSnooze } from '@/hooks/use-issue-snooze';
 import { useOutsideClick } from '@/hooks/use-outside-click';
 import { useTranslations } from '@/hooks/use-translations';
+import { copyToClipboard } from '@/lib/clipboard';
 import { getBranchName, PRIORITY_OPTIONS } from '@/lib/issue-utils';
+import { pickableLabels } from '@/lib/labels';
 import { toMarkdownLink } from '@/lib/markdown-link';
 import { isRovingFocusKey, nextRovingIndex } from '@/lib/roving-focus';
 import { toast } from '@/lib/toast';
@@ -29,6 +31,7 @@ import {
   DueDatePanel,
   EstimatePanel,
   IssueSearchPanel,
+  MenuChoice,
   MenuDateField,
   ProjectPanel,
   SubIssuePanel,
@@ -145,6 +148,7 @@ export const IssueContextMenu = observer(function IssueContextMenu({
   const onArchive = readOnly ? undefined : archive;
   const onUnarchive = readOnly ? undefined : unarchive;
   const archived = Boolean(issueRow?.archivedAt);
+  const offeredLabels = pickableLabels(labels, [issueRow?.teamId], currentLabelIds);
   const onDelete = readOnly ? undefined : remove;
   const onUpdate = readOnly ? undefined : update;
 
@@ -211,14 +215,13 @@ export const IssueContextMenu = observer(function IssueContextMenu({
   // Clipboard writes reject without permission or focus; say so rather than
   // letting the menu close as if the copy had worked.
   const copyText = (text: string, successMessage?: string) => {
-    navigator.clipboard
-      .writeText(text)
-      .then(() => {
-        if (successMessage) {
-          toast.success(successMessage);
-        }
-      })
-      .catch(() => toast.error(t('issueDetail.properties.copyFailed')));
+    void copyToClipboard(text).then(ok => {
+      if (!ok) {
+        toast.error(t('issueDetail.properties.copyFailed'));
+      } else if (successMessage) {
+        toast.success(successMessage);
+      }
+    });
   };
 
   const items: MenuEntry[] = [
@@ -244,7 +247,7 @@ export const IssueContextMenu = observer(function IssueContextMenu({
     {
       label: t('issues.copyIssueId'),
       onClick: () => {
-        navigator.clipboard.writeText(identifier).catch(() => undefined);
+        copyText(identifier);
         onClose();
       },
     },
@@ -486,6 +489,7 @@ export const IssueContextMenu = observer(function IssueContextMenu({
           <button
             className="flex w-full items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-muted-foreground hover:bg-accent"
             onClick={() => setSubmenu('root')}
+            role="menuitem"
             type="button"
           >
             <ArrowLeft className="h-3 w-3" />
@@ -503,68 +507,64 @@ export const IssueContextMenu = observer(function IssueContextMenu({
               states
                 .filter(s => !s.archivedAt)
                 .map(s => (
-                  <button
-                    className={cn(POPOVER_ITEM_CLASS, s.id === currentStateId && 'bg-accent/50')}
+                  <MenuChoice
+                    checked={s.id === currentStateId}
                     key={s.id}
                     onClick={() => {
                       onUpdate?.({ stateId: s.id });
                       onClose();
                     }}
-                    type="button"
                   >
                     <StatusDot color={s.color} />
                     <span className="truncate">{s.name}</span>
-                  </button>
+                  </MenuChoice>
                 ))}
             {submenu === 'priority' &&
               PRIORITY_OPTIONS.map(p => {
                 const value = Number(p.value);
                 return (
-                  <button
-                    className={cn(POPOVER_ITEM_CLASS, value === currentPriority && 'bg-accent/50')}
+                  <MenuChoice
+                    checked={value === currentPriority}
                     key={p.value}
                     onClick={() => {
                       onUpdate?.({ priority: value });
                       onClose();
                     }}
-                    type="button"
                   >
                     {/* PriorityIcon, not a ColorDot: a dot encodes the level by
                         colour alone, so this menu disagreed with the icon on
                         every row it was opened from. */}
                     <PriorityIcon className="h-3.5 w-3.5" priority={value} />
                     <span>{t(priorityLabelKey(value))}</span>
-                  </button>
+                  </MenuChoice>
                 );
               })}
             {submenu === 'assignee' && (
               <>
-                <button
-                  className={cn(POPOVER_ITEM_CLASS, !currentAssigneeId && 'bg-accent/50')}
+                <MenuChoice
+                  checked={!currentAssigneeId}
                   onClick={() => {
                     onUpdate?.({ assigneeId: null });
                     onClose();
                   }}
-                  type="button"
                 >
                   <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-muted text-[10px] text-muted-foreground">
                     —
                   </span>
                   <span>{t('commandPalette.submenu.noAssignee')}</span>
-                </button>
+                </MenuChoice>
                 {users.map(u => (
-                  <button
-                    className={cn(POPOVER_ITEM_CLASS, u.id === currentAssigneeId && 'bg-accent/50')}
+                  <MenuChoice
+                    checked={u.id === currentAssigneeId}
                     key={u.id}
                     onClick={() => {
                       onUpdate?.({ assigneeId: u.id });
                       onClose();
                     }}
-                    type="button"
                   >
                     <UserAvatar user={u} />
                     <span className="truncate">{u.displayName}</span>
-                  </button>
+                  </MenuChoice>
                 ))}
               </>
             )}
@@ -579,6 +579,7 @@ export const IssueContextMenu = observer(function IssueContextMenu({
                       void snooze(issueId, preset.until);
                       onClose();
                     }}
+                    role="menuitem"
                     type="button"
                   >
                     <span className="flex-1 text-left">{t(presetLabelKey[preset.key])}</span>
@@ -642,6 +643,7 @@ export const IssueContextMenu = observer(function IssueContextMenu({
                       onUpdate?.({ parentId: null });
                       onClose();
                     }}
+                    role="menuitem"
                     type="button"
                   >
                     {t('issueDetail.properties.removeParent')}
@@ -662,18 +664,16 @@ export const IssueContextMenu = observer(function IssueContextMenu({
               />
             )}
             {submenu === 'label' &&
-              (labels.length === 0 ? (
+              (offeredLabels.length === 0 ? (
                 <p className="px-3 py-2 text-xs text-muted-foreground">
                   {t('commandPalette.submenu.noOptions')}
                 </p>
               ) : (
-                labels.map(l => (
-                  <button
-                    className={cn(
-                      POPOVER_ITEM_CLASS,
-                      currentLabelIds.includes(l.id) && 'bg-accent/50',
-                    )}
+                offeredLabels.map(l => (
+                  <MenuChoice
+                    checked={currentLabelIds.includes(l.id)}
                     key={l.id}
+                    multiple
                     onClick={() => {
                       const next = currentLabelIds.includes(l.id)
                         ? currentLabelIds.filter(id => id !== l.id)
@@ -681,11 +681,10 @@ export const IssueContextMenu = observer(function IssueContextMenu({
                       onUpdate?.({ labelIds: next });
                       onClose();
                     }}
-                    type="button"
                   >
                     <LabelDot color={l.color} />
                     <span className="truncate">{l.name}</span>
-                  </button>
+                  </MenuChoice>
                 ))
               ))}
           </div>

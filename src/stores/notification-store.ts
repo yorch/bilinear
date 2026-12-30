@@ -65,7 +65,7 @@ export class NotificationStore {
       markRead: action,
       markUnread: action,
       nextSnoozeExpiry: computed,
-      oldestActiveCreatedAt: computed,
+      oldestActiveCursor: computed,
       optimisticUpdate: action,
       pool: observable,
       reconcile: action,
@@ -214,16 +214,21 @@ export class NotificationStore {
       );
   }
 
-  /** The oldest unsnoozed row held — the `before` cursor for "Load more". */
-  get oldestActiveCreatedAt(): string | null {
+  /** `<createdAt>|<id>` of the oldest unsnoozed row held — the cursor for "Load more". */
+  get oldestActiveCursor(): string | null {
     const now = this.clock;
-    let oldest: string | null = null;
+    let oldest: DBNotification | null = null;
     for (const n of this.pool.values()) {
-      if (!isSnoozedAt(n, now) && (oldest === null || n.createdAt < oldest)) {
-        oldest = n.createdAt;
+      if (
+        !isSnoozedAt(n, now) &&
+        (oldest === null ||
+          n.createdAt < oldest.createdAt ||
+          (n.createdAt === oldest.createdAt && n.id < oldest.id))
+      ) {
+        oldest = n;
       }
     }
-    return oldest;
+    return oldest && `${oldest.createdAt}|${oldest.id}`;
   }
 
   findById(id: string): DBNotification | null {

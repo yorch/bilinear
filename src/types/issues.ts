@@ -24,6 +24,8 @@ export interface IssueLabel {
   color: string;
   id: string;
   name: string;
+  /** Unset for a workspace-wide label; see `pickableLabels`. */
+  teamId?: string | null;
 }
 
 export interface IssueBase {

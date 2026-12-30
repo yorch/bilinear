@@ -220,6 +220,7 @@ export function SearchableSelectPopover<T>({
             aria-autocomplete="list"
             aria-controls={listboxId}
             aria-expanded="true"
+            aria-label={searchPlaceholder}
             className="mb-1 w-full rounded-md border border-input bg-transparent px-2 py-1 text-xs outline-none placeholder:text-muted-foreground focus:border-ring"
             onChange={e => {
               setSearch(e.target.value);

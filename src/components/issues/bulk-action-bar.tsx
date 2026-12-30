@@ -17,6 +17,7 @@ import { UserAvatar } from '@/components/ui/user-avatar';
 import { useFormatters } from '@/hooks/use-formatters';
 import { useTranslations } from '@/hooks/use-translations';
 import { cyclesForPicker, formatCycleRange, getCycleDisplayName } from '@/lib/cycle-utils';
+import { pickableLabels } from '@/lib/labels';
 import { cn, TOUCH_TARGET, TOUCH_TARGET_SQUARE } from '@/lib/utils';
 import { canWriteToTeam } from '@/lib/viewer-team-roles';
 import { useStore } from '@/providers/store-provider';
@@ -57,6 +58,8 @@ const ACTION_BUTTON =
   'flex shrink-0 items-center gap-1 rounded border border-border px-2 py-1 text-xs font-medium text-muted-foreground hover:bg-muted hover:text-foreground-secondary';
 
 interface BulkActionBarProps {
+  /** Labels on the checked issues, offered by "Remove label". */
+  appliedLabelIds?: string[];
   count: number;
   /**
    * The team's estimation scale. Supplying it adds an Estimate action — the
@@ -190,6 +193,7 @@ function BulkMoreMenu({ close, entries }: { close: () => void; entries: MoreEntr
 }
 
 export const BulkActionBar = observer(function BulkActionBar({
+  appliedLabelIds,
   count,
   estimationType,
   states,
@@ -235,8 +239,12 @@ export const BulkActionBar = observer(function BulkActionBar({
     .filter(team => team.id !== cycleTeamId && canWriteToTeam(team.id))
     .sort((a, b) => a.name.localeCompare(b.name));
 
+  const labelTeamId = mixedTeams ? undefined : cycleTeamId;
+  const addableLabels = pickableLabels(labels, [labelTeamId]);
+  const removableLabels = pickableLabels(labels, [labelTeamId], appliedLabelIds);
+
   const renderLabelsFor = (field: 'addLabelIds' | 'removeLabelIds') => (close: () => void) =>
-    labels.map(l => (
+    (field === 'addLabelIds' ? addableLabels : removableLabels).map(l => (
       <button
         className={POPOVER_ITEM_CLASS}
         key={l.id}
@@ -405,7 +413,7 @@ export const BulkActionBar = observer(function BulkActionBar({
   // desktop. Label and Due date are primary on desktop but fold in here on a
   // phone (`mobileOnly`), where a third row of triggers would cover the list.
   const moreEntries: MoreEntry[] = [
-    ...(labels.length > 0
+    ...(addableLabels.length > 0
       ? [{ key: 'label', label: t('issues.label'), mobileOnly: true, render: renderLabel }]
       : []),
     {
@@ -415,7 +423,7 @@ export const BulkActionBar = observer(function BulkActionBar({
       render: renderDue,
       tall: true,
     },
-    ...(labels.length > 0
+    ...(removableLabels.length > 0
       ? [
           {
             key: 'removeLabel',
@@ -551,7 +559,7 @@ export const BulkActionBar = observer(function BulkActionBar({
           )}
         </BulkPopover>
 
-        {labels.length > 0 && (
+        {addableLabels.length > 0 && (
           <BulkPopover className="max-md:hidden" label={t('issues.label')}>
             {renderLabel}
           </BulkPopover>

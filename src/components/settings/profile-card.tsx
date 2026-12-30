@@ -113,11 +113,11 @@ export const ProfileCard = observer(function ProfileCard() {
   return (
     <div className="rounded-lg border border-border bg-card p-5">
       <dl className="flex flex-col gap-4">
-        <div className="grid grid-cols-3 gap-4">
+        <div className="grid grid-cols-1 gap-1 sm:grid-cols-3 sm:gap-4">
           <dt className="pt-0.5 text-xs font-medium text-muted-foreground">
             {t('settings.profile.avatar')}
           </dt>
-          <dd className="col-span-2 flex flex-wrap items-center gap-3">
+          <dd className="sm:col-span-2 flex flex-wrap items-center gap-3">
             <UserAvatar
               size="md"
               user={{
@@ -164,11 +164,11 @@ export const ProfileCard = observer(function ProfileCard() {
             )}
           </dd>
         </div>
-        <div className="grid grid-cols-3 gap-4">
+        <div className="grid grid-cols-1 gap-1 sm:grid-cols-3 sm:gap-4">
           <dt className="pt-0.5 text-xs font-medium text-muted-foreground">
             {t('settings.profile.name')}
           </dt>
-          <dd className="col-span-2">
+          <dd className="sm:col-span-2">
             <form
               className="flex items-center gap-2"
               onSubmit={e => {
@@ -189,11 +189,11 @@ export const ProfileCard = observer(function ProfileCard() {
             </form>
           </dd>
         </div>
-        <div className="grid grid-cols-3 gap-4">
+        <div className="grid grid-cols-1 gap-1 sm:grid-cols-3 sm:gap-4">
           <dt className="pt-0.5 text-xs font-medium text-muted-foreground">
             {t('settings.profile.email')}
           </dt>
-          <dd className="col-span-2 text-sm text-foreground-secondary">{user.email}</dd>
+          <dd className="sm:col-span-2 text-sm text-foreground-secondary">{user.email}</dd>
         </div>
       </dl>
     </div>
