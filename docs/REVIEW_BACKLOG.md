@@ -1506,6 +1506,14 @@ small `client_tx (user_id, client_tx_id, result)` table returns the stored
 result on replay. Dovetails with §1.3/§1.4.
 **Effort:** Medium. **Risk:** Medium (schema + every enqueue site).
 
+*2026-12-30:* `issueCreate` is covered: it carries a client id and the server
+returns the existing row. Queued writes now time out after 60s, and a timed-out
+write may already have committed, so only `REPEATABLE_MUTATIONS`
+(`transaction-queue.ts`) are sent again after a timeout. The rest are rolled back
+and looked up with a delta sync. Still open for everything else: rejected fetches,
+5xx answers and replays after a reload are sent again whatever the mutation. With
+a key, every write could be repeated after a timeout too.
+
 ### 8.2 Delta order is commit order, not payload freshness (sync)
 
 Several emits re-read the row *after* commit in a separate transaction
@@ -1567,6 +1575,9 @@ ones; "all issues in a cycle" may be intentional and should say so.
   clean. **The `yarn dedupe --check` CI step is still not added**, which is the
   part that stops it recurring — still wanted before collab is enabled by
   default.
+
+*2026-12-30:* the GraphQL, SAML callback and metadata, impersonation stop,
+SCIM, Slack command and GitHub webhook routes now have tests.
 
 ### 8.8 Smaller UI items (frontend)
 
@@ -1728,6 +1739,8 @@ deliberately not done.
   remains, which an admin cannot do in the app. It cannot grant ownership.
 - SCIM can add an existing account of another workspace to its own without that
   person's consent. The SSO session binding contains the impact.
+  (2026-12-30: submitting such a user as inactive no longer returns their stored
+  profile; adding them active is unchanged.)
 
 ### 10.4 Product and UI
 
@@ -1829,3 +1842,22 @@ what is listed here.
 - Per-workspace limits beyond the six in the console; platform audit filter and export; webhook next-retry time.
 - A member removed from a workspace with enforced SSO, or one whose workspace is suspended, gets the plain login page after signing in at the provider.
 - Enabling cycles creates upcoming cycles but no current one.
+
+## 12. Left open by the 2026-12-30 full review
+
+What shipped is in `CHANGELOG.md` (2026-12-30). These were confirmed and
+deliberately not done.
+
+- Admin console pages hand-roll their page headers; `PageHeader` needs a variant first (design decision).
+- Docker build args (`APP_VERSION`, `COMMIT_HASH`, …) are baked into the image and nothing reads them. Expose them on `/health` or remove them; `/health` is unauthenticated.
+- About 48 exports in `src/lib` are used only inside their own file and could be module-private.
+- `TeamService.delete` does not clear its children's `parentId`. The client now tolerates it.
+- `teamJoin` (joining a public team yourself) is not audited.
+- Undoing a triage decision fires no automations or notifications, and keeps what a rule or the accept input set besides the status (priority, assignee, cycle, label).
+- `Cycle.progress` / `scope` still count all issues for guests.
+- Access tokens stay valid until they expire after logout (they are stateless); the 30-minute refresh grace was left as is.
+- Removing the workspace logo, an avatar or an issue relation is one click with no confirmation (cheap to redo).
+- Yjs state size has no hard cap, only a warning.
+- Expired `auth_tokens` rows are never purged.
+- Switching workspace starts a new refresh-token family; from reading `auth.service.ts`, nothing revokes the old one, so signing out afterwards may leave the pre-switch token valid. Not tested.
+- If Undo is clicked before a triage decision's background rules have run, a rule can still apply to the restored issue. A label-only edit does not bump `updatedAt`, so it does not block Undo (Undo does not touch labels).
