@@ -517,6 +517,34 @@ describe('projectResolvers', () => {
     });
   });
 
+  describe('limits on a project update', () => {
+    it('projectUpdateCreate answers BAD_USER_INPUT for a health the form does not offer', async () => {
+      ctx.prisma.project.findUnique.mockResolvedValue(TEST_PROJECT);
+      await testAuthGuard(
+        projectResolvers.Mutation.projectUpdateCreate,
+        { input: { body: 'x', bodyData: {}, health: 'excellent', projectId: TEST_PROJECT.id } },
+        ctx,
+        'BAD_USER_INPUT',
+      );
+      expect(ctx.prisma.projectUpdate.create).not.toHaveBeenCalled();
+    });
+
+    it('projectUpdateUpdate answers BAD_USER_INPUT for an over-long body', async () => {
+      ctx.prisma.projectUpdate.findUnique.mockResolvedValue({
+        ...TEST_PROJECT_UPDATE,
+        userId: TEST_USER.id,
+      });
+      ctx.prisma.project.findUnique.mockResolvedValue(TEST_PROJECT);
+      await testAuthGuard(
+        projectResolvers.Mutation.projectUpdateUpdate,
+        { id: TEST_PROJECT_UPDATE.id, input: { body: 'a'.repeat(100_001) } },
+        ctx,
+        'BAD_USER_INPUT',
+      );
+      expect(ctx.prisma.projectUpdate.update).not.toHaveBeenCalled();
+    });
+  });
+
   describe('Mutation.projectUpdateDelete', () => {
     it('throws UNAUTHENTICATED when not logged in', async () => {
       await testAuthGuard(

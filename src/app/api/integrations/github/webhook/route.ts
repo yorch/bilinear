@@ -21,12 +21,23 @@ const DECOY_SECRET = 'github-webhook-decoy-secret';
  * e.g.: https://app.example.com/api/integrations/github/webhook?org=<urlKey>
  *
  * Supports:
- *   - pull_request (opened, synchronize, closed)
+ *   - pull_request (see PULL_REQUEST_ACTIONS)
  *
  * Signature validated with HMAC-SHA256 against the stored webhook_secret.
  */
 /** GitHub's documented maximum webhook payload. */
 export const GITHUB_WEBHOOK_MAX_BYTES = 25 * 1024 * 1024;
+
+/** The `pull_request` actions that change something a linked PR shows. */
+const PULL_REQUEST_ACTIONS = new Set([
+  'closed',
+  'converted_to_draft',
+  'edited',
+  'opened',
+  'ready_for_review',
+  'reopened',
+  'synchronize',
+]);
 
 /** One response for every authentication failure, so the route is not an oracle. */
 function unauthorized() {
@@ -82,8 +93,7 @@ async function handlePost(req: NextRequest) {
 
   if (event === 'pull_request') {
     const action: string = payload.action;
-    // Only handle meaningful state transitions
-    if (['opened', 'reopened', 'synchronize', 'closed'].includes(action)) {
+    if (PULL_REQUEST_ACTIONS.has(action)) {
       void service
         .handlePullRequestEvent(org.id, payload)
         .catch(err =>

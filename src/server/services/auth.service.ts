@@ -20,6 +20,16 @@ const securityLog = childLogger({ event: 'security', module: 'auth' });
 const MAGIC_LINK_EXPIRY_MINUTES = 15;
 const REFRESH_GRACE_PERIOD_MINUTES = 30;
 
+/**
+ * Prisma `OR` matching refresh tokens that `refreshTokens` would still accept.
+ * Rotation stamps the old token with a FUTURE `revokedAt` (the grace window),
+ * so "live" is not just `revokedAt: null` — a revocation sweep filtering on
+ * null alone skips every token inside its grace window and leaves it usable.
+ */
+function notYetRevoked(now: Date) {
+  return [{ revokedAt: null }, { revokedAt: { gt: now } }];
+}
+
 /** Recognised API-key permission scopes. */
 const VALID_API_SCOPES = new Set(['read', 'write']);
 /** Scopes granted when a key is created without an explicit selection. */
@@ -292,7 +302,7 @@ export class AuthService {
           data: { revokedAt: now },
           where: {
             familyId: token.familyId,
-            revokedAt: null,
+            OR: notYetRevoked(now),
             type: 'refresh',
           },
         });
@@ -340,10 +350,14 @@ export class AuthService {
       }
     }
 
-    // Revoke old refresh token (with grace period to handle concurrent requests)
+    // Revoke old refresh token (with grace period to handle concurrent requests).
+    // The deadline is set once, by the first rotation: a replay inside the
+    // window must not push it out, or a stolen token replayed every 29 minutes
+    // would stay valid until its 30-day expiry without ever tripping reuse
+    // detection.
     const graceEnd = new Date(now.getTime() + REFRESH_GRACE_PERIOD_MINUTES * 60 * 1000);
     await this.prisma.authToken.update({
-      data: { lastUsedAt: now, revokedAt: graceEnd },
+      data: { lastUsedAt: now, revokedAt: token.revokedAt ?? graceEnd },
       where: { id: token.id },
     });
 
@@ -357,22 +371,35 @@ export class AuthService {
   }
 
   /**
-   * Revoke refresh tokens: one, or (full sign-out) all of the user's. An SSO
-   * session passes its org so it only ends sessions inside that workspace.
+   * Revoke refresh tokens: one session's, or (full sign-out) all of the user's.
+   * An SSO session passes its org so it only ends sessions inside that workspace.
+   *
+   * A session is a whole token family: the presented token's predecessor may
+   * still be in its grace window, and a copy of it would otherwise carry on.
    */
   async logout(userId: string, rawRefreshToken?: string, ssoOrgId?: string | null): Promise<void> {
+    const now = new Date();
     if (rawRefreshToken) {
       const tokenHash = hashToken(rawRefreshToken);
+      const token = await this.prisma.authToken.findFirst({
+        select: { familyId: true },
+        where: { tokenHash, type: 'refresh', userId },
+      });
       await this.prisma.authToken.updateMany({
-        data: { revokedAt: new Date() },
-        where: { revokedAt: null, tokenHash, type: 'refresh', userId },
+        data: { revokedAt: now },
+        where: {
+          ...(token?.familyId ? { familyId: token.familyId } : { tokenHash }),
+          OR: notYetRevoked(now),
+          type: 'refresh',
+          userId,
+        },
       });
     } else {
       await this.prisma.authToken.updateMany({
-        data: { revokedAt: new Date() },
+        data: { revokedAt: now },
         where: {
           ...(ssoOrgId ? { organizationId: ssoOrgId } : {}),
-          revokedAt: null,
+          OR: notYetRevoked(now),
           type: 'refresh',
           userId,
         },

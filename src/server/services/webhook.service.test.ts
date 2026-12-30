@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Prisma } from '../../generated/prisma';
+import { createStubConfig } from '../../test/config-mock';
 import { TEST_ORG, TEST_USER } from '../../test/fixtures';
 import { createMockPrisma, type MockPrismaClient } from '../../test/prisma-mock';
 import {
@@ -587,6 +588,40 @@ describe('WebhookService', () => {
     });
   });
 
+  describe('pruneDeliveries', () => {
+    it('deletes only finished deliveries older than the retention period', async () => {
+      vi.useFakeTimers({ now: new Date('2026-03-31T00:00:00Z') });
+      prisma.webhookDelivery.deleteMany.mockResolvedValue({ count: 3 });
+      try {
+        await expect(service.pruneDeliveries()).resolves.toBe(3);
+      } finally {
+        vi.useRealTimers();
+      }
+
+      expect(prisma.webhookDelivery.deleteMany).toHaveBeenCalledWith({
+        where: {
+          status: { in: ['success', 'failed'] },
+          updatedAt: { lt: new Date('2026-03-01T00:00:00Z') },
+        },
+      });
+    });
+
+    it('takes the retention period from configuration', async () => {
+      const configured = new WebhookService(
+        prisma as never,
+        createStubConfig({ 'webhook.deliveryRetentionDays': 1 }),
+      );
+      prisma.webhookDelivery.deleteMany.mockResolvedValue({ count: 0 });
+      const before = Date.now();
+
+      await configured.pruneDeliveries();
+
+      const { lt } = prisma.webhookDelivery.deleteMany.mock.calls[0][0].where.updatedAt;
+      expect(before - lt.getTime()).toBeLessThanOrEqual(24 * 60 * 60 * 1000);
+      expect(Date.now() - lt.getTime()).toBeGreaterThanOrEqual(24 * 60 * 60 * 1000);
+    });
+  });
+
   describe('processDelivery', () => {
     const fetchMock = vi.fn();
 
@@ -621,7 +656,7 @@ describe('WebhookService', () => {
     });
 
     describe('atomic pending→in_flight claim', () => {
-      it('claims via a conditional updateMany with a pending-or-stale-in_flight where-guard', async () => {
+      it('claims via a conditional updateMany with a due-pending-or-stale-in_flight where-guard', async () => {
         prisma.webhookDelivery.updateMany.mockResolvedValue({ count: 1 });
         prisma.webhookDelivery.findUnique.mockResolvedValue({
           ...TEST_DELIVERY,
@@ -644,10 +679,14 @@ describe('WebhookService', () => {
         );
         // The where-guard: claim if pending, OR if a prior claim's window
         // (in_flight + stale nextAttemptAt) has elapsed.
-        const pendingArm = claimArgs.where.OR.find(
+        // A pending row is claimable only once due, so a backoff is honoured.
+        const pendingArms = claimArgs.where.OR.filter(
           (c: { status: string }) => c.status === 'pending',
         );
-        expect(pendingArm).toEqual({ status: 'pending' });
+        expect(pendingArms).toEqual([
+          { nextAttemptAt: null, status: 'pending' },
+          { nextAttemptAt: { lte: FROZEN_NOW }, status: 'pending' },
+        ]);
         const staleArm = claimArgs.where.OR.find(
           (c: { status: string }) => c.status === 'in_flight',
         );

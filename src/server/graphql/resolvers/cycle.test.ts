@@ -3,6 +3,7 @@ import { testAuthGuard } from '../../../test/auth-guard-helper';
 import { createMockContext, type MockGraphQLContext } from '../../../test/context-mock';
 import { TEST_ORG, TEST_TEAM, TEST_USER } from '../../../test/fixtures';
 import { CycleService } from '../../services/cycle.service';
+import { updateEffectsIdle } from '../../services/issue-update';
 import { cycleResolvers } from './cycle';
 
 const OTHER_ORG_ID = '00000000-0000-0000-0000-0000000000ff';
@@ -249,6 +250,88 @@ describe('cycleResolvers issue-scoped mutations honour guest scope', () => {
     it('lets a regular member act on any team issue', async () => {
       const ctx = setup({});
       expect((await calls[name](ctx)).success).toBe(true);
+    });
+  });
+
+  // Both go through the same path as `issueUpdate`, so the change lands in the
+  // issue's history and reaches webhooks — a direct row write did neither.
+  it.each([
+    ['cycleAddIssue', null, CYCLE.id],
+    ['cycleRemoveIssue', CYCLE.id, null],
+  ] as const)(
+    '%s records an activity row, an issue.updated webhook and a SyncAction',
+    async (name, from, to) => {
+      const ctx = setup({ issue: { cycleId: from } });
+      const after = { ...issueRow({ cycleId: to }), addedToCycleAt: to ? new Date() : null };
+      ctx.prisma.issue.update.mockResolvedValue(after);
+      const sync = vi.spyOn(ctx.services.sync, 'recordSyncAction');
+      const activity = vi
+        .spyOn(ctx.services.issueActivity, 'createMany')
+        .mockResolvedValue({ count: 1 });
+      const webhook = vi.spyOn(ctx.services.webhook, 'dispatchEvents');
+
+      const result = await calls[name](ctx);
+      await updateEffectsIdle();
+
+      expect(result).toMatchObject({ issue: { cycleId: to, id: ISSUE_ID }, success: true });
+      expect(ctx.prisma.issue.update).toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ cycleId: to }) }),
+      );
+      expect(activity).toHaveBeenCalledWith([
+        expect.objectContaining({ actorId: TEST_USER.id, field: 'cycleId', issueId: ISSUE_ID }),
+      ]);
+      expect(webhook).toHaveBeenCalledWith(TEST_ORG.id, 'issue.updated', [
+        expect.objectContaining({ data: expect.objectContaining({ id: ISSUE_ID }) }),
+      ]);
+      expect(sync).toHaveBeenCalledTimes(1);
+      expect(sync).toHaveBeenCalledWith(
+        expect.anything(),
+        TEST_ORG.id,
+        'U',
+        'Issue',
+        ISSUE_ID,
+        after,
+      );
+      expect(result.lastSyncId).toBe('1');
+    },
+  );
+
+  it('cycleAddIssue refuses a cycle of another team', async () => {
+    const ctx = setup({ issue: { teamId: '00000000-0000-0000-0000-0000000000e9' } });
+    ctx.prisma.teamMembership.findUnique.mockResolvedValue({
+      team: { organizationId: TEST_ORG.id },
+      userId: TEST_USER.id,
+    });
+    await expect(calls.cycleAddIssue(ctx)).rejects.toMatchObject({
+      extensions: { code: 'BAD_USER_INPUT' },
+    });
+    expect(ctx.prisma.issue.update).not.toHaveBeenCalled();
+  });
+
+  // Burndown and velocity aggregate every issue of the team; a guest may only
+  // see their own.
+  describe.each([
+    ['cycleBurndown', { cycleId: CYCLE.id }, 'getBurndown'],
+    ['cycleVelocity', { teamId: TEST_TEAM.id }, 'getVelocity'],
+  ] as const)('%s', (name, args, method) => {
+    const run = (ctx: CtxWithCycle) =>
+      (cycleResolvers.Query[name] as (p: null, a: unknown, c: never) => Promise<unknown>)(
+        null,
+        args,
+        ctx as never,
+      );
+
+    it('refuses a guest of the team', async () => {
+      const ctx = setup({ guest: true });
+      const spy = vi.spyOn(ctx.services.cycle, method).mockResolvedValue([] as never);
+      await expect(run(ctx)).rejects.toMatchObject({ extensions: { code: 'FORBIDDEN' } });
+      expect(spy).not.toHaveBeenCalled();
+    });
+
+    it('answers a regular member', async () => {
+      const ctx = setup({});
+      vi.spyOn(ctx.services.cycle, method).mockResolvedValue([] as never);
+      await expect(run(ctx)).resolves.toEqual([]);
     });
   });
 

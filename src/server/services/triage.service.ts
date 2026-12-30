@@ -1,4 +1,9 @@
 import type { Issue, IssueRelation, PrismaClient } from '../../generated/prisma';
+import { isAssignableUser } from '../lib/assignee';
+import { type AutomationDeps, AutomationService } from './automation.service';
+import type { IssueChange, IssueUpdateInput } from './issue.service';
+import type { IssueUpdateDeps } from './issue-update';
+import type { SyncActionRow } from './sync.service';
 
 /**
  * TriageService manages the inbound issue triage queue.
@@ -18,6 +23,80 @@ import type { Issue, IssueRelation, PrismaClient } from '../../generated/prisma'
  */
 /** How long after a decision it can still be undone with `revert`. */
 export const TRIAGE_REVERT_WINDOW_MS = 5 * 60 * 1000;
+
+/**
+ * What a triage decision writes through: the ordinary issue update path, so the
+ * caller can hand `changes` to `runIssueUpdateEffects` and a decision owes the
+ * same history, notifications, webhooks and automations as any state change.
+ */
+export type TriageWriteDeps = Pick<IssueUpdateDeps, 'issue' | 'sync'>;
+
+export interface TriageDecision {
+  changes: IssueChange[];
+  issue: Issue;
+  /** Already recorded and published; the last one is the newest. */
+  syncActions: SyncActionRow[];
+}
+
+/**
+ * The rules engine for one triage decision, whose edits `revert` can still see
+ * past. An edit to an issue nobody has touched since the decision keeps
+ * `updatedAt === triagedAt`, so only a person's edit ends the undo. The check and
+ * the pin share the update's row lock and transaction: a person's edit that lands
+ * first is never masked, one that lands later bumps `updatedAt` as usual.
+ *
+ * As in the decision itself, a rule closing the issue closes no parent or
+ * sub-issue, because `revert` restores only this issue.
+ */
+export function triageDecisionAutomation(
+  prisma: PrismaClient,
+  // Listed one by one: passing `ctx.services` along would hand the engine its own
+  // `automation`, and rules would start triggering rules.
+  { comment, issue, issueActivity, notification, sync, webhook }: AutomationDeps,
+  decided: Pick<Issue, 'id' | 'triagedAt'>,
+): AutomationService {
+  const { id: decidedId, triagedAt } = decided;
+  const update: AutomationDeps['issue']['update'] = (id, input, txHook, opts) => {
+    let untouched = false;
+    return issue.update(
+      id,
+      input,
+      async (client, written) => {
+        if (untouched && triagedAt) {
+          const tx = client as unknown as Pick<PrismaClient, 'issue'>;
+          await tx.issue.update({
+            data: { updatedAt: triagedAt },
+            select: { id: true },
+            where: { id },
+          });
+          // Before the hook below, which records this row as the SyncAction.
+          written.issue.updatedAt = triagedAt;
+        }
+        await txHook?.(client, written);
+      },
+      {
+        ...opts,
+        authorize: async current => {
+          await opts?.authorize?.(current);
+          untouched =
+            id === decidedId &&
+            triagedAt !== null &&
+            current.triagedAt?.getTime() === triagedAt.getTime() &&
+            current.updatedAt.getTime() === triagedAt.getTime();
+        },
+        cascade: false,
+      },
+    );
+  };
+  return new AutomationService(prisma, {
+    comment,
+    issue: { update },
+    issueActivity,
+    notification,
+    sync,
+    webhook,
+  });
+}
 
 export class TriageService {
   constructor(private prisma: PrismaClient) {}
@@ -79,6 +158,7 @@ export class TriageService {
    * — typically the team's backlog or default state. Sets `triagedAt`.
    */
   async accept(
+    deps: TriageWriteDeps,
     issueId: string,
     input: {
       assigneeId?: string | null;
@@ -86,18 +166,8 @@ export class TriageService {
       priority?: number;
       stateId: string;
     },
-  ): Promise<Issue> {
-    const issue = await this.prisma.issue.findUnique({ where: { id: issueId } });
-    if (!issue) {
-      throw new TriageIssueNotFoundError();
-    }
-    const triageState = await this.findTriageState(issue.teamId);
-    if (!triageState) {
-      throw new TriageNotEnabledError();
-    }
-    if (triageState.id !== issue.stateId) {
-      throw new TriageNotInQueueError();
-    }
+  ): Promise<TriageDecision> {
+    const { issue, triageStateId } = await this.findQueued(issueId);
 
     // Target state must belong to the same team. Without this check a caller
     // could cross-team an issue by passing a stateId from another team/org.
@@ -108,42 +178,23 @@ export class TriageService {
     if (!targetState || targetState.teamId !== issue.teamId) {
       throw new TriageInvalidTargetStateError();
     }
+    // Accepting into triage would stamp `triagedAt` on an issue still queued.
+    if (targetState.type === 'triage') {
+      throw new TriageInvalidTargetStateError('An issue cannot be accepted into a triage state');
+    }
 
-    const decidedAt = new Date();
-    const data: Parameters<PrismaClient['issue']['update']>[0]['data'] = {
-      // Same stamping as any other transition into `targetState` (see
-      // `IssueService.update`); also clears stale markers from an issue that
-      // cycled back into triage.
-      canceledAt: targetState.type === 'canceled' ? decidedAt : null,
-      completedAt: targetState.type === 'completed' ? decidedAt : null,
-      startedAt: targetState.type === 'started' && !issue.startedAt ? decidedAt : issue.startedAt,
-      stateId: input.stateId,
-      triagedAt: decidedAt,
-      // Pinned equal to `triagedAt` so `revert` can tell "untouched since the
-      // decision" (updatedAt === triagedAt) from "edited since" (any later
-      // write bumps updatedAt) without a table of its own.
-      updatedAt: decidedAt,
-    };
+    const update: IssueUpdateInput = { stateId: input.stateId };
     if ('assigneeId' in input) {
-      // Validate the assignee is a member of the issue's team. Without
-      // this an actor in team A could assign a triage issue to a user
-      // who has no presence on that team, leaking who-is-where signals
-      // across team boundaries.
-      if (input.assigneeId) {
-        const membership = await this.prisma.teamMembership.findUnique({
-          select: { userId: true },
-          where: {
-            teamId_userId: { teamId: issue.teamId, userId: input.assigneeId },
-          },
-        });
-        if (!membership) {
-          throw new TriageInvalidAssigneeError();
-        }
+      if (
+        input.assigneeId &&
+        !(await isAssignableUser(this.prisma, issue.organizationId, input.assigneeId))
+      ) {
+        throw new TriageInvalidAssigneeError();
       }
-      data.assigneeId = input.assigneeId;
+      update.assigneeId = input.assigneeId;
     }
     if (input.priority !== undefined) {
-      data.priority = input.priority;
+      update.priority = input.priority;
     }
     if ('cycleId' in input) {
       // Validate the cycle belongs to the same team. Mirrors the stateId
@@ -156,78 +207,26 @@ export class TriageService {
         if (!cycle) {
           throw new TriageInvalidCycleError();
         }
-        data.addedToCycleAt = new Date();
-      } else {
-        // Mirror IssueService.update: clearing the cycle also clears the
-        // join-timestamp so "added to cycle" filters don't show stale rows.
-        data.addedToCycleAt = null;
       }
-      data.cycleId = input.cycleId;
+      update.cycleId = input.cycleId;
     }
 
-    // Atomic CAS — only update if still in the triage state. Prevents two
-    // concurrent accept/decline calls from both succeeding and emitting
-    // conflicting SyncActions.
-    const result = await this.prisma.issue.updateMany({
-      data,
-      where: { id: issueId, stateId: triageState.id },
-    });
-    if (result.count === 0) {
-      throw new TriageNotInQueueError();
-    }
-    const updated = await this.prisma.issue.findUnique({ where: { id: issueId } });
-    if (!updated) {
-      throw new TriageIssueNotFoundError();
-    }
-    return updated;
+    return this.decide(deps, { issue, stateType: targetState.type, triageStateId, update });
   }
 
   /**
    * Decline an issue from triage by canceling it. Moves to the team's
    * `canceled` workflow state and sets `canceledAt` and `triagedAt`.
    */
-  async decline(issueId: string): Promise<Issue> {
-    const issue = await this.prisma.issue.findUnique({ where: { id: issueId } });
-    if (!issue) {
-      throw new TriageIssueNotFoundError();
-    }
-    const triageState = await this.findTriageState(issue.teamId);
-    if (!triageState) {
-      throw new TriageNotEnabledError();
-    }
-    if (triageState.id !== issue.stateId) {
-      throw new TriageNotInQueueError();
-    }
-
-    const canceledState = await this.prisma.workflowState.findFirst({
-      orderBy: { position: 'asc' },
-      select: { id: true },
-      where: { archivedAt: null, teamId: issue.teamId, type: 'canceled' },
+  async decline(deps: TriageWriteDeps, issueId: string): Promise<TriageDecision> {
+    const { issue, triageStateId } = await this.findQueued(issueId);
+    const stateId = await this.findCanceledStateId(issue.teamId);
+    return this.decide(deps, {
+      issue,
+      stateType: 'canceled',
+      triageStateId,
+      update: { stateId },
     });
-    if (!canceledState) {
-      throw new TriageMissingTargetStateError('canceled');
-    }
-
-    const now = new Date();
-    // Atomic CAS — see accept() for rationale.
-    const result = await this.prisma.issue.updateMany({
-      data: {
-        canceledAt: now,
-        stateId: canceledState.id,
-        triagedAt: now,
-        // See accept(): updatedAt === triagedAt marks "untouched since decided".
-        updatedAt: now,
-      },
-      where: { id: issueId, stateId: triageState.id },
-    });
-    if (result.count === 0) {
-      throw new TriageNotInQueueError();
-    }
-    const updated = await this.prisma.issue.findUnique({ where: { id: issueId } });
-    if (!updated) {
-      throw new TriageIssueNotFoundError();
-    }
-    return updated;
   }
 
   /**
@@ -235,16 +234,15 @@ export class TriageService {
    * and cancels the duplicate (same flow as decline). Both issues must belong
    * to the same organization. Self-references are rejected.
    *
-   * Returns both the updated issue and the relation row (when newly
-   * created) so the resolver can emit a `'I' IssueRelation` SyncAction —
-   * without that, other clients won't see the relation until a full
-   * bootstrap. `relation` is null when the link already existed
-   * (idempotent re-call).
+   * A new relation row gets its own `'I' IssueRelation` SyncAction, recorded in
+   * the same transaction — without that, other clients won't see the relation
+   * until a full bootstrap. An existing link is left alone (idempotent re-call).
    */
   async markDuplicate(
+    deps: TriageWriteDeps,
     issueId: string,
     canonicalIssueId: string,
-  ): Promise<{ issue: Issue; relation: IssueRelation | null }> {
+  ): Promise<TriageDecision> {
     if (issueId === canonicalIssueId) {
       throw new TriageDuplicateSelfError();
     }
@@ -258,6 +256,26 @@ export class TriageService {
     if (issue.organizationId !== canonical.organizationId) {
       throw new TriageCrossOrgError();
     }
+    const triageStateId = await this.requireQueued(issue);
+    const stateId = await this.findCanceledStateId(issue.teamId);
+    return this.decide(deps, {
+      duplicateOf: canonicalIssueId,
+      issue,
+      stateType: 'canceled',
+      triageStateId,
+      update: { stateId },
+    });
+  }
+
+  private async findQueued(issueId: string): Promise<{ issue: Issue; triageStateId: string }> {
+    const issue = await this.prisma.issue.findUnique({ where: { id: issueId } });
+    if (!issue) {
+      throw new TriageIssueNotFoundError();
+    }
+    return { issue, triageStateId: await this.requireQueued(issue) };
+  }
+
+  private async requireQueued(issue: Issue): Promise<string> {
     const triageState = await this.findTriageState(issue.teamId);
     if (!triageState) {
       throw new TriageNotEnabledError();
@@ -265,59 +283,110 @@ export class TriageService {
     if (triageState.id !== issue.stateId) {
       throw new TriageNotInQueueError();
     }
+    return triageState.id;
+  }
 
+  private async findCanceledStateId(teamId: string): Promise<string> {
     const canceledState = await this.prisma.workflowState.findFirst({
       orderBy: { position: 'asc' },
       select: { id: true },
-      where: { archivedAt: null, teamId: issue.teamId, type: 'canceled' },
+      where: { archivedAt: null, teamId, type: 'canceled' },
     });
     if (!canceledState) {
       throw new TriageMissingTargetStateError('canceled');
     }
+    return canceledState.id;
+  }
 
-    const now = new Date();
-    return this.prisma.$transaction(async tx => {
-      // Capture whether a new relation row was created so the resolver
-      // can decide whether to emit an `'I' IssueRelation` SyncAction.
-      // skipDuplicates makes this idempotent at the DB level — concurrent
-      // calls don't race because of the unique (issueId, relatedIssueId,
-      // type) index.
-      const before = await tx.issueRelation.findFirst({
-        where: { issueId, relatedIssueId: canonicalIssueId, type: 'duplicate' },
-      });
-      let relation: IssueRelation | null = null;
-      if (!before) {
-        // Stamped with the decision's own timestamp: revert removes exactly the
-        // relations created at `triagedAt`, never an older/newer one.
-        relation = await tx.issueRelation.create({
+  private async decide(
+    deps: TriageWriteDeps,
+    params: {
+      duplicateOf?: string;
+      issue: Issue;
+      stateType: string;
+      triageStateId: string;
+      update: IssueUpdateInput;
+    },
+  ): Promise<TriageDecision> {
+    const { duplicateOf, issue, stateType, triageStateId, update } = params;
+    const orgId = issue.organizationId;
+    const decidedAt = new Date();
+    const syncActions: SyncActionRow[] = [];
+
+    const { changes, issue: updated } = await deps.issue.update(
+      issue.id,
+      update,
+      async (client, written) => {
+        // `SyncWriteClient` names only what recording a SyncAction needs; what
+        // arrives here is the whole transaction client.
+        const tx = client as unknown as Pick<PrismaClient, '$queryRaw' | 'issue' | 'issueRelation'>;
+
+        // Every decision pins updatedAt === triagedAt (and the stamps it sets)
+        // so `revert` can tell "untouched since the decision" from "edited
+        // since" without a table of its own.
+        const pinned = await tx.issue.update({
           data: {
-            createdAt: now,
-            issueId,
-            relatedIssueId: canonicalIssueId,
-            type: 'duplicate',
+            canceledAt: stateType === 'canceled' ? decidedAt : null,
+            completedAt: stateType === 'completed' ? decidedAt : null,
+            startedAt:
+              stateType === 'started' && !issue.startedAt ? decidedAt : written.issue.startedAt,
+            triagedAt: decidedAt,
+            updatedAt: decidedAt,
           },
+          omit: { descriptionState: true },
+          where: { id: issue.id },
         });
-      }
-      // Atomic CAS — only cancel if still in triage. Prevents racing with
-      // concurrent decline / accept calls.
-      const result = await tx.issue.updateMany({
-        data: {
-          canceledAt: now,
-          stateId: canceledState.id,
-          triagedAt: now,
-          updatedAt: now,
+        // Onto the same object, so the returned issue and `changes` carry it.
+        Object.assign(written.issue, pinned);
+
+        if (duplicateOf) {
+          const existing = await tx.issueRelation.findFirst({
+            where: { issueId: issue.id, relatedIssueId: duplicateOf, type: 'duplicate' },
+          });
+          if (!existing) {
+            // Stamped with the decision's own timestamp: revert removes exactly
+            // the relations created at `triagedAt`, never an older/newer one.
+            const relation: IssueRelation = await tx.issueRelation.create({
+              data: {
+                createdAt: decidedAt,
+                issueId: issue.id,
+                relatedIssueId: duplicateOf,
+                type: 'duplicate',
+              },
+            });
+            syncActions.push(
+              await deps.sync.recordSyncAction(
+                tx,
+                orgId,
+                'I',
+                'IssueRelation',
+                relation.id,
+                relation,
+              ),
+            );
+          }
+        }
+
+        syncActions.push(
+          await deps.sync.recordSyncAction(tx, orgId, 'U', 'Issue', issue.id, written.issue),
+        );
+      },
+      {
+        // Compare-and-swap under the row lock: of two concurrent decisions only
+        // the first finds the issue still queued.
+        authorize: async current => {
+          if (current.stateId !== triageStateId) {
+            throw new TriageNotInQueueError();
+          }
         },
-        where: { id: issueId, stateId: triageState.id },
-      });
-      if (result.count === 0) {
-        throw new TriageNotInQueueError();
-      }
-      const updated = await tx.issue.findUnique({ where: { id: issueId } });
-      if (!updated) {
-        throw new TriageIssueNotFoundError();
-      }
-      return { issue: updated, relation };
-    });
+        // `revert` restores this one issue, so a decision may change no other.
+        cascade: false,
+      },
+    );
+    for (const action of syncActions) {
+      deps.sync.publish(action);
+    }
+    return { changes, issue: updated, syncActions };
   }
 
   /**
@@ -330,7 +399,9 @@ export class TriageService {
    * The CAS is on (stateId, triagedAt, updatedAt): every decision stamps
    * `updatedAt === triagedAt`, so any later edit (moved to In Progress,
    * retitled, reassigned...) bumps `updatedAt` and the revert is refused
-   * rather than clobbering that later work. Only relations created AT the
+   * rather than clobbering that later work. Edits by the rules the decision
+   * triggered do not count (see `triageDecisionAutomation`); what they set besides
+   * the state and its stamps stays. Only relations created AT the
    * decision's timestamp are removed.
    */
   async revert(issueId: string): Promise<{ issue: Issue; removedRelationIds: string[] }> {
@@ -359,8 +430,9 @@ export class TriageService {
         data: {
           canceledAt: null,
           completedAt: null,
-          // Older than the decision means it predates triage: keep it.
-          startedAt: issue.startedAt?.getTime() === decidedAt.getTime() ? null : issue.startedAt,
+          // Older than the decision means it predates triage: keep it. Later
+          // means a rule the decision triggered started the issue.
+          startedAt: issue.startedAt && issue.startedAt < decidedAt ? issue.startedAt : null,
           stateId: triageState.id,
           triagedAt: null,
         },
@@ -439,8 +511,8 @@ export class TriageNotEnabledError extends Error {
 }
 
 export class TriageInvalidTargetStateError extends Error {
-  constructor() {
-    super('Target workflow state must belong to the same team');
+  constructor(message = 'Target workflow state must belong to the same team') {
+    super(message);
     this.name = 'TriageInvalidTargetStateError';
   }
 }
@@ -489,7 +561,7 @@ export class TriageSnoozeInvalidDateError extends Error {
 
 export class TriageInvalidAssigneeError extends Error {
   constructor() {
-    super("Assignee must be a member of the issue's team");
+    super('Assignee must be a member of the workspace');
     this.name = 'TriageInvalidAssigneeError';
   }
 }

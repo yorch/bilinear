@@ -2,7 +2,7 @@ import { EventEmitter } from 'node:events';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { WebSocket } from 'ws';
 import { createConnectionHandler } from './connection-handler';
-import { ConnectionManager } from './connection-manager';
+import { ConnectionManager, MAX_SOCKETS_PER_USER } from './connection-manager';
 
 class FakeWs extends EventEmitter {
   readyState = 1;
@@ -26,7 +26,8 @@ function gate<T>() {
 }
 
 const sockets: FakeWs[] = [];
-function setup(overrides: Partial<Parameters<typeof createConnectionHandler>[0]> = {}) {
+type Deps = Parameters<typeof createConnectionHandler>[0];
+function setup(overrides: Partial<Deps> = {}) {
   const connections = new ConnectionManager();
   const releaseOrg = vi.fn();
   const handle = createConnectionHandler({
@@ -38,6 +39,7 @@ function setup(overrides: Partial<Parameters<typeof createConnectionHandler>[0]>
       userId,
     }),
     releaseOrg,
+    revalidate: async () => undefined,
     subscribeOrg: async () => undefined,
     verifyTicket: async () => ({ orgId: 'org-1', ssoExempt: false, userId: 'ana' }),
     ...overrides,
@@ -91,6 +93,7 @@ describe('connection handler', () => {
 
   it.each([
     ['the channel subscription', { subscribeOrg: () => Promise.reject(new Error('redis down')) }],
+    ['the session check', { revalidate: () => Promise.reject(new Error('db down')) }],
     ['the scope lookup', { getVisibility: () => Promise.reject(new Error('db down')) }],
   ])('closes the socket, untracked, when %s fails', async (_label, overrides) => {
     const { connect, connections, ws } = setup(overrides);
@@ -112,6 +115,30 @@ describe('connection handler', () => {
     expect(connections.clientCount()).toBe(0);
     expect(releaseOrg).toHaveBeenCalledWith('org-1');
     expect(ws.sent).toEqual([]);
+  });
+
+  it('does not acknowledge a socket whose session was revoked after the ticket', async () => {
+    const { connect, connections, ws } = setup({
+      revalidate: async client => client.ws.close(4003, 'Session revoked'),
+    });
+    await connect();
+    expect(ws.close).toHaveBeenCalledWith(4003, 'Session revoked');
+    expect(ws.sent).toEqual([]);
+    expect(connections.clientCount()).toBe(0);
+  });
+
+  it('holds the cap for sockets opened at the same time', async () => {
+    const scope = gate<Awaited<ReturnType<Deps['getVisibility']>>>();
+    const connections = new ConnectionManager();
+    const opened = Array.from({ length: MAX_SOCKETS_PER_USER + 3 }, () =>
+      setup({ connections, getVisibility: () => scope.promise }),
+    );
+    const connecting = opened.map(({ connect }) => connect());
+    await tick();
+    scope.open({ guestTeamIds: [], hiddenProjectIds: [], hiddenTeamIds: [], userId: 'ana' });
+    await Promise.all(connecting);
+    expect(connections.clientCount()).toBe(MAX_SOCKETS_PER_USER);
+    expect(opened.filter(({ ws }) => ws.close.mock.calls[0]?.[0] === 4004)).toHaveLength(3);
   });
 
   it('refuses a request URL it cannot parse instead of crashing', async () => {

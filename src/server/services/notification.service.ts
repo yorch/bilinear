@@ -7,6 +7,7 @@ import type {
   PrismaClient,
 } from '../../generated/prisma';
 import { getAppName } from '../lib/branding';
+import { afterCreatedAtCursor } from '../lib/created-at-cursor';
 import {
   sendAssignmentNotificationEmail,
   sendCommentNotificationEmail,
@@ -249,21 +250,24 @@ export class NotificationService {
     userId: string,
     orgId: string,
     limit = DEFAULT_LIST_LIMIT,
-    opts: { before?: Date; snoozed?: boolean } = {},
+    opts: { before?: Date; beforeCursor?: string; snoozed?: boolean } = {},
   ): Promise<Notification[]> {
     const now = new Date();
+    // Bulk inserts give many rows one `createdAt`, so only a `(createdAt, id)`
+    // cursor pages without skipping any. `before` is the older, lossy form.
+    const older = afterCreatedAtCursor(opts.beforeCursor);
     const visibility = await this.visibilityWhere(userId, orgId);
     return this.prisma.notification.findMany({
-      orderBy: { createdAt: 'desc' },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       take: limit,
       where: {
-        AND: [visibility],
+        AND: older ? [visibility, older] : [visibility],
         // `snoozed` flips the visibility rule: the default list hides rows
         // until they wake, the Snoozed view shows exactly those rows.
         ...(opts.snoozed
           ? { snoozedUntilAt: { gt: now } }
           : { OR: [{ snoozedUntilAt: null }, { snoozedUntilAt: { lte: now } }] }),
-        ...(opts.before ? { createdAt: { lt: opts.before } } : {}),
+        ...(!older && opts.before ? { createdAt: { lt: opts.before } } : {}),
         organizationId: orgId,
         userId,
       },

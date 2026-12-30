@@ -1,4 +1,5 @@
 import { numericSettingDefault } from '@/lib/config';
+import { PROJECT_HEALTH_OPTIONS } from '@/lib/project-constants';
 import type {
   Initiative,
   InitiativeProject,
@@ -7,7 +8,7 @@ import type {
   PrismaClient,
 } from '../../generated/prisma';
 import { type ConfigReader, DEFAULTS_ONLY_CONFIG } from '../config/reader';
-import { assertMaxLength, MAX_RICH_TEXT_LENGTH } from '../lib/limits';
+import { assertMaxLength, MAX_RICH_TEXT_DATA_LENGTH, MAX_RICH_TEXT_LENGTH } from '../lib/limits';
 import {
   applyStatusTransitionTimestamps,
   type StatusTimestampTransition,
@@ -69,6 +70,29 @@ function assertValidFields(input: { icon?: string | null; name?: string }): void
   const err = (m: string) => new InitiativeValidationError(m);
   assertMaxLength(input.name, MAX_INITIATIVE_NAME_LENGTH, err, 'name');
   assertMaxLength(input.icon, MAX_INITIATIVE_NAME_LENGTH, err, 'icon');
+}
+
+/** The update form offers the same three healths as a project's. */
+const UPDATE_HEALTH_VALUES = new Set<string>(PROJECT_HEALTH_OPTIONS.map(o => o.value));
+
+/** A status update's free-form parts; `health` lands in a VarChar(20). */
+function assertValidInitiativeUpdate(input: {
+  body?: string;
+  bodyData?: Record<string, unknown>;
+  health?: string;
+}): void {
+  const err = (m: string) => new InitiativeValidationError(m);
+  assertMaxLength(input.body, MAX_RICH_TEXT_LENGTH, err, 'body');
+  if (input.bodyData !== undefined) {
+    assertMaxLength(JSON.stringify(input.bodyData), MAX_RICH_TEXT_DATA_LENGTH, err, 'bodyData');
+  }
+  if (
+    input.health !== undefined &&
+    input.health !== '' &&
+    !UPDATE_HEALTH_VALUES.has(input.health)
+  ) {
+    throw err(`health must be one of: ${[...UPDATE_HEALTH_VALUES].join(', ')}`);
+  }
 }
 
 export type InitiativeStatus = 'planned' | 'active' | 'completed' | 'canceled';
@@ -805,6 +829,7 @@ export class InitiativeService {
     initiativeId: string;
     userId: string;
   }): Promise<InitiativeUpdate> {
+    assertValidInitiativeUpdate(input);
     return this.prisma.initiativeUpdate.create({
       data: {
         body: input.body,
@@ -825,6 +850,7 @@ export class InitiativeService {
       health?: string;
     },
   ): Promise<InitiativeUpdate> {
+    assertValidInitiativeUpdate(input);
     const data: Record<string, unknown> = { editedAt: new Date() };
     if (input.body !== undefined) {
       data.body = input.body;

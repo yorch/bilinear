@@ -739,13 +739,13 @@ export class SyncService {
             trashed: false,
           }),
           // A relation row embeds the OTHER issue's UUID + relation type too,
-          // so a guest must be able to see BOTH endpoints — otherwise they'd
-          // learn about (and the type of relation to) a relatedIssue on a
-          // guest-restricted team purely through this row, even though they
-          // can't see that issue through any other query. Only applied when
-          // the caller is actually a guest somewhere; non-guests are
-          // unaffected (guestVisibilityClause is null for them).
-          ...(guestVisibilityClause ? { relatedIssue: guestVisibilityClause } : {}),
+          // so the caller must be able to see BOTH endpoints — otherwise they'd
+          // learn about a relatedIssue in a hidden team, or on a guest-restricted
+          // one, purely through this row. Skipped for a caller with neither
+          // restriction.
+          ...(hiddenTeamClause || guestVisibilityClause
+            ? { relatedIssue: withVisibility({}) }
+            : {}),
         },
       }),
       this.prisma.issueTemplate.findMany({

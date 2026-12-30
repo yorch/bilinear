@@ -182,16 +182,39 @@ describe('AutomationService', () => {
       });
     });
 
+    it('assigns an organization member who is not on the issue team', async () => {
+      prisma.automationRule.findMany.mockResolvedValue([
+        {
+          actions: [{ config: { assigneeId: 'colleague' }, type: 'set_assignee' }],
+          conditions: null,
+          id: 'r',
+          triggerType: 'issue_created',
+        },
+      ]);
+      prisma.automationRule.update.mockResolvedValue({});
+      prisma.teamMembership.findFirst.mockResolvedValue(null);
+      prisma.organizationMember.findUnique.mockResolvedValue({ userId: 'colleague' });
+
+      await service.evaluateForIssue('org-1', { issue, type: 'issue_created' }, 'user-1');
+
+      expect(deps.issue.update).toHaveBeenCalledWith(
+        'issue-1',
+        { assigneeId: 'colleague' },
+        expect.any(Function),
+        expect.anything(),
+      );
+    });
+
     it.each([
       ['a status of another team', 'set_state', { stateId: 'other' }],
-      ['an assignee outside the team', 'set_assignee', { assigneeId: 'outsider' }],
+      ['an assignee outside the organization', 'set_assignee', { assigneeId: 'outsider' }],
       ['a label the write refuses', 'add_label', { labelId: 'foreign' }],
     ])('does not count a run for %s', async (_l, type, config) => {
       prisma.automationRule.findMany.mockResolvedValue([
         { actions: [{ config, type }], conditions: null, id: 'r', triggerType: 'issue_created' },
       ]);
       prisma.workflowState.findFirst.mockResolvedValue(null);
-      prisma.teamMembership.findFirst.mockResolvedValue(null);
+      prisma.organizationMember.findUnique.mockResolvedValue(null);
       deps.issue.update.mockRejectedValue(new Error('Label not found'));
 
       await service.evaluateForIssue('org-1', { issue, type: 'issue_created' }, 'user-1');

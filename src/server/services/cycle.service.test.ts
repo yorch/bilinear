@@ -241,34 +241,6 @@ describe('CycleService', () => {
     });
   });
 
-  describe('addIssueToCycle', () => {
-    it('updates issue with cycleId', async () => {
-      const issueId = '00000000-0000-0000-0000-000000000400';
-      prisma.issue.update.mockResolvedValue({
-        cycleId: TEST_CYCLE.id,
-        id: issueId,
-      });
-
-      await service.addIssueToCycle(TEST_CYCLE.id, issueId, TEST_CYCLE.teamId, TEST_CYCLE.teamId);
-
-      expect(prisma.issue.update).toHaveBeenCalledWith({
-        data: { addedToCycleAt: expect.any(Date), cycleId: TEST_CYCLE.id },
-        where: { id: issueId },
-      });
-    });
-
-    it('throws CycleCrossTeamError when teams differ', async () => {
-      await expect(
-        service.addIssueToCycle(
-          TEST_CYCLE.id,
-          '00000000-0000-0000-0000-000000000400',
-          TEST_CYCLE.teamId,
-          '00000000-0000-0000-0000-000000000099',
-        ),
-      ).rejects.toThrow('Issue and cycle belong to different teams');
-    });
-  });
-
   describe('rollover', () => {
     const NEXT_CYCLE = {
       ...TEST_CYCLE,
@@ -454,8 +426,11 @@ describe('CycleService', () => {
         const nextCycleCall = prisma.cycle.findFirst.mock.calls[1][0] as {
           where: Record<string, unknown>;
         };
+        // `completedAt: null` — a cycle completed early is closed, and work
+        // must not be carried into it.
         expect(nextCycleCall.where).toEqual({
           archivedAt: null,
+          completedAt: null,
           endsAt: { gt: now },
           id: { not: TEST_CYCLE.id },
           organizationId: TEST_ORG.id,

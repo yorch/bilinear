@@ -301,7 +301,7 @@ export class AnalyticsService {
     const rows = await this.prisma.$queryRaw<
       Array<{ age_days: number; is_overdue: boolean; estimate: number | null }>
     >(
-      Prisma.sql`SELECT EXTRACT(EPOCH FROM (NOW() - i.created_at)) / 86400.0 AS age_days, (i.due_date IS NOT NULL AND i.due_date < ${now}) AS is_overdue, i.estimate FROM issues i JOIN workflow_states ws ON ws.id = i.state_id WHERE ${Prisma.join(conditions, ' AND ')} ORDER BY age_days DESC`,
+      Prisma.sql`SELECT EXTRACT(EPOCH FROM (NOW() - i.created_at)) / 86400.0 AS age_days, (i.due_date IS NOT NULL AND i.due_date < ${toDateOnly(now)}::date) AS is_overdue, i.estimate FROM issues i JOIN workflow_states ws ON ws.id = i.state_id WHERE ${Prisma.join(conditions, ' AND ')} ORDER BY age_days DESC`,
     );
 
     const openCount = rows.length;

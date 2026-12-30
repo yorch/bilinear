@@ -6,6 +6,7 @@ import type {
   PrismaClient,
   WorkflowStateType,
 } from '../../generated/prisma';
+import { isAssignableUser } from '../lib/assignee';
 import { buildGuestVisibilityWhere } from '../lib/issue-visibility';
 import {
   assertMaxLength,
@@ -656,26 +657,15 @@ export class IssueService {
       data.trashed = input.trashed;
     }
     if ('projectId' in input) {
+      // addedToProjectAt is stamped inside the transaction, once the current
+      // row is known — see the membership-stamp block there.
       data.projectId = input.projectId;
-      // Mirror the cycle branch: set the timestamp when joining a project,
-      // clear it when leaving. Without the null branch the timestamp would
-      // persist past project removal, polluting "added to project" filters.
-      if (input.projectId) {
-        data.addedToProjectAt = new Date();
-      } else {
-        data.addedToProjectAt = null;
-      }
     }
     if ('projectMilestoneId' in input) {
       data.projectMilestoneId = input.projectMilestoneId;
     }
     if ('cycleId' in input) {
       data.cycleId = input.cycleId;
-      if (input.cycleId) {
-        data.addedToCycleAt = new Date();
-      } else {
-        data.addedToCycleAt = null;
-      }
     }
 
     return this.prisma.$transaction(async tx => {
@@ -712,6 +702,19 @@ export class IssueService {
       // Authorization against the row as it is NOW, under the lock — the
       // resolver's pre-transaction read can be stale by the time we get here.
       await opts.authorize?.(existing);
+
+      // Membership stamps: set when the issue JOINS a cycle/project, cleared
+      // when it leaves, and left alone when the id is merely resent (the
+      // context submenu sends the current cycle; a drag between columns may
+      // carry it too). Re-stamping an unchanged membership to "now" would make
+      // the issue look added mid-cycle, inflating scope creep and bending the
+      // burndown (cycle-stats.ts).
+      if ('projectId' in input && (input.projectId ?? null) !== existing.projectId) {
+        data.addedToProjectAt = input.projectId ? new Date() : null;
+      }
+      if ('cycleId' in input && (input.cycleId ?? null) !== existing.cycleId) {
+        data.addedToCycleAt = input.cycleId ? new Date() : null;
+      }
 
       if (typeof input.description === 'string' && typeof input.descriptionBase === 'string') {
         data.description = mergeHtml(
@@ -816,8 +819,26 @@ export class IssueService {
           // and cascaded transitions converge on the same shape.
           data.startedAt =
             state.type === 'started' && !existing.startedAt ? now : existing.startedAt;
-          data.completedAt = state.type === 'completed' ? now : null;
-          data.canceledAt = state.type === 'canceled' ? now : null;
+          // Done -> Released (both `completed`), or one canceled state to
+          // another, is not a second completion: keep the first stamp so
+          // lead/cycle time and throughput are not re-dated. The prior type is
+          // only looked up when there is a stamp that could be kept.
+          const terminalStamp =
+            state.type === 'completed'
+              ? existing.completedAt
+              : state.type === 'canceled'
+                ? existing.canceledAt
+                : null;
+          if (terminalStamp && existingStateType === null) {
+            const currentState = await tx.workflowState.findUnique({
+              select: { type: true },
+              where: { id: existing.stateId },
+            });
+            existingStateType = currentState?.type ?? null;
+          }
+          const keptStamp = existingStateType === state.type ? terminalStamp : null;
+          data.completedAt = state.type === 'completed' ? (keptStamp ?? now) : null;
+          data.canceledAt = state.type === 'canceled' ? (keptStamp ?? now) : null;
         }
       }
 
@@ -913,7 +934,7 @@ export class IssueService {
         });
 
         if (team?.autoCloseParentIssues && issue.parentId) {
-          const closedParent = await this.maybeCloseParentTx(tx, issue.parentId);
+          const closedParent = await this.maybeCloseParentTx(tx, issue.parentId, issue.teamId);
           if (closedParent) {
             cascades.push(closedParent);
           }
@@ -1080,15 +1101,15 @@ export class IssueService {
       data.trashed = input.trashed;
     }
     if ('projectId' in input) {
+      // addedToProjectAt/addedToCycleAt are stamped per changed row inside the
+      // transaction — see the membership-stamp block there.
       data.projectId = input.projectId;
-      data.addedToProjectAt = input.projectId ? new Date() : null;
     }
     if ('projectMilestoneId' in input) {
       data.projectMilestoneId = input.projectMilestoneId;
     }
     if ('cycleId' in input) {
       data.cycleId = input.cycleId;
-      data.addedToCycleAt = input.cycleId ? new Date() : null;
     }
     if ('parentId' in input) {
       data.parentId = input.parentId;
@@ -1197,11 +1218,46 @@ export class IssueService {
             canceledAt: targetState.type === 'canceled' ? now : null,
             completedAt: targetState.type === 'completed' ? now : null,
           };
+          // Rows moving between two states of the SAME terminal type (Done ->
+          // Released) keep their first completion/cancellation stamp, as in
+          // update(). Prior types are only read for rows that carry a stamp.
+          const targetType = targetState.type;
+          const stampKey =
+            targetType === 'completed'
+              ? 'completedAt'
+              : targetType === 'canceled'
+                ? 'canceledAt'
+                : null;
+          let keepsStamp: string[] = [];
+          if (stampKey) {
+            const stamped = transitioning.filter(rowId => byId.get(rowId)?.[stampKey]);
+            if (stamped.length > 0) {
+              const priorStates = await tx.workflowState.findMany({
+                select: { id: true, type: true },
+                where: {
+                  id: { in: [...new Set(stamped.flatMap(r => byId.get(r)?.stateId ?? []))] },
+                },
+              });
+              const sameType = new Set(
+                (priorStates ?? []).filter(s => s.type === targetType).map(s => s.id),
+              );
+              keepsStamp = stamped.filter(rowId => sameType.has(byId.get(rowId)?.stateId ?? ''));
+            }
+            if (keepsStamp.length > 0) {
+              const { [stampKey]: _kept, ...clearOther } = clearBase;
+              await tx.issue.updateMany({
+                data: { ...data, ...clearOther },
+                where: { id: { in: keepsStamp }, organizationId: orgId },
+              });
+            }
+          }
           const stampStarted = targetState.type === 'started';
           const needsStartedStamp = stampStarted
             ? transitioning.filter(rowId => !byId.get(rowId)?.startedAt)
             : [];
-          const noStartedStamp = transitioning.filter(rowId => !needsStartedStamp.includes(rowId));
+          const noStartedStamp = transitioning.filter(
+            rowId => !needsStartedStamp.includes(rowId) && !keepsStamp.includes(rowId),
+          );
 
           if (noStartedStamp.length > 0) {
             await tx.issue.updateMany({
@@ -1220,6 +1276,28 @@ export class IssueService {
         await tx.issue.updateMany({
           data,
           where: { id: { in: ids }, organizationId: orgId },
+        });
+      }
+
+      // Membership stamps, only for the rows whose cycle/project actually
+      // changes — a bulk "set cycle" over a selection that is partly in that
+      // cycle already must not re-date the rows that were (see update()).
+      const nextCycleId = input.cycleId ?? null;
+      const cycleChanged =
+        'cycleId' in input ? claim.filter(c => c.cycleId !== nextCycleId).map(c => c.id) : [];
+      if (cycleChanged.length > 0) {
+        await tx.issue.updateMany({
+          data: { addedToCycleAt: nextCycleId ? new Date() : null },
+          where: { id: { in: cycleChanged }, organizationId: orgId },
+        });
+      }
+      const nextProjectId = input.projectId ?? null;
+      const projectChanged =
+        'projectId' in input ? claim.filter(c => c.projectId !== nextProjectId).map(c => c.id) : [];
+      if (projectChanged.length > 0) {
+        await tx.issue.updateMany({
+          data: { addedToProjectAt: nextProjectId ? new Date() : null },
+          where: { id: { in: projectChanged }, organizationId: orgId },
         });
       }
 
@@ -1324,6 +1402,7 @@ export class IssueService {
   private async maybeCloseParentTx(
     tx: Pick<PrismaClient, '$queryRaw' | 'issue' | 'workflowState'>,
     parentId: string,
+    childTeamId: string,
   ): Promise<IssueChange | null> {
     // Two last siblings closing at once would each count the other as open and
     // leave the parent open for good; whoever waits here sees the winner's
@@ -1354,6 +1433,13 @@ export class IssueService {
       where: { id: parentId },
     });
     if (!parent || parent.state.type === 'completed' || parent.state.type === 'canceled') {
+      return null;
+    }
+    // The cascade is switched on by the CHILD's team and runs on the child
+    // writer's authority. Linking a parent only needs the parent to be visible,
+    // so a parent in another team may be one this writer cannot edit — and that
+    // team never opted in. Cross-team parents are left for their own team.
+    if (parent.teamId !== childTeamId) {
       return null;
     }
 
@@ -1634,13 +1720,8 @@ export class IssueService {
       }
     }
 
-    if (refs.assigneeId) {
-      const member = await tx.organizationMember.findUnique({
-        where: { organizationId_userId: { organizationId: orgId, userId: refs.assigneeId } },
-      });
-      if (!member) {
-        throw new IssueInvalidReferenceError('assigneeId');
-      }
+    if (refs.assigneeId && !(await isAssignableUser(tx, orgId, refs.assigneeId))) {
+      throw new IssueInvalidReferenceError('assigneeId');
     }
   }
 

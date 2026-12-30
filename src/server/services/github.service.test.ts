@@ -45,6 +45,7 @@ function buildPrPayload(overrides: {
   merged?: boolean;
   mergedAt?: string;
   closedAt?: string;
+  state?: 'closed' | 'open';
   title?: string;
 }): Record<string, unknown> {
   return {
@@ -57,6 +58,7 @@ function buildPrPayload(overrides: {
       merged: overrides.merged ?? false,
       merged_at: overrides.mergedAt ?? null,
       number: 7,
+      state: overrides.state ?? (overrides.action === 'closed' ? 'closed' : 'open'),
       title: overrides.title ?? 'Some change',
       user: { login: 'octocat' },
     },
@@ -346,6 +348,42 @@ describe('GitHubService', () => {
           organizationId: TEST_ORG.id,
         },
       });
+    });
+
+    it('matches a one-letter team key, but not the tail of a longer word', async () => {
+      prisma.issue.findMany.mockResolvedValue([]);
+
+      await service.handlePullRequestEvent(
+        TEST_ORG.id,
+        buildPrPayload({ branch: 'x', title: 'Fix A-1, not ABCDEFGHIJKL-2 or my_B-3' }),
+      );
+
+      expect(prisma.issue.findMany.mock.calls[0][0].where.OR[0]).toEqual({
+        identifier: { in: ['A-1'] },
+      });
+    });
+
+    it('keeps an edited merged PR merged and does not auto-close again', async () => {
+      prisma.issue.findMany.mockResolvedValue([
+        { id: TEST_ISSUE.id, identifier: 'ENG-1', teamId: TEST_TEAM.id },
+      ]);
+
+      await service.handlePullRequestEvent(
+        TEST_ORG.id,
+        buildPrPayload({
+          action: 'edited',
+          merged: true,
+          mergedAt: '2026-06-24T11:00:00Z',
+          state: 'closed',
+          title: 'Fix ENG-1',
+        }),
+      );
+
+      expect(prisma.gitHubPullRequest.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({ update: expect.objectContaining({ state: 'merged' }) }),
+      );
+      // Only the identifier lookup: the auto-close re-query never ran.
+      expect(prisma.issue.findMany).toHaveBeenCalledTimes(1);
     });
 
     it('does not upsert when no issues match the identifiers', async () => {

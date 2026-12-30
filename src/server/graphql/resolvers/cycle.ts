@@ -6,11 +6,52 @@ import {
   requireIssueAccessNotGuestOrOwn,
   requireTeamMember,
 } from '../../middleware/auth';
-import type { CycleCreateInput, CycleUpdateInput } from '../../services/cycle.service';
-import { IssueService } from '../../services/issue.service';
+import {
+  type CycleCreateInput,
+  CycleCrossTeamError,
+  type CycleUpdateInput,
+} from '../../services/cycle.service';
+import {
+  IssueInvalidReferenceError,
+  IssueNotFoundError,
+  IssueService,
+  IssueValidationError,
+} from '../../services/issue.service';
+import { applyIssueUpdate } from '../../services/issue-update';
 import type { GraphQLContext } from '../context';
 import { teamUserKey } from '../loaders';
-import { requireTeamConfigAccess, requireTeamReader } from '../team-access';
+import { requireTeamConfigAccess, requireTeamReader, requireTeamWideReader } from '../team-access';
+
+/**
+ * Put an issue in a cycle (or take it out) the way `issueUpdate` does: one
+ * transaction for the write and its SyncAction, then the activity row, the
+ * `issue.updated` webhook and the other update effects. Writing the row
+ * directly left the change out of the issue's history and unseen by webhooks.
+ * Callers have done the access checks.
+ */
+async function setIssueCycle(
+  ctx: GraphQLContext & { orgId: string; userId: string },
+  issueId: string,
+  cycleId: string | null,
+) {
+  try {
+    const { issue, syncActions } = await applyIssueUpdate(ctx.services, {
+      actorId: ctx.userId,
+      input: { cycleId },
+      issueId,
+      orgId: ctx.orgId,
+    });
+    return { issue, lastSyncId: syncActions[0]?.id.toString() ?? '0', success: true };
+  } catch (err) {
+    if (err instanceof IssueNotFoundError) {
+      throw new GraphQLError(err.message, { extensions: { code: 'NOT_FOUND' } });
+    }
+    if (err instanceof IssueInvalidReferenceError || err instanceof IssueValidationError) {
+      throw new GraphQLError(err.message, { extensions: { code: 'BAD_USER_INPUT' } });
+    }
+    throw err;
+  }
+}
 
 export const cycleResolvers = {
   Cycle: {
@@ -91,29 +132,12 @@ export const cycleResolvers = {
       // created or are assigned to. Without it the payload below leaks the
       // full issue row to a guest who cannot see it.
       await requireIssueAccessNotGuestOrOwn(ctx.prisma, issue, ctx.userId, ctx.orgId);
-      // The service enforces the team-consistency invariant (CycleCrossTeamError).
-      try {
-        await ctx.services.cycle.addIssueToCycle(cycleId, issueId, cycle.teamId, issue.teamId);
-      } catch (err) {
-        const error = err as Error;
-        if (error.name === 'CycleCrossTeamError') {
-          throw new GraphQLError(error.message, { extensions: { code: 'BAD_USER_INPUT' } });
-        }
-        throw err;
+      if (cycle.teamId !== issue.teamId) {
+        throw new GraphQLError(new CycleCrossTeamError().message, {
+          extensions: { code: 'BAD_USER_INPUT' },
+        });
       }
-      const updatedIssue = await ctx.services.issue.findById(issueId);
-      const sync = await ctx.services.sync.createSyncAction(
-        ctx.orgId,
-        'U',
-        'Issue',
-        issueId,
-        updatedIssue,
-      );
-      return {
-        issue: updatedIssue,
-        lastSyncId: sync.id.toString(),
-        success: true,
-      };
+      return setIssueCycle(ctx, issueId, cycleId);
     },
 
     cycleArchive: async (_parent: unknown, { id }: { id: string }, ctx: GraphQLContext) => {
@@ -212,20 +236,7 @@ export const cycleResolvers = {
       }
       await requireIssueAccessNotGuestOrOwn(ctx.prisma, issue, ctx.userId, ctx.orgId);
 
-      await ctx.services.cycle.removeIssueFromCycle(issueId);
-      const updatedIssue = await ctx.services.issue.findById(issueId);
-      const sync = await ctx.services.sync.createSyncAction(
-        ctx.orgId,
-        'U',
-        'Issue',
-        issueId,
-        updatedIssue,
-      );
-      return {
-        issue: updatedIssue,
-        lastSyncId: sync.id.toString(),
-        success: true,
-      };
+      return setIssueCycle(ctx, issueId, null);
     },
 
     cycleRollover: async (
@@ -408,7 +419,8 @@ export const cycleResolvers = {
           extensions: { code: 'NOT_FOUND' },
         });
       }
-      await requireTeamReader(ctx, cycle.teamId);
+      // A burndown aggregates every issue of the team — not for its guests.
+      await requireTeamWideReader(ctx, cycle.teamId);
 
       return ctx.services.cycle.getBurndown(cycleId);
     },
@@ -433,7 +445,7 @@ export const cycleResolvers = {
       ctx: GraphQLContext,
     ) => {
       requireAuth(ctx);
-      await requireTeamReader(ctx, teamId);
+      await requireTeamWideReader(ctx, teamId);
       return ctx.services.cycle.getVelocity(teamId, cycleCount ?? 8);
     },
   },

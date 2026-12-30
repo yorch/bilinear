@@ -314,6 +314,57 @@ describe('Users', () => {
     expect(prisma.organizationMember.create).not.toHaveBeenCalled();
   });
 
+  it('tells a workspace nothing stored about an account it has never managed', async () => {
+    givenMember([]);
+    prisma.auditLogEntry.findFirst.mockResolvedValue(null);
+    const res = await users.POST(
+      req('POST', '', { active: false, userName: 'Victim@Example.com' }),
+      noId,
+    );
+    expect(res.status).toBe(201);
+    // Only what was submitted, plus the id: no stored name, no timestamps.
+    expect(await res.json()).toEqual({
+      active: false,
+      displayName: 'victim@example.com',
+      emails: [{ primary: true, value: 'victim@example.com' }],
+      id: TEST_USER.id,
+      meta: { resourceType: 'User' },
+      name: { formatted: 'victim@example.com' },
+      schemas: ['urn:ietf:params:scim:schemas:core:2.0:User'],
+      userName: 'victim@example.com',
+    });
+    expect(prisma.user.findUnique).not.toHaveBeenCalled();
+    // On the record, under an action that does not make them "managed".
+    expect(audited()).toEqual([['scim.user_staged', { name: 'victim@example.com' }]]);
+    expect(prisma.auditLogEntry.create.mock.calls[0][0].data.resourceId).toBe(TEST_USER.id);
+    expect(prisma.auditLogEntry.findFirst.mock.calls[0][0].where.action.in).not.toContain(
+      'scim.user_staged',
+    );
+  });
+
+  it('still shows the stored user to the directory that deprovisioned them', async () => {
+    givenMember([]);
+    prisma.auditLogEntry.findFirst.mockResolvedValue({ id: 'log-1' });
+    const res = await users.POST(
+      req('POST', '', { active: false, userName: TEST_USER.email }),
+      noId,
+    );
+    expect(res.status).toBe(201);
+    expect((await res.json()).meta.created).toBe(TEST_USER.createdAt.toISOString());
+    expect(audited()).toEqual([]);
+  });
+
+  it('refuses a body over the cap with a SCIM 413', async () => {
+    givenMember();
+    const res = await users.POST(
+      req('POST', '', { padding: 'x'.repeat(1024 * 1024), userName: 'a@example.com' }),
+      noId,
+    );
+    expect(res.status).toBe(413);
+    expect(await res.json()).toMatchObject({ status: '413' });
+    expect(prisma.user.upsert).not.toHaveBeenCalled();
+  });
+
   it('looks userName up lower-cased and survives non-numeric paging', async () => {
     prisma.organizationMember.findMany.mockResolvedValue([]);
     prisma.organizationMember.count.mockResolvedValue(0);

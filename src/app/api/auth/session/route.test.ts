@@ -9,20 +9,29 @@ vi.mock('@/server/lib/jwt', () => ({
 vi.mock('@/server/lib/prisma', () => ({
   prisma: { user: { findUnique: vi.fn(async () => ({ accent: null, locale: null })) } },
 }));
-vi.mock('@/server/lib/logger', () => ({ logger: { warn: vi.fn() } }));
+vi.mock('@/server/lib/logger', () => ({ logger: { debug: vi.fn(), warn: vi.fn() } }));
+const logout = vi.hoisted(() => vi.fn(async () => undefined));
+vi.mock('@/server/services/auth.service', () => ({
+  AuthService: class {
+    logout = logout;
+  },
+}));
+vi.mock('@/server/services/user.service', () => ({ UserService: class {} }));
 
-import { verifyAccessToken } from '@/server/lib/jwt';
+import { verifyAccessToken, verifyRefreshToken } from '@/server/lib/jwt';
+import { MAX_SESSION_BODY_BYTES } from '@/server/lib/limits';
 import { DELETE, POST } from './route';
 
 /**
  * A hand-built stand-in rather than `new NextRequest(...)`: on the pinned Node
- * 24 the real class keeps its internals in private fields, and the route only
- * touches `headers`, `cookies` and `json()`.
+ * the real class keeps its internals in private fields, and the route only
+ * touches `headers`, `cookies` and the `body` stream.
  */
 function request(init: {
   body?: unknown;
   contentType?: string | null;
   origin?: string | null;
+  refreshCookie?: string;
 }): NextRequest {
   const headers = new Map<string, string>();
   if (init.origin) {
@@ -31,18 +40,21 @@ function request(init: {
   if (init.contentType) {
     headers.set('content-type', init.contentType);
   }
+  const text =
+    init.body === undefined
+      ? ''
+      : typeof init.body === 'string'
+        ? init.body
+        : JSON.stringify(init.body);
   return {
-    cookies: { get: () => undefined },
-    headers: { get: (name: string) => headers.get(name.toLowerCase()) ?? null },
-    json: async () => {
-      if (init.body === undefined) {
-        throw new SyntaxError('Unexpected end of JSON input');
-      }
-      if (typeof init.body === 'string') {
-        return JSON.parse(init.body);
-      }
-      return init.body;
+    body: text ? new Blob([text]).stream() : null,
+    cookies: {
+      get: (name: string) =>
+        name === 'refresh_token' && init.refreshCookie
+          ? { name, value: init.refreshCookie }
+          : undefined,
     },
+    headers: { get: (name: string) => headers.get(name.toLowerCase()) ?? null },
   } as unknown as NextRequest;
 }
 
@@ -119,6 +131,18 @@ describe('POST /api/auth/session', () => {
     );
     expect(scalar.status).toBe(400);
   });
+
+  it('refuses a body over the cap with 413 instead of buffering it', async () => {
+    const res = await POST(
+      request({
+        body: JSON.stringify({ ...tokens, padding: 'x'.repeat(MAX_SESSION_BODY_BYTES) }),
+        contentType: 'application/json',
+        origin: 'https://app.example.com',
+      }),
+    );
+    expect(res.status).toBe(413);
+    expect(res.cookies.getAll()).toEqual([]);
+  });
 });
 
 describe('DELETE /api/auth/session', () => {
@@ -133,5 +157,38 @@ describe('DELETE /api/auth/session', () => {
     const res = await DELETE(request({ origin: 'https://app.example.com' }));
     expect(res.status).toBe(200);
     expect(res.cookies.get('access_token')?.value).toBe('');
+    // No cookie, nothing to revoke.
+    expect(logout).not.toHaveBeenCalled();
+  });
+
+  it('revokes the refresh token server-side, without needing an access token', async () => {
+    logout.mockClear();
+    const res = await DELETE(
+      request({ origin: 'https://app.example.com', refreshCookie: 'd.e.f' }),
+    );
+    expect(res.status).toBe(200);
+    expect(logout).toHaveBeenCalledWith('user-1', 'd.e.f');
+    expect(res.cookies.get('refresh_token')?.value).toBe('');
+  });
+
+  it('still clears the cookies when revocation fails or the cookie is invalid', async () => {
+    logout.mockClear();
+    logout.mockRejectedValueOnce(new Error('database is down'));
+    const failed = await DELETE(
+      request({ origin: 'https://app.example.com', refreshCookie: 'd.e.f' }),
+    );
+    expect(logout).toHaveBeenCalledTimes(1);
+    expect(failed.status).toBe(200);
+    expect(failed.cookies.get('access_token')?.value).toBe('');
+    expect(failed.cookies.get('refresh_token')?.value).toBe('');
+
+    logout.mockClear();
+    vi.mocked(verifyRefreshToken).mockRejectedValueOnce(new Error('expired'));
+    const forged = await DELETE(
+      request({ origin: 'https://app.example.com', refreshCookie: 'not-a-jwt' }),
+    );
+    expect(forged.status).toBe(200);
+    expect(forged.cookies.get('refresh_token')?.value).toBe('');
+    expect(logout).not.toHaveBeenCalled();
   });
 });

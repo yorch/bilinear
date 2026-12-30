@@ -86,6 +86,10 @@ export class SlackService {
       update: {
         accessToken: input.accessToken,
         botUserId: input.botUserId,
+        // Reconnecting may be to a different Slack workspace. Without this the
+        // row kept the old team id next to the new token and name, and slash
+        // commands — routed by team id — went on matching the old workspace.
+        slackTeamId: input.slackTeamId,
         slackTeamName: input.slackTeamName,
       },
       where: { organizationId: orgId },

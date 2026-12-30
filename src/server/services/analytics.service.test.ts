@@ -141,6 +141,20 @@ describe('AnalyticsService', () => {
       expect(result.p75AgeDays).toBe(40);
     });
 
+    it("counts overdue against today's date, so an issue due today is not", async () => {
+      vi.useFakeTimers({ now: new Date('2026-03-10T15:30:00Z') });
+      prisma.$queryRaw.mockResolvedValue([]);
+      try {
+        await service.teamHealth({ orgId: ORG_ID });
+      } finally {
+        vi.useRealTimers();
+      }
+
+      const { sql, values } = prisma.$queryRaw.mock.calls[0][0] as Prisma.Sql;
+      expect(sql).toContain('i.due_date < ?::date');
+      expect(values).toContain('2026-03-10');
+    });
+
     it('returns zeroed stats for a team with no open issues', async () => {
       prisma.$queryRaw.mockResolvedValue([]);
 

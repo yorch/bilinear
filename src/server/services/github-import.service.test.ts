@@ -647,6 +647,37 @@ describe('GithubImportService', () => {
       expect(chunk.errors[0]).toContain('only the first 500 of 900 comments');
     });
 
+    // Each body is one conversion's ceiling; the eighth no longer fits in a call.
+    const bigPage = () =>
+      Array.from({ length: 20 }, (_, i) =>
+        gh({ body: 'a'.repeat(150_000), html_url: `https://gh.test/${i + 1}`, number: i + 1 }),
+      );
+
+    it('leaves what does not fit the markdown budget for the next call of the same page', async () => {
+      client.listIssues.mockResolvedValue({ hasNext: true, items: bigPage() });
+
+      const chunk = await run({ page: 2 });
+
+      expect(chunk.createdIssues).toHaveLength(6);
+      expect(chunk.nextPage).toBe(2);
+      expect(chunk.processed).toBe(0);
+      expect(chunk.existing).toBe(0);
+      expect(chunk.errors).toEqual([]);
+      for (const issue of chunk.createdIssues) {
+        expect(issue.description).toContain('a'.repeat(100));
+      }
+    });
+
+    it('moves on instead of repeating a page it cannot make progress on', async () => {
+      client.listIssues.mockResolvedValue({ hasNext: true, items: bigPage() });
+      deps.issue.create.mockRejectedValue(new Error('boom'));
+
+      const chunk = await run();
+
+      expect(chunk.nextPage).toBe(2);
+      expect(chunk.errors).toContain('#20: not imported (too much text for one page)');
+    });
+
     it('records a per-issue failure and keeps going', async () => {
       client.listIssues.mockResolvedValue({
         hasNext: false,

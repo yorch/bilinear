@@ -31,6 +31,8 @@ const state = vi.hoisted(() => ({
   writes: [] as string[],
 }));
 
+const log = vi.hoisted(() => ({ debug: vi.fn(), error: vi.fn(), info: vi.fn(), warn: vi.fn() }));
+vi.mock('@/server/lib/logger', () => ({ childLogger: () => log, logger: log }));
 vi.mock('@/server/lib/jwt', () => ({
   verifyWsTicket: async (t: string) => ({
     orgId: '00000000-0000-0000-0000-0000000000f0',
@@ -112,6 +114,7 @@ const WebSocket = require('ws');
 const Y = require('yjs');
 const { HocuspocusProvider, HocuspocusProviderWebsocket } = require('@hocuspocus/provider');
 
+import { LARGE_COLLAB_STATE_BYTES, MAX_COLLAB_FRAME_BYTES } from '@/server/lib/limits';
 import { unpackState } from './collab-state';
 import { server } from './server';
 
@@ -163,6 +166,16 @@ function storedText(): string {
   return d.getText('t').toString();
 }
 
+/** Run the store hook for a document no edit was recorded for. */
+function storeDirectly(doc: import('yjs').Doc, userId: string) {
+  const document = Object.assign(doc, { getConnections: () => [], getConnectionsCount: () => 0 });
+  return server.configuration.onStoreDocument?.({
+    document,
+    documentName: `document:${DOC_ID}`,
+    lastContext: { orgId: '00000000-0000-0000-0000-0000000000f0', userId },
+  } as never);
+}
+
 describe('yjs store-time access revalidation', () => {
   beforeAll(async () => {
     await server.listen(PORT);
@@ -171,6 +184,7 @@ describe('yjs store-time access revalidation', () => {
     await server.destroy();
   });
   beforeEach(async () => {
+    log.warn.mockClear();
     state.writes.length = 0;
     state.stored.length = 0;
     state.active = new Set(['member', 'guest', 'outsider']);
@@ -313,6 +327,38 @@ describe('yjs store-time access revalidation', () => {
     expect(storedText()).toContain('beta');
     a.close();
     b.close();
+  });
+
+  it.each([
+    ['persists', 'member', ['document']],
+    ['refuses', 'revoked', []],
+  ])('%s a store whose only known writer is its last one (%s)', async (_label, userId, writes) => {
+    await storeDirectly(new Y.Doc(), userId);
+    expect(state.writes).toEqual(writes);
+  });
+
+  it('logs a state that has grown unusually large, and still stores it', async () => {
+    const doc = new Y.Doc();
+    await storeDirectly(doc, 'member');
+    expect(log.warn).not.toHaveBeenCalled();
+    doc.getText('t').insert(0, 'x'.repeat(LARGE_COLLAB_STATE_BYTES));
+    await storeDirectly(doc, 'member');
+    expect(log.warn).toHaveBeenCalledTimes(1);
+    expect(state.writes).toEqual(['document', 'document']);
+  });
+
+  it.each([
+    ['closes', MAX_COLLAB_FRAME_BYTES + 1, 1009],
+    ['reads', MAX_COLLAB_FRAME_BYTES, null],
+  ])('%s a socket that sends %i bytes before signing in', async (_label, bytes, code) => {
+    const socket = new WebSocket(`ws://127.0.0.1:${PORT}`);
+    const closed = new Promise<number>(resolve => socket.on('close', resolve));
+    await new Promise(resolve => socket.on('open', resolve));
+    socket.send(Buffer.alloc(bytes));
+    const result = await Promise.race([closed, sleep(1_500).then(() => null)]);
+    // A frame that is read is still not a valid message.
+    expect(result === 1009 ? 1009 : null).toBe(code);
+    socket.terminate();
   });
 
   it('per-message gate: a revoked user update is rejected before it reaches peers', async () => {

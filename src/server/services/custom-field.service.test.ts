@@ -367,6 +367,20 @@ describe('CustomFieldService', () => {
       teamId: TEST_TEAM.id,
     };
 
+    it('refuses more values than one bulk operation allows, before reading anything', async () => {
+      const values = Array.from({ length: 201 }, () => ({
+        definitionId: TEST_DEF.id,
+        value: null,
+      }));
+      await expect(service.setValuesForIssue(ISSUE, values)).rejects.toBeInstanceOf(
+        CustomFieldInvalidValueError,
+      );
+      expect(prisma.customFieldDefinition.findMany).not.toHaveBeenCalled();
+
+      prisma.customFieldDefinition.findMany.mockResolvedValue([TEST_DEF]);
+      await expect(service.setValuesForIssue(ISSUE, values.slice(0, 200))).resolves.toBeUndefined();
+    });
+
     it('scopes the definition lookup to the issue org and team', async () => {
       prisma.customFieldDefinition.findMany.mockResolvedValue([TEST_DEF]);
       prisma.customFieldValue.upsert.mockResolvedValue({});
@@ -433,6 +447,15 @@ describe('CustomFieldService', () => {
   });
 
   describe('validateValueForType', () => {
+    it.each(['text', 'url'] as const)('caps a %s value at the rich-text limit', type => {
+      const base = 'https://example.com/';
+      const atCap = base + 'a'.repeat(100_000 - base.length);
+      expect(() => validateValueForType(type, atCap, null)).not.toThrow();
+      expect(() => validateValueForType(type, `${atCap}a`, null)).toThrow(
+        CustomFieldInvalidValueError,
+      );
+    });
+
     it('accepts valid URL', () => {
       expect(() => validateValueForType('url', 'https://example.com', null)).not.toThrow();
     });

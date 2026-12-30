@@ -12,6 +12,8 @@ import {
   DuplicateSuggestionService,
 } from '../../services/duplicate-suggestion.service';
 import type { IssueActivityCreateInput } from '../../services/issue-activity.service';
+import { runIssueUpdateEffects } from '../../services/issue-update';
+import { type TriageDecision, triageDecisionAutomation } from '../../services/triage.service';
 import type { GraphQLContext } from '../context';
 import { mapServiceError } from '../types/errors';
 
@@ -30,8 +32,11 @@ const TRIAGE_ERROR_MAP = {
     'TriageInvalidAssigneeError',
     'TriageInvalidCycleError',
     'TriageNotRevertableError',
+    'IssueInvalidReferenceError',
+    'IssueInvalidStateError',
+    'IssueValidationError',
   ],
-  NOT_FOUND: ['TriageIssueNotFoundError'],
+  NOT_FOUND: ['TriageIssueNotFoundError', 'IssueNotFoundError'],
 } as const;
 
 /** `extensions.reason` for "someone else already decided this issue". */
@@ -55,8 +60,26 @@ function mapTriageError(err: unknown): never {
 }
 
 /**
- * Compute the IssueActivity rows that should be written for a triage
- * transition. The activity rows mirror what `issueUpdate` writes for the
+ * History, subscriptions, notifications, webhooks and automations for a
+ * committed accept / decline / mark-duplicate.
+ */
+async function finishTriageDecision(
+  ctx: GraphQLContext & { orgId: string; userId: string },
+  { changes, issue, syncActions }: TriageDecision,
+) {
+  await runIssueUpdateEffects(
+    {
+      ...ctx.services,
+      automation: triageDecisionAutomation(ctx.prisma, ctx.services, issue),
+    },
+    { actorId: ctx.userId, changes, orgId: ctx.orgId },
+  );
+  const newest = syncActions[syncActions.length - 1];
+  return { issue, lastSyncId: newest.id.toString(), success: true };
+}
+
+/**
+ * Compute the IssueActivity rows that should be written for a revert. The activity rows mirror what `issueUpdate` writes for the
  * same fields (stateId, assigneeId, etc.) so the timeline shows the
  * same shape regardless of which mutation drove the change.
  *
@@ -145,27 +168,10 @@ export const triageResolvers = {
       await requireTeamMemberNotGuest(ctx.prisma, issue.teamId, ctx.userId, ctx.orgId);
 
       try {
-        const updated = await ctx.services.triage.accept(issueId, input);
-        // Write activity rows BEFORE the SyncAction so a partial failure
-        // can't broadcast a state change with no audit trail.
-        await recordTriageSideEffects(ctx, issue, updated);
-        if (updated.assigneeId && updated.assigneeId !== issue.assigneeId) {
-          const assigneeId = updated.assigneeId;
-          void ctx.services.notification
-            .autoSubscribe(assigneeId, issueId)
-            .catch(err => logger.error({ err }, 'Failed to auto-subscribe issue assignee'));
-          void ctx.services.notification
-            .createForIssueAssignment(ctx.orgId, issueId, assigneeId, ctx.userId)
-            .catch(err => logger.error({ err }, 'Failed to create issue assignment notification'));
-        }
-        const sync = await ctx.services.sync.createSyncAction(
-          ctx.orgId,
-          'U',
-          'Issue',
-          issueId,
-          updated,
+        return await finishTriageDecision(
+          ctx,
+          await ctx.services.triage.accept(ctx.services, issueId, input),
         );
-        return { issue: updated, lastSyncId: sync.id.toString(), success: true };
       } catch (err) {
         mapTriageError(err);
       }
@@ -187,16 +193,10 @@ export const triageResolvers = {
       await requireTeamMemberNotGuest(ctx.prisma, issue.teamId, ctx.userId, ctx.orgId);
 
       try {
-        const updated = await ctx.services.triage.decline(issueId);
-        await recordTriageSideEffects(ctx, issue, updated);
-        const sync = await ctx.services.sync.createSyncAction(
-          ctx.orgId,
-          'U',
-          'Issue',
-          issueId,
-          updated,
+        return await finishTriageDecision(
+          ctx,
+          await ctx.services.triage.decline(ctx.services, issueId),
         );
-        return { issue: updated, lastSyncId: sync.id.toString(), success: true };
       } catch (err) {
         mapTriageError(err);
       }
@@ -231,33 +231,10 @@ export const triageResolvers = {
       }
 
       try {
-        const { issue: updated, relation } = await ctx.services.triage.markDuplicate(
-          issueId,
-          canonicalIssueId,
+        return await finishTriageDecision(
+          ctx,
+          await ctx.services.triage.markDuplicate(ctx.services, issueId, canonicalIssueId),
         );
-        // Activities first — see issueTriageAccept above.
-        await recordTriageSideEffects(ctx, issue, updated);
-        // Emit the new IssueRelation row (when one was created) so other
-        // clients see the duplicate link without a full bootstrap. Skip
-        // when the relation already existed — re-emitting a no-op row
-        // would just generate sync churn.
-        if (relation) {
-          await ctx.services.sync.createSyncAction(
-            ctx.orgId,
-            'I',
-            'IssueRelation',
-            relation.id,
-            relation,
-          );
-        }
-        const sync = await ctx.services.sync.createSyncAction(
-          ctx.orgId,
-          'U',
-          'Issue',
-          issueId,
-          updated,
-        );
-        return { issue: updated, lastSyncId: sync.id.toString(), success: true };
       } catch (err) {
         mapTriageError(err);
       }

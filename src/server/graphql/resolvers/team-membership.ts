@@ -1,5 +1,6 @@
 import { GraphQLError } from 'graphql';
 import { requireAuth, requireOrgNotGuest } from '../../middleware/auth';
+import { audit } from '../audit';
 import type { GraphQLContext } from '../context';
 import { requireTeamManager } from '../team-access';
 
@@ -84,6 +85,12 @@ export const teamMembershipResolvers = {
           teamMembership.id,
           teamMembership,
         );
+        audit(ctx, 'team.member_added', 'TeamMembership', teamMembership.id, {
+          isOwner: teamMembership.isOwner,
+          role: input.role ?? 'member',
+          targetUserId: input.userId,
+          teamId: input.teamId,
+        });
         return {
           lastSyncId: sync.id.toString(),
           success: true,
@@ -122,6 +129,11 @@ export const teamMembershipResolvers = {
         id,
         teamId: membership.teamId,
         userId: membership.userId,
+      });
+      audit(ctx, 'team.member_removed', 'TeamMembership', id, {
+        self: isSelf,
+        targetUserId: membership.userId,
+        teamId: membership.teamId,
       });
       return { lastSyncId: sync.id.toString(), success: true };
     },
@@ -163,6 +175,15 @@ export const teamMembershipResolvers = {
         id,
         teamMembership,
       );
+      // A reorder of one's own row changes nobody's access and is not audited.
+      if (input.role !== undefined || input.isOwner !== undefined) {
+        audit(ctx, 'team.member_role_changed', 'TeamMembership', id, {
+          ...(input.isOwner !== undefined && { isOwner: input.isOwner }),
+          ...(input.role !== undefined && { role: input.role }),
+          targetUserId: membership.userId,
+          teamId: membership.teamId,
+        });
+      }
       return { lastSyncId: sync.id.toString(), success: true, teamMembership };
     },
   },

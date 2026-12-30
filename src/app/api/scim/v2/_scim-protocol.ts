@@ -1,3 +1,5 @@
+import { MAX_SCIM_BODY_BYTES } from '@/server/lib/limits';
+import { readBodyCapped } from '@/server/lib/request-security';
 import { UUID_RE } from '@/server/lib/uuid';
 import { MAX_PROFILE_NAME_LENGTH, sanitizeProfileName } from '@/server/services/user.service';
 
@@ -61,10 +63,23 @@ export function parseEqFilter(params: URLSearchParams, attribute: string): strin
   );
 }
 
+/** A body over `MAX_SCIM_BODY_BYTES`; `withScim` answers it as a 413. */
+export class ScimPayloadTooLargeError extends Error {
+  constructor() {
+    super(`Request body exceeds ${MAX_SCIM_BODY_BYTES} bytes`);
+    this.name = 'ScimPayloadTooLargeError';
+  }
+}
+
 export async function readJsonObject(req: Request): Promise<Record<string, unknown>> {
+  // Read under a hard cap: `req.json()` buffers whatever the caller sends.
+  const raw = await readBodyCapped(req, MAX_SCIM_BODY_BYTES);
+  if (!raw) {
+    throw new ScimPayloadTooLargeError();
+  }
   let body: unknown;
   try {
-    body = await req.json();
+    body = JSON.parse(raw.toString('utf8'));
   } catch {
     throw new ScimRequestError('Invalid JSON body', 'invalidSyntax');
   }

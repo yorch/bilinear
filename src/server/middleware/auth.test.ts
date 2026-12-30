@@ -407,7 +407,9 @@ describe('extractAuthContext org membership', () => {
     });
 
     it('admits platform-admin impersonation', async () => {
-      const ctx = await sessionOrg(enforcing('member'), { impersonatorId: 'admin-1' });
+      const prisma = enforcing('member');
+      prisma.user.findUnique.mockResolvedValue({ active: true, isPlatformAdmin: true });
+      const ctx = await sessionOrg(prisma, { impersonatorId: 'admin-1' });
       expect(ctx.orgId).toBe(ORG_ID);
     });
 
@@ -449,6 +451,62 @@ describe('extractAuthContext org membership', () => {
 
     expect(ctx.orgId).toBeNull();
     expect(ctx.userId).toBe(USER_ID);
+  });
+});
+
+describe('extractAuthContext impersonation', () => {
+  const ORG_ID = '00000000-0000-0000-0000-0000000000a3';
+  const USER_ID = '00000000-0000-0000-0000-0000000000b3';
+  const ADMIN_ID = '00000000-0000-0000-0000-0000000000c3';
+
+  /** An impersonated session whose admin currently reads as `admin`. */
+  async function impersonating(admin: { active: boolean; isPlatformAdmin: boolean } | null) {
+    const prisma = createMockPrisma();
+    prisma.user.findUnique.mockImplementation(async ({ where }: { where: { id: string } }) =>
+      where.id === ADMIN_ID ? admin : { active: true },
+    );
+    prisma.organizationMember.findUnique.mockResolvedValue({
+      organization: { archivedAt: null, suspendedAt: null },
+      role: 'member',
+    });
+    const { signAccessToken } = await import('../lib/jwt');
+    const token = await signAccessToken({
+      impersonatorId: ADMIN_ID,
+      orgId: ORG_ID,
+      userId: USER_ID,
+    });
+    return { ctx: await extractAuthContext(null, token, prisma as never), prisma };
+  }
+
+  it('holds while the impersonator is an active platform admin', async () => {
+    const { ctx, prisma } = await impersonating({ active: true, isPlatformAdmin: true });
+    expect(ctx).toMatchObject({ impersonatorId: ADMIN_ID, orgId: ORG_ID, userId: USER_ID });
+    expect(prisma.user.findUnique).toHaveBeenCalledWith({
+      select: { active: true, isPlatformAdmin: true },
+      where: { id: ADMIN_ID },
+    });
+  });
+
+  it.each([
+    ['suspended', { active: false, isPlatformAdmin: true }],
+    ['demoted', { active: true, isPlatformAdmin: false }],
+    ['gone', null],
+  ])('ends entirely once the impersonator is %s', async (_what, admin) => {
+    const { ctx } = await impersonating(admin);
+    expect(ctx).toMatchObject({ impersonatorId: null, orgId: null, userId: null });
+  });
+
+  it('costs an ordinary session no extra read', async () => {
+    const prisma = createMockPrisma();
+    prisma.user.findUnique.mockResolvedValue({ active: true });
+    prisma.organizationMember.findUnique.mockResolvedValue({
+      organization: { archivedAt: null, suspendedAt: null },
+      role: 'member',
+    });
+    const { signAccessToken } = await import('../lib/jwt');
+    const token = await signAccessToken({ orgId: ORG_ID, userId: USER_ID });
+    await extractAuthContext(null, token, prisma as never);
+    expect(prisma.user.findUnique).toHaveBeenCalledTimes(1);
   });
 });
 

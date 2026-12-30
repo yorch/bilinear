@@ -6,6 +6,7 @@ import {
   provisioning,
   respondWithUser,
   SCIM_USER_SELECT,
+  stagedUserToScim,
   userToScim,
   withScim,
 } from '../_scim-auth';
@@ -27,6 +28,15 @@ import {
  * Filtering: ?filter=userName eq "email@example.com"
  * Pagination: ?startIndex=1&count=100
  */
+
+/** A member of this org, or someone its directory added or removed before. */
+async function isKnownToOrg(orgId: string, userId: string): Promise<boolean> {
+  const member = await prisma.organizationMember.findUnique({
+    select: { id: true },
+    where: { organizationId_userId: { organizationId: orgId, userId } },
+  });
+  return member !== null || (await provisioning.hasManagedUser(orgId, userId));
+}
 
 export const GET = withScim('Users', async (req, orgId) => {
   const { searchParams } = req.nextUrl;
@@ -66,6 +76,15 @@ export const POST = withScim('Users', async (req, orgId) => {
   // `active: true` admits them by id.
   if (active !== false) {
     await provisioning.addUser(orgId, user.id);
+  } else if (!(await isKnownToOrg(orgId, user.id))) {
+    // `User` is global, so the address may belong to an account in some other
+    // workspace. Answering with the stored row would let any org's SCIM token
+    // look up the name and creation date of every account in the deployment,
+    // one address at a time, without admitting anyone or leaving a trace. So
+    // the answer is built from what the directory itself sent, plus the id it
+    // needs for a later `active: true`, and the lookup is put on the record.
+    provisioning.recordStagedUser(orgId, user.id, email);
+    return NextResponse.json(stagedUserToScim(user.id, email, name), { status: 201 });
   }
   if (name) {
     await provisioning.renameUser(orgId, user.id, name);

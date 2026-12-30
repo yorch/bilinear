@@ -51,6 +51,23 @@ describe('publishing a project to the public roadmap', () => {
     expect(emit).toHaveBeenCalledTimes(1);
   });
 
+  it('audits publishing a project to the anonymous page', async () => {
+    const ctx = makeCtx('admin');
+    ctx.prisma.project.findUnique.mockResolvedValue(PROJECT);
+    ctx.prisma.project.update.mockResolvedValue({ ...PROJECT, roadmapVisible: true });
+    const log = vi.spyOn(ctx.services.auditLog, 'log').mockResolvedValue();
+    await toggle(null, { id: 'p1', visible: true }, ctx as never);
+    expect(log).toHaveBeenCalledTimes(1);
+    expect(log).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'project.roadmap_visibility_changed',
+        metadata: { visible: true },
+        resourceId: 'p1',
+        resourceType: 'Project',
+      }),
+    );
+  });
+
   it('is NOT_FOUND to an admin for a project behind a private team they are outside of', async () => {
     const ctx = makeCtx('admin');
     ctx.prisma.team.findMany.mockResolvedValue([

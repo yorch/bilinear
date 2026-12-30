@@ -155,6 +155,8 @@ export async function restoreUnsavedText(now = new Date()): Promise<number> {
     }
     if (failed === 0) {
       checkedUntil = until.toISOString();
+      // Not worth a log line: a later pass starts from an older mark and only
+      // checks some rows again.
       await redis.set(CHECKED_UNTIL_KEY, checkedUntil).catch(() => {});
     }
     if (restored > 0) {

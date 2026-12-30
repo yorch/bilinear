@@ -399,10 +399,9 @@ export const initiativeResolvers = {
         });
       }
 
-      const update = await ctx.services.initiative.createInitiativeUpdate({
-        ...input,
-        userId: ctx.userId,
-      });
+      const update = await ctx.services.initiative
+        .createInitiativeUpdate({ ...input, userId: ctx.userId })
+        .catch(err => mapServiceError(err, INITIATIVE_ERROR_MAP));
       const sync = await ctx.services.sync.createSyncAction(
         ctx.orgId,
         'I',
@@ -488,7 +487,9 @@ export const initiativeResolvers = {
         });
       }
 
-      const update = await ctx.services.initiative.updateInitiativeUpdate(id, input);
+      const update = await ctx.services.initiative
+        .updateInitiativeUpdate(id, input)
+        .catch(err => mapServiceError(err, INITIATIVE_ERROR_MAP));
       const sync = await ctx.services.sync.createSyncAction(
         ctx.orgId,
         'U',

@@ -1,5 +1,6 @@
 import { GraphQLError } from 'graphql';
 import { requireAuth, requireOrgAdmin } from '../../middleware/auth';
+import { audit } from '../audit';
 import type { GraphQLContext } from '../context';
 import { mapServiceError } from '../types/errors';
 
@@ -8,6 +9,7 @@ export const slackResolvers = {
     slackDisconnect: async (_parent: unknown, _args: unknown, ctx: GraphQLContext) => {
       requireOrgAdmin(ctx);
       await ctx.services.slack.disconnect(ctx.orgId);
+      audit(ctx, 'slack.disconnected', 'SlackIntegration', ctx.orgId);
       return { success: true };
     },
 
@@ -27,6 +29,9 @@ export const slackResolvers = {
       }
       try {
         const integration = await ctx.services.slack.setDefaultTeam(ctx.orgId, teamId ?? null);
+        audit(ctx, 'slack.default_team_changed', 'SlackIntegration', ctx.orgId, {
+          teamId: teamId ?? null,
+        });
         return { integration, success: true };
       } catch (err) {
         mapServiceError(err, { NOT_FOUND: ['SlackIntegrationNotFoundError'] });

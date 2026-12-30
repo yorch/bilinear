@@ -3,7 +3,12 @@ import type { Webhook } from '../../../generated/prisma';
 import { DEFAULT_LIST_LIMIT, MAX_LIST_LIMIT } from '../../lib/limits';
 import { childLogger } from '../../lib/logger';
 import { clampLimit } from '../../lib/pagination';
-import { isOrgAdmin, refuseImpersonation, requireOrgAdmin } from '../../middleware/auth';
+import {
+  isOrgAdmin,
+  refuseImpersonation,
+  requireOrgAdmin,
+  requireSessionAuth,
+} from '../../middleware/auth';
 import { checkFixedWindow } from '../../middleware/rate-limit';
 import type { AuditAction } from '../../services/audit-log.service';
 import {
@@ -104,6 +109,7 @@ export const webhookResolvers = {
     ) => {
       requireOrgAdmin(ctx);
       refuseImpersonation(ctx);
+      // No requireSessionAuth: API keys managing webhooks is a deliberate, owner-approved exception.
       try {
         const webhook = await ctx.services.webhook.create(ctx.orgId, ctx.userId, input);
         auditWebhook(ctx, 'webhook.created', webhook, { events: webhook.events });
@@ -154,6 +160,9 @@ export const webhookResolvers = {
 
     webhookRotateSecret: async (_parent: unknown, { id }: { id: string }, ctx: GraphQLContext) => {
       requireOrgAdmin(ctx);
+      refuseImpersonation(ctx);
+      // The new secret is returned in the response; an API key must not mint one.
+      requireSessionAuth(ctx);
       try {
         const webhook = await ctx.services.webhook.rotateSecret(ctx.orgId, id);
         auditWebhook(ctx, 'webhook.secret_rotated', webhook);
@@ -202,6 +211,8 @@ export const webhookResolvers = {
       ctx: GraphQLContext,
     ) => {
       requireOrgAdmin(ctx);
+      refuseImpersonation(ctx);
+      // No requireSessionAuth: API keys managing webhooks is a deliberate, owner-approved exception.
       try {
         const webhook = await ctx.services.webhook.update(ctx.orgId, id, input);
         auditWebhook(ctx, 'webhook.updated', webhook, {

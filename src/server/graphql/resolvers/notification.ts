@@ -7,6 +7,7 @@ import { requireAuth, requireIssueAccessNotGuestOrOwn } from '../../middleware/a
 import type { GraphQLContext } from '../context';
 import { getRequestVisibility } from '../request-visibility';
 import { requireIssueReader } from '../team-access';
+import { mapServiceError } from '../types/errors';
 
 /** Shared tail of the single-row notification mutations: SyncAction + NOT_FOUND remap. */
 async function runOwnedNotificationMutation(
@@ -249,16 +250,29 @@ export const notificationResolvers = {
 
     notifications: async (
       _parent: unknown,
-      { limit, before, snoozed }: { limit?: number; before?: string; snoozed?: boolean },
+      {
+        limit,
+        before,
+        beforeCursor,
+        snoozed,
+      }: { limit?: number; before?: string; beforeCursor?: string; snoozed?: boolean },
       ctx: GraphQLContext,
     ) => {
       requireAuth(ctx);
-      return ctx.services.notification.findByUserId(
-        ctx.userId,
-        ctx.orgId,
-        clampLimit(limit, MAX_LIST_LIMIT, DEFAULT_LIST_LIMIT),
-        { before: before ? new Date(before) : undefined, snoozed: snoozed ?? false },
-      );
+      try {
+        return await ctx.services.notification.findByUserId(
+          ctx.userId,
+          ctx.orgId,
+          clampLimit(limit, MAX_LIST_LIMIT, DEFAULT_LIST_LIMIT),
+          {
+            before: before ? new Date(before) : undefined,
+            beforeCursor,
+            snoozed: snoozed ?? false,
+          },
+        );
+      } catch (err) {
+        mapServiceError(err, { BAD_USER_INPUT: ['InvalidCursorError'] });
+      }
     },
     notificationUnreadCount: async (_parent: unknown, _args: unknown, ctx: GraphQLContext) => {
       requireAuth(ctx);

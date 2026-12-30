@@ -310,6 +310,14 @@ describe('CommentService', () => {
       );
     });
 
+    it('refuses an emoji over the length cap as a validation error, before any read', async () => {
+      await expect(
+        service.addReaction(TEST_COMMENT.id, TEST_USER.id, 'x'.repeat(33)),
+      ).rejects.toBeInstanceOf(CommentValidationError);
+      expect(prisma.comment.findUnique).not.toHaveBeenCalled();
+      expect(prisma.commentReaction.upsert).not.toHaveBeenCalled();
+    });
+
     it('throws when reacting to a missing comment', async () => {
       prisma.comment.findUnique.mockResolvedValue(null);
 

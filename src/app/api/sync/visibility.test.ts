@@ -90,6 +90,25 @@ describe('GET /api/sync/bootstrap', () => {
     }
   });
 
+  it.each([
+    ['a hidden team', [], 't-secret'],
+    ['a team they are a guest of', ['t-guest'], 't-guest'],
+  ])('requires both ends of a relation to be visible (%s)', async (_label, guestOf, teamId) => {
+    prisma.teamMemberRole.findMany.mockResolvedValue(
+      guestOf.map(id => ({
+        team: { organizationId: 'org-1' },
+        teamId: id,
+        userId: 'ana',
+      })) as never,
+    );
+    await bootstrap(request('/api/sync/bootstrap'));
+    const [[{ where }]] = prisma.issueRelation.findMany.mock.calls as unknown as [
+      [{ where: { issue: unknown; relatedIssue?: unknown } }],
+    ];
+    expect(JSON.stringify(where.issue)).toContain(teamId);
+    expect(JSON.stringify(where.relatedIssue ?? null)).toContain(teamId);
+  });
+
   it('names each line after a model the client knows how to load', async () => {
     everyModelReturns([
       { id: 'x', previousIdentifiers: [], updates: [{ createdAt: new Date(), id: 'pu' }] },

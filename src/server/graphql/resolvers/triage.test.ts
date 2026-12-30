@@ -2,6 +2,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createMockContext, type MockGraphQLContext } from '../../../test/context-mock';
 import { TEST_ISSUE, TEST_ORG, TEST_TEAM, TEST_USER } from '../../../test/fixtures';
 import { checkFixedWindow } from '../../middleware/rate-limit';
+import { AutomationService } from '../../services/automation.service';
+import { updateEffectsIdle } from '../../services/issue-update';
 import { TriageNotInQueueError } from '../../services/triage.service';
 import { DUPLICATE_SUGGESTION_RATE_LIMIT, triageResolvers } from './triage';
 
@@ -51,34 +53,56 @@ describe('triageResolvers', () => {
     });
   });
 
-  describe('issueTriageAccept', () => {
-    const accept = (assigneeId: string | null) => {
-      vi.spyOn(ctx.services.triage, 'accept').mockResolvedValue({ ...ISSUE, assigneeId } as never);
-      return triageResolvers.Mutation.issueTriageAccept(
-        {},
-        { input: { assigneeId, stateId: 's' }, issueId: ISSUE.id },
-        ctx as never,
-      );
-    };
+  describe.each([
+    ['issueTriageAccept', 'accept', { input: { stateId: 's' }, issueId: ISSUE.id }],
+    ['issueTriageDecline', 'decline', { issueId: ISSUE.id }],
+    ['issueTriageMarkDuplicate', 'markDuplicate', { canonicalIssueId: 'c', issueId: ISSUE.id }],
+  ] as const)('%s runs the ordinary issue-update effects', (mutation, method, args) => {
+    it('fires automations, notifications, history and one webhook', async () => {
+      const before = { ...ISSUE, assigneeId: null, labelAssignments: [], stateId: 'triage' };
+      const after = { ...before, assigneeId: 'new-assignee', stateId: 'done' };
+      vi.spyOn(ctx.services.triage, method as 'decline').mockResolvedValue({
+        changes: [{ after, before }],
+        issue: after,
+        syncActions: [{ id: BigInt(7) }],
+      } as never);
+      const automation = vi
+        .spyOn(AutomationService.prototype, 'evaluateForIssues')
+        .mockResolvedValue(undefined as never);
+      const status = vi
+        .spyOn(ctx.services.notification, 'createForStatusChanges')
+        .mockResolvedValue(undefined as never);
+      vi.spyOn(ctx.services.notification, 'autoSubscribeMany').mockResolvedValue(undefined);
+      const assigned = vi
+        .spyOn(ctx.services.notification, 'createForIssueAssignments')
+        .mockResolvedValue(undefined as never);
+      const activity = vi
+        .spyOn(ctx.services.issueActivity, 'createMany')
+        .mockResolvedValue(undefined as never);
 
-    it('subscribes and notifies someone assigned while accepting', async () => {
-      const notify = vi
-        .spyOn(ctx.services.notification, 'createForIssueAssignment')
-        .mockResolvedValue(null);
-      const subscribe = vi
-        .spyOn(ctx.services.notification, 'autoSubscribe')
-        .mockResolvedValue(undefined);
+      const dispatchEvents = vi.spyOn(ctx.services.webhook, 'dispatchEvents');
+      const dispatchEvent = vi.spyOn(ctx.services.webhook, 'dispatchEvent');
 
-      await accept('new-assignee');
+      const run = triageResolvers.Mutation[mutation] as (
+        ...a: unknown[]
+      ) => Promise<{ lastSyncId: string }>;
+      const out = await run({}, args, ctx);
+      await updateEffectsIdle();
 
-      expect(notify).toHaveBeenCalledWith(TEST_ORG.id, ISSUE.id, 'new-assignee', TEST_USER.id);
-      expect(subscribe).toHaveBeenCalledWith('new-assignee', ISSUE.id);
-    });
-
-    it('stays quiet when the assignee did not change', async () => {
-      const notify = vi.spyOn(ctx.services.notification, 'createForIssueAssignment');
-      await accept(ISSUE.assigneeId);
-      expect(notify).not.toHaveBeenCalled();
+      expect(out.lastSyncId).toBe('7');
+      expect(automation.mock.calls[0][1].map(t => t.type)).toEqual([
+        'issue_state_changed',
+        'issue_assignee_changed',
+      ]);
+      // The undo-aware engine, not the ordinary one: see triageDecisionAutomation.
+      expect(automation.mock.contexts[0]).not.toBe(ctx.services.automation);
+      expect(status).toHaveBeenCalledWith(TEST_ORG.id, TEST_USER.id, [
+        { issue: after, newStatus: 'done', oldStatus: 'triage' },
+      ]);
+      expect(assigned).toHaveBeenCalled();
+      expect(activity).toHaveBeenCalledTimes(1);
+      expect(dispatchEvents).toHaveBeenCalledTimes(1);
+      expect(dispatchEvent).not.toHaveBeenCalled();
     });
   });
 

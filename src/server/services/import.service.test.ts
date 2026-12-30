@@ -2,7 +2,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createStubConfig } from '../../test/config-mock';
 import { TEST_ORG, TEST_TEAM, TEST_USER } from '../../test/fixtures';
 import { createMockPrisma, type MockPrismaClient } from '../../test/prisma-mock';
-import { ImportService, MAX_EXPORT_ROWS, MAX_IMPORT_ROWS, parseCsv } from './import.service';
+import {
+  descriptionCellToHtml,
+  ImportService,
+  MAX_EXPORT_ROWS,
+  MAX_IMPORT_ROWS,
+  parseCsv,
+} from './import.service';
 import { IssueValidationError } from './issue.service';
 
 describe('parseCsv', () => {
@@ -31,6 +37,60 @@ describe('parseCsv', () => {
   it('ignores trailing blank lines and CRLF', () => {
     const { rows } = parseCsv('Title\r\nA\r\n\r\n');
     expect(rows).toEqual([['A']]);
+  });
+});
+
+describe('quotes inside unquoted fields', () => {
+  it('keeps a mid-field quote as text instead of swallowing the rows below', () => {
+    const { rows, unterminated } = parseCsv('Title,Desc\nBuy 5" screws,desc\nNext,ok');
+    expect(unterminated).toBe(false);
+    expect(rows).toEqual([
+      ['Buy 5" screws', 'desc'],
+      ['Next', 'ok'],
+    ]);
+  });
+
+  it('does not let a stray quote in the header hide the delimiter', () => {
+    const { headers } = parseCsv('Size 5";Title;Status\na;b;c');
+    expect(headers).toEqual(['Size 5"', 'Title', 'Status']);
+  });
+});
+
+describe('descriptionCellToHtml', () => {
+  it('escapes plain text and keeps its line structure', () => {
+    expect(descriptionCellToHtml('Use Map<string> & co\nsecond\n\nnew para')).toBe(
+      '<p>Use Map&lt;string&gt; &amp; co<br>second</p><p>new para</p>',
+    );
+  });
+
+  it('keeps stored editor HTML as it is', () => {
+    const html = '<p>Hello <strong>there</strong></p><ul><li><p>x</p></li></ul>';
+    expect(descriptionCellToHtml(html)).toBe(html);
+  });
+
+  it('treats text that only mentions a tag as text', () => {
+    expect(descriptionCellToHtml('<p> tags are broken')).toBe('<p>&lt;p&gt; tags are broken</p>');
+  });
+
+  it('round-trips an exported description through a CSV import', async () => {
+    const stored = '<h2>Steps</h2><p>a, "b"</p>';
+    const prisma = createMockPrisma();
+    const issueService = { create: vi.fn().mockResolvedValue({ id: 'i' }) };
+    const svc = new ImportService(prisma as never, issueService as never);
+    const quote = (v: string) => `"${v.replaceAll('"', '""')}"`;
+
+    await svc.importIssues(
+      TEST_ORG.id,
+      TEST_USER.id,
+      TEST_TEAM.id,
+      `Title,Description\nOne,${quote(stored)}\nTwo,${quote('if a<b\nstop')}`,
+      { description: 'Description', title: 'Title' },
+    );
+
+    expect(issueService.create.mock.calls.map(c => c[2].description)).toEqual([
+      stored,
+      '<p>if a&lt;b<br>stop</p>',
+    ]);
   });
 });
 

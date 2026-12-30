@@ -2,6 +2,7 @@ import { GraphQLError } from 'graphql';
 import type { Issue } from '../../../generated/prisma';
 import { toDateOnly } from '../../lib/date-only';
 import { isIssueVisible, isProjectVisible } from '../../lib/entity-visibility';
+import { MAX_BULK_OPERATION } from '../../lib/limits';
 import { childLogger } from '../../lib/logger';
 import { mentionedUserIdsFromHtml } from '../../lib/rich-text';
 import { UUID_RE } from '../../lib/uuid';
@@ -342,11 +343,8 @@ export const issueResolvers = {
       await requireIssueAccessNotGuestOrOwn(ctx.prisma, existing, ctx.userId, ctx.orgId);
 
       let reactionSync: Awaited<ReturnType<typeof ctx.services.sync.recordSyncAction>> | undefined;
-      const reaction = await ctx.services.issue.addReaction(
-        issueId,
-        ctx.userId,
-        emoji,
-        async (tx, created) => {
+      const reaction = await ctx.services.issue
+        .addReaction(issueId, ctx.userId, emoji, async (tx, created) => {
           reactionSync = await ctx.services.sync.recordSyncAction(
             tx,
             ctx.orgId,
@@ -355,8 +353,11 @@ export const issueResolvers = {
             created.id,
             created,
           );
-        },
-      );
+        })
+        .catch(err => {
+          // An over-long emoji is the caller's mistake, not an internal error.
+          throw toIssueInputGraphQLError(err) ?? err;
+        });
       if (reactionSync) {
         ctx.services.sync.publish(reactionSync);
       }
@@ -460,6 +461,14 @@ export const issueResolvers = {
           lastSyncId: await ctx.services.sync.getLastSyncId(ctx.orgId),
           success: true,
         };
+      }
+
+      // Before any read: the service enforces the same cap, but only after the
+      // pre-flight below has already loaded every row the caller listed.
+      if (ids.length > MAX_BULK_OPERATION) {
+        throw new GraphQLError(new IssueBulkLimitExceededError().message, {
+          extensions: { code: 'BAD_USER_INPUT' },
+        });
       }
 
       // Pre-flight: every issue must belong to this org, and the caller

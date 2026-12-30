@@ -3,7 +3,12 @@ import { GraphQLError } from 'graphql';
 import type { Issue } from '../../../generated/prisma';
 import { getIntegrationAvailability } from '../../lib/integration-availability';
 import { childLogger } from '../../lib/logger';
-import { requireAuth, requireOrgAdmin } from '../../middleware/auth';
+import {
+  refuseImpersonation,
+  requireAuth,
+  requireOrgAdmin,
+  requireSessionAuth,
+} from '../../middleware/auth';
 import type { AuditAction } from '../../services/audit-log.service';
 import { GitHubIntegrationNotFoundError } from '../../services/github.service';
 import type { GraphQLContext } from '../context';
@@ -50,6 +55,7 @@ export const githubResolvers = {
       requireOrgAdmin(ctx);
       try {
         await ctx.services.github.disconnect(ctx.orgId);
+        auditGithub(ctx, 'github.disconnected', ctx.orgId);
         return { success: true };
       } catch (err) {
         mapServiceError(err, GITHUB_ERROR_MAP);
@@ -58,6 +64,8 @@ export const githubResolvers = {
 
     githubRevealWebhookSecret: async (_parent: unknown, _args: unknown, ctx: GraphQLContext) => {
       requireOrgAdmin(ctx);
+      refuseImpersonation(ctx);
+      requireSessionAuth(ctx);
       try {
         const integration = await ctx.services.github.findByOrg(ctx.orgId);
         if (!integration) {
@@ -76,6 +84,8 @@ export const githubResolvers = {
       ctx: GraphQLContext,
     ) => {
       requireOrgAdmin(ctx);
+      refuseImpersonation(ctx);
+      requireSessionAuth(ctx);
       const supplied = newSecret?.trim();
       if (newSecret != null && (!supplied || supplied.length < 16)) {
         throw new GraphQLError('Webhook secret must be at least 16 characters', {

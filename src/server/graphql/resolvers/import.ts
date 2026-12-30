@@ -251,6 +251,10 @@ export const importResolvers = {
       // bar.
       requireOrgRole(ctx, ['owner', 'admin']);
       const data = await ctx.services.import.exportData(ctx.orgId, teamId ?? undefined);
+      // A whole-workspace dump is a security-relevant read, and as a Query it
+      // is not covered by the impersonation audit plugin: record who pulled it
+      // and at what scope (never the content).
+      audit(ctx, 'organization.exported', 'Organization', ctx.orgId, { teamId: teamId ?? null });
       return JSON.stringify(data);
     },
   },

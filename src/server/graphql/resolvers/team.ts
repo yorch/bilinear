@@ -8,6 +8,7 @@ import type {
   TeamUpdateInput,
   TeamUpdateResult,
 } from '../../services/team.service';
+import { audit } from '../audit';
 import type { GraphQLContext } from '../context';
 import { syncProjectsOfTeam } from '../project-sync';
 import { canSeeTeam, requireTeamManager, requireTeamReader } from '../team-access';
@@ -199,6 +200,18 @@ export const teamResolvers = {
       if (team.private !== existing.private) {
         sync = await syncProjectsOfTeam(ctx, ctx.orgId, id, sync);
       }
+
+      // Which settings were sent, and the visibility flip spelled out: making a
+      // private team public (or the reverse) changes who can read its issues.
+      audit(ctx, 'team.updated', 'Team', id, {
+        changed: Object.keys(input).filter(
+          k => (input as Record<string, unknown>)[k] !== undefined,
+        ),
+        ...(team.private !== existing.private && {
+          previousPrivate: existing.private,
+          private: team.private,
+        }),
+      });
 
       // Turning cycles on (or re-tuning their length while they're on) is
       // what makes upcoming cycles exist at all — nothing else ever calls

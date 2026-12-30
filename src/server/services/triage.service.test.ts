@@ -1,16 +1,20 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_WORKFLOW_STATES, TEST_ISSUE, TEST_TEAM } from '../../test/fixtures';
 import { createMockPrisma, type MockPrismaClient } from '../../test/prisma-mock';
+import { updateEffectsIdle } from './issue-update';
 import {
   TRIAGE_REVERT_WINDOW_MS,
   TriageCrossOrgError,
   TriageDuplicateSelfError,
+  TriageInvalidAssigneeError,
+  TriageInvalidTargetStateError,
   TriageIssueNotFoundError,
   TriageNotEnabledError,
   TriageNotInQueueError,
   TriageNotRevertableError,
   TriageService,
   TriageSnoozeInvalidDateError,
+  triageDecisionAutomation,
 } from './triage.service';
 
 const TRIAGE_STATE = {
@@ -60,56 +64,127 @@ describe('TriageService', () => {
     });
   });
 
+  /**
+   * The issue update path, run the way `IssueService.update` runs it: the CAS
+   * hook on the locked row first, then the write, then the transaction hook.
+   */
+  function fakeDeps(locked: Record<string, unknown> = TRIAGE_ISSUE) {
+    let id = 0;
+    const recordSyncAction = vi.fn(async (..._args: unknown[]) => ({ id: BigInt(++id) }));
+    const publish = vi.fn();
+    const update = vi.fn(
+      async (
+        issueId: string,
+        input: object,
+        txHook: (tx: unknown, written: object) => Promise<void>,
+        opts: { authorize: (current: unknown) => Promise<void> },
+      ) => {
+        await opts.authorize(locked);
+        const issue = { ...locked, ...input, id: issueId };
+        await txHook(prisma, { cascaded: [], issue });
+        return { changes: [{ after: issue, before: locked }], issue };
+      },
+    );
+    prisma.issue.update.mockImplementation(async ({ data }: { data: object }) => ({ ...data }));
+    return {
+      deps: { issue: { update }, sync: { publish, recordSyncAction } } as never,
+      publish,
+      recordSyncAction,
+      update,
+    };
+  }
+
+  const pinned = () => prisma.issue.update.mock.calls[0][0].data;
+
+  function armStates(target: object) {
+    prisma.workflowState.findFirst
+      .mockResolvedValueOnce({ id: TRIAGE_STATE.id })
+      .mockResolvedValueOnce(target);
+  }
+
   describe('accept', () => {
-    it('moves an issue out of triage and stamps triagedAt', async () => {
+    beforeEach(() => {
       prisma.issue.findUnique.mockResolvedValue(TRIAGE_ISSUE);
-      // 1: triage state lookup, 2: target state same-team check
-      prisma.workflowState.findFirst
-        .mockResolvedValueOnce({ id: TRIAGE_STATE.id })
-        .mockResolvedValueOnce({ id: 'target-state', teamId: TRIAGE_ISSUE.teamId });
-      prisma.issue.updateMany.mockResolvedValue({ count: 1 });
-      prisma.issue.findUnique
-        .mockResolvedValueOnce(TRIAGE_ISSUE)
-        .mockResolvedValueOnce({ ...TRIAGE_ISSUE, stateId: 'target-state' });
+    });
 
-      await service.accept(TRIAGE_ISSUE.id, { stateId: 'target-state' });
+    const target = { id: 'target-state', teamId: TRIAGE_ISSUE.teamId, type: 'backlog' };
 
-      expect(prisma.issue.updateMany).toHaveBeenCalledWith({
-        data: expect.objectContaining({
-          stateId: 'target-state',
-          triagedAt: expect.any(Date),
-        }),
-        where: { id: TRIAGE_ISSUE.id, stateId: TRIAGE_STATE.id },
+    it('moves the issue through the issue update path and stamps triagedAt', async () => {
+      armStates(target);
+      const { deps, publish, update } = fakeDeps();
+
+      const out = await service.accept(deps, TRIAGE_ISSUE.id, {
+        priority: 2,
+        stateId: 'target-state',
       });
+
+      expect(update.mock.calls[0][1]).toEqual({ priority: 2, stateId: 'target-state' });
+      expect(out.issue.triagedAt).toBeInstanceOf(Date);
+      expect(out.changes[0].after.triagedAt).toBe(out.issue.triagedAt);
+      expect(publish).toHaveBeenCalledTimes(1);
+    });
+
+    it('accepts an assignee who is an org member but not on the team', async () => {
+      armStates(target);
+      prisma.organizationMember.findUnique.mockResolvedValue({ userId: 'colleague' });
+      prisma.teamMembership.findUnique.mockResolvedValue(null);
+      const { deps, update } = fakeDeps();
+
+      await service.accept(deps, TRIAGE_ISSUE.id, {
+        assigneeId: 'colleague',
+        stateId: 'target-state',
+      });
+
+      expect(update.mock.calls[0][1]).toMatchObject({ assigneeId: 'colleague' });
+    });
+
+    it('rejects an assignee outside the organization', async () => {
+      armStates(target);
+      prisma.organizationMember.findUnique.mockResolvedValue(null);
+      const { deps, update } = fakeDeps();
+
+      await expect(
+        service.accept(deps, TRIAGE_ISSUE.id, {
+          assigneeId: 'outsider',
+          stateId: 'target-state',
+        }),
+      ).rejects.toThrow(TriageInvalidAssigneeError);
+      expect(update).not.toHaveBeenCalled();
+    });
+
+    it('rejects a triage-type target state', async () => {
+      armStates({ ...target, type: 'triage' });
+      const { deps, update } = fakeDeps();
+
+      await expect(
+        service.accept(deps, TRIAGE_ISSUE.id, { stateId: 'target-state' }),
+      ).rejects.toThrow(TriageInvalidTargetStateError);
+      expect(update).not.toHaveBeenCalled();
     });
 
     it('throws TriageNotInQueueError when issue is not in triage state', async () => {
       prisma.issue.findUnique.mockResolvedValue({ ...TEST_ISSUE });
       prisma.workflowState.findFirst.mockResolvedValue({ id: TRIAGE_STATE.id });
 
-      await expect(service.accept(TEST_ISSUE.id, { stateId: 'target-state' })).rejects.toThrow(
-        TriageNotInQueueError,
-      );
+      await expect(
+        service.accept(fakeDeps().deps, TEST_ISSUE.id, { stateId: 'target-state' }),
+      ).rejects.toThrow(TriageNotInQueueError);
     });
 
     it('throws TriageNotEnabledError when team has no triage state', async () => {
-      prisma.issue.findUnique.mockResolvedValue(TRIAGE_ISSUE);
       prisma.workflowState.findFirst.mockResolvedValue(null);
 
-      await expect(service.accept(TRIAGE_ISSUE.id, { stateId: 'target-state' })).rejects.toThrow(
-        TriageNotEnabledError,
-      );
+      await expect(
+        service.accept(fakeDeps().deps, TRIAGE_ISSUE.id, { stateId: 'target-state' }),
+      ).rejects.toThrow(TriageNotEnabledError);
     });
 
     it('rejects target stateId from a different team', async () => {
-      prisma.issue.findUnique.mockResolvedValue(TRIAGE_ISSUE);
-      prisma.workflowState.findFirst
-        .mockResolvedValueOnce({ id: TRIAGE_STATE.id })
-        .mockResolvedValueOnce({ id: 'foreign-state', teamId: 'other-team-id' });
+      armStates({ id: 'foreign-state', teamId: 'other-team-id' });
 
-      await expect(service.accept(TRIAGE_ISSUE.id, { stateId: 'foreign-state' })).rejects.toThrow(
-        /same team/,
-      );
+      await expect(
+        service.accept(fakeDeps().deps, TRIAGE_ISSUE.id, { stateId: 'foreign-state' }),
+      ).rejects.toThrow(/same team/);
     });
 
     it.each([
@@ -118,107 +193,73 @@ describe('TriageService', () => {
       ['canceled', 'canceledAt'],
       ['backlog', null],
     ] as const)('accepting into a %s state stamps %s and nothing else', async (type, stamped) => {
-      prisma.issue.findUnique.mockResolvedValue({ ...TRIAGE_ISSUE, startedAt: null });
-      prisma.workflowState.findFirst
-        .mockResolvedValueOnce({ id: TRIAGE_STATE.id })
-        .mockResolvedValueOnce({ id: 'target-state', teamId: TRIAGE_ISSUE.teamId, type });
-      prisma.issue.updateMany.mockResolvedValue({ count: 1 });
+      const stale = { ...TRIAGE_ISSUE, canceledAt: null, completedAt: null, startedAt: null };
+      prisma.issue.findUnique.mockResolvedValue(stale);
+      armStates({ ...target, type });
 
-      await service.accept(TRIAGE_ISSUE.id, { stateId: 'target-state' });
+      await service.accept(fakeDeps(stale).deps, TRIAGE_ISSUE.id, { stateId: 'target-state' });
 
-      const { data } = prisma.issue.updateMany.mock.calls[0][0];
       for (const field of ['startedAt', 'completedAt', 'canceledAt']) {
-        expect(data[field]).toEqual(field === stamped ? data.triagedAt : null);
+        expect(pinned()[field]).toEqual(field === stamped ? pinned().triagedAt : null);
       }
-    });
-
-    it('clears stale canceledAt when re-accepting a re-routed issue', async () => {
-      // Scenario: issue was previously declined (canceledAt set), someone
-      // manually moved its stateId back to triage, now we accept again.
-      // The CAS update should reset canceledAt to null.
-      const previouslyCancelled = {
-        ...TRIAGE_ISSUE,
-        canceledAt: new Date('2026-01-01'),
-      };
-      prisma.issue.findUnique.mockResolvedValue(previouslyCancelled);
-      prisma.workflowState.findFirst
-        .mockResolvedValueOnce({ id: TRIAGE_STATE.id })
-        .mockResolvedValueOnce({ id: 'target-state', teamId: TRIAGE_ISSUE.teamId });
-      prisma.issue.updateMany.mockResolvedValue({ count: 1 });
-      prisma.issue.findUnique.mockResolvedValueOnce(previouslyCancelled).mockResolvedValueOnce({
-        ...previouslyCancelled,
-        canceledAt: null,
-        stateId: 'target-state',
-      });
-
-      await service.accept(TRIAGE_ISSUE.id, { stateId: 'target-state' });
-
-      expect(prisma.issue.updateMany).toHaveBeenCalledWith({
-        data: expect.objectContaining({
-          canceledAt: null,
-          stateId: 'target-state',
-          triagedAt: expect.any(Date),
-        }),
-        where: { id: TRIAGE_ISSUE.id, stateId: TRIAGE_STATE.id },
-      });
     });
   });
 
   describe('decline', () => {
-    it('cancels the issue with canceledAt and triagedAt', async () => {
-      prisma.issue.findUnique
-        .mockResolvedValueOnce(TRIAGE_ISSUE)
-        .mockResolvedValueOnce({ ...TRIAGE_ISSUE, stateId: CANCELED_STATE.id });
-      prisma.workflowState.findFirst
-        .mockResolvedValueOnce({ id: TRIAGE_STATE.id })
-        .mockResolvedValueOnce({ id: CANCELED_STATE.id });
-      prisma.issue.updateMany.mockResolvedValue({ count: 1 });
+    beforeEach(() => {
+      prisma.issue.findUnique.mockResolvedValue(TRIAGE_ISSUE);
+      armStates({ id: CANCELED_STATE.id });
+    });
 
-      await service.decline(TRIAGE_ISSUE.id);
+    it('cancels through the update path, without the auto-close cascade', async () => {
+      const { deps, recordSyncAction, update } = fakeDeps();
 
-      expect(prisma.issue.updateMany).toHaveBeenCalledWith({
-        data: expect.objectContaining({
-          canceledAt: expect.any(Date),
-          stateId: CANCELED_STATE.id,
-          triagedAt: expect.any(Date),
-        }),
-        where: { id: TRIAGE_ISSUE.id, stateId: TRIAGE_STATE.id },
-      });
+      await service.decline(deps, TRIAGE_ISSUE.id);
+
+      expect(update.mock.calls[0][1]).toEqual({ stateId: CANCELED_STATE.id });
+      expect(update.mock.calls[0][3]).toMatchObject({ cascade: false });
+      expect(recordSyncAction.mock.calls.map(c => c[4])).toEqual([TRIAGE_ISSUE.id]);
+      expect(pinned().canceledAt).toBeInstanceOf(Date);
     });
 
     it('stamps updatedAt equal to triagedAt so revert can detect later edits', async () => {
-      prisma.issue.findUnique
-        .mockResolvedValueOnce(TRIAGE_ISSUE)
-        .mockResolvedValueOnce({ ...TRIAGE_ISSUE, stateId: CANCELED_STATE.id });
-      prisma.workflowState.findFirst
-        .mockResolvedValueOnce({ id: TRIAGE_STATE.id })
-        .mockResolvedValueOnce({ id: CANCELED_STATE.id });
-      prisma.issue.updateMany.mockResolvedValue({ count: 1 });
+      await service.decline(fakeDeps().deps, TRIAGE_ISSUE.id);
 
-      await service.decline(TRIAGE_ISSUE.id);
-
-      const data = prisma.issue.updateMany.mock.calls[0][0].data;
-      expect(data.updatedAt).toBeInstanceOf(Date);
-      expect(data.updatedAt).toBe(data.triagedAt);
+      expect(pinned().updatedAt).toBeInstanceOf(Date);
+      expect(pinned().updatedAt).toBe(pinned().triagedAt);
     });
 
-    it('throws TriageNotInQueueError when issue raced out of triage', async () => {
-      prisma.issue.findUnique.mockResolvedValue(TRIAGE_ISSUE);
-      prisma.workflowState.findFirst
-        .mockResolvedValueOnce({ id: TRIAGE_STATE.id })
-        .mockResolvedValueOnce({ id: CANCELED_STATE.id });
-      // CAS returns 0 — the row was moved out of triage between findUnique and updateMany.
-      prisma.issue.updateMany.mockResolvedValue({ count: 0 });
+    it('throws TriageNotInQueueError when the locked row already left triage', async () => {
+      const { deps, publish } = fakeDeps({ ...TRIAGE_ISSUE, stateId: 'elsewhere' });
 
-      await expect(service.decline(TRIAGE_ISSUE.id)).rejects.toThrow(TriageNotInQueueError);
+      await expect(service.decline(deps, TRIAGE_ISSUE.id)).rejects.toThrow(TriageNotInQueueError);
+      expect(prisma.issue.update).not.toHaveBeenCalled();
+      expect(publish).not.toHaveBeenCalled();
     });
   });
 
   describe('markDuplicate', () => {
+    it('records the new relation and the issue in the same transaction', async () => {
+      const canonical = { ...TEST_ISSUE, id: 'canonical-id' };
+      prisma.issue.findUnique.mockResolvedValueOnce(TRIAGE_ISSUE).mockResolvedValueOnce(canonical);
+      armStates({ id: CANCELED_STATE.id });
+      prisma.issueRelation.findFirst.mockResolvedValue(null);
+      prisma.issueRelation.create.mockResolvedValue({ id: 'rel-1' });
+      const { deps, recordSyncAction } = fakeDeps();
+
+      const out = await service.markDuplicate(deps, TRIAGE_ISSUE.id, canonical.id);
+
+      expect(recordSyncAction.mock.calls.map(c => c.slice(2, 5))).toEqual([
+        ['I', 'IssueRelation', 'rel-1'],
+        ['U', 'Issue', TRIAGE_ISSUE.id],
+      ]);
+      expect(out.syncActions).toHaveLength(2);
+    });
+
     it('rejects self-reference', async () => {
-      await expect(service.markDuplicate(TRIAGE_ISSUE.id, TRIAGE_ISSUE.id)).rejects.toThrow(
-        TriageDuplicateSelfError,
-      );
+      await expect(
+        service.markDuplicate(fakeDeps().deps, TRIAGE_ISSUE.id, TRIAGE_ISSUE.id),
+      ).rejects.toThrow(TriageDuplicateSelfError);
     });
 
     it('rejects cross-org duplicates', async () => {
@@ -228,16 +269,85 @@ describe('TriageService', () => {
         organizationId: '99999999-0000-0000-0000-000000000000',
       };
       prisma.issue.findUnique.mockResolvedValueOnce(TRIAGE_ISSUE).mockResolvedValueOnce(crossOrg);
-      await expect(service.markDuplicate(TRIAGE_ISSUE.id, crossOrg.id)).rejects.toThrow(
-        TriageCrossOrgError,
-      );
+      await expect(
+        service.markDuplicate(fakeDeps().deps, TRIAGE_ISSUE.id, crossOrg.id),
+      ).rejects.toThrow(TriageCrossOrgError);
     });
 
     it('throws TriageIssueNotFoundError when canonical issue is missing', async () => {
       prisma.issue.findUnique.mockResolvedValueOnce(TRIAGE_ISSUE).mockResolvedValueOnce(null);
-      await expect(service.markDuplicate(TRIAGE_ISSUE.id, 'missing')).rejects.toThrow(
-        TriageIssueNotFoundError,
+      await expect(
+        service.markDuplicate(fakeDeps().deps, TRIAGE_ISSUE.id, 'missing'),
+      ).rejects.toThrow(TriageIssueNotFoundError);
+    });
+  });
+
+  describe('triageDecisionAutomation', () => {
+    const decidedAt = new Date('2026-12-30T10:00:00Z');
+    const decided = { ...TRIAGE_ISSUE, stateId: 'backlog', triagedAt: decidedAt };
+
+    /** Runs one `set_priority` rule against the row as the lock finds it. */
+    async function runRule(locked: { id?: string; triagedAt?: Date | null; updatedAt: Date }) {
+      const row = { ...decided, ...locked };
+      prisma.automationRule.findMany.mockResolvedValue([
+        {
+          actions: [{ config: { priority: 1 }, type: 'set_priority' }],
+          id: 'rule',
+          teamId: null,
+          triggerType: 'issue_state_changed',
+        },
+      ]);
+      const { deps, recordSyncAction, update } = fakeDeps(row);
+      const evaluateForIssues = vi.fn();
+      const automation = triageDecisionAutomation(
+        prisma as never,
+        {
+          ...(deps as object),
+          automation: { evaluateForIssues },
+          issueActivity: { createMany: vi.fn() },
+          notification: {
+            autoSubscribeMany: vi.fn(),
+            createForIssueAssignments: vi.fn(),
+            createForStatusChanges: vi.fn(),
+          },
+          webhook: { dispatchEvents: vi.fn() },
+        } as never,
+        decided,
       );
+      await automation.evaluateForIssues(
+        decided.organizationId,
+        [{ issue: row as never, type: 'issue_state_changed' }],
+        'user',
+      );
+      await updateEffectsIdle();
+      expect(update).toHaveBeenCalledTimes(1);
+      return { evaluateForIssues, recordSyncAction, update };
+    }
+
+    it('keeps updatedAt on the decision, in the row and in its SyncAction', async () => {
+      const { evaluateForIssues, recordSyncAction, update } = await runRule({
+        updatedAt: decidedAt,
+      });
+
+      expect(prisma.issue.update.mock.calls[0][0].data).toEqual({ updatedAt: decidedAt });
+      expect(recordSyncAction).toHaveBeenCalledTimes(1);
+      expect(recordSyncAction.mock.calls[0][5]).toMatchObject({
+        priority: 1,
+        updatedAt: decidedAt,
+      });
+      expect(update.mock.calls[0][3]).toMatchObject({ cascade: false });
+      // A rule's write triggers no rule, even when handed a whole service bundle.
+      expect(evaluateForIssues).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['a person edited the issue first', { updatedAt: new Date(decidedAt.getTime() + 1) }],
+      ['the decision was already undone', { triagedAt: null, updatedAt: decidedAt }],
+    ])('leaves updatedAt alone when %s', async (_name, locked) => {
+      const { recordSyncAction } = await runRule(locked);
+
+      expect(prisma.issue.update).not.toHaveBeenCalled();
+      expect(recordSyncAction.mock.calls[0][5]).toMatchObject({ updatedAt: locked.updatedAt });
     });
   });
 
@@ -333,10 +443,15 @@ describe('TriageService', () => {
       await service.revert(TEST_ISSUE.id);
       expect(prisma.issue.updateMany.mock.calls[0][0].data.startedAt).toBeNull();
 
+      // Stamped by a rule the decision triggered, a moment later.
+      arm({ ...accepted, startedAt: new Date(decidedAt.getTime() + 50) });
+      await service.revert(TEST_ISSUE.id);
+      expect(prisma.issue.updateMany.mock.calls[1][0].data.startedAt).toBeNull();
+
       const earlier = new Date(decidedAt.getTime() - 1000);
       arm({ ...accepted, startedAt: earlier });
       await service.revert(TEST_ISSUE.id);
-      expect(prisma.issue.updateMany.mock.calls[1][0].data.startedAt).toEqual(earlier);
+      expect(prisma.issue.updateMany.mock.calls[2][0].data.startedAt).toEqual(earlier);
     });
 
     it('refuses to undo a decision that was edited afterwards (updatedAt moved past triagedAt)', async () => {

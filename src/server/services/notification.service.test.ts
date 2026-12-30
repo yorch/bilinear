@@ -135,6 +135,25 @@ describe('NotificationService', () => {
       const where = (prisma.notification.findMany.mock.lastCall as [{ where: object }])[0].where;
       expect(where).toMatchObject({ createdAt: { lt: before } });
     });
+
+    it('breaks createdAt ties by id when paging with a cursor', async () => {
+      prisma.notification.findMany.mockResolvedValue([]);
+      const createdAt = new Date('2026-01-01T00:00:00.000Z');
+      const id = '00000000-0000-0000-0000-000000000123';
+      await service.findByUserId(TEST_USER.id, TEST_ORG.id, 50, {
+        before: createdAt,
+        beforeCursor: `${createdAt.toISOString()}|${id}`,
+      });
+      const [{ orderBy, where }] = prisma.notification.findMany.mock.lastCall as [
+        { orderBy: unknown; where: { AND: unknown[]; createdAt?: unknown } },
+      ];
+      expect(orderBy).toEqual([{ createdAt: 'desc' }, { id: 'desc' }]);
+      expect(where.AND).toContainEqual({
+        OR: [{ createdAt: { lt: createdAt } }, { createdAt, id: { lt: id } }],
+      });
+      // The lossy `before` must not narrow the cursor's page again.
+      expect(where.createdAt).toBeUndefined();
+    });
   });
 
   describe('markUnread / unsnooze', () => {

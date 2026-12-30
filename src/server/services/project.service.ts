@@ -1,3 +1,4 @@
+import { PROJECT_HEALTH_OPTIONS } from '@/lib/project-constants';
 import type {
   Prisma,
   PrismaClient,
@@ -7,7 +8,7 @@ import type {
   ProjectUpdate,
 } from '../../generated/prisma';
 import { isValidProjectRange } from '../../lib/project-dates';
-import { assertMaxLength, MAX_RICH_TEXT_LENGTH } from '../lib/limits';
+import { assertMaxLength, MAX_RICH_TEXT_DATA_LENGTH, MAX_RICH_TEXT_LENGTH } from '../lib/limits';
 import {
   applyStatusTransitionTimestamps,
   type StatusTimestampTransition,
@@ -134,6 +135,32 @@ export interface ProjectUpdateUpdateInput {
   body?: string;
   bodyData?: object;
   health?: string;
+}
+
+const UPDATE_HEALTH_VALUES = new Set<string>(PROJECT_HEALTH_OPTIONS.map(o => o.value));
+
+/**
+ * A status update's free-form parts. `health` lands in a VarChar(20) and on the
+ * project's own badge, so it is held to the values the form offers — plus the
+ * empty string, which is the form's "not reporting a health this time".
+ */
+function assertValidProjectUpdate(input: {
+  body?: string;
+  bodyData?: object;
+  health?: string;
+}): void {
+  const err = (msg: string) => new ProjectValidationError(msg);
+  assertMaxLength(input.body, MAX_RICH_TEXT_LENGTH, err, 'body');
+  if (input.bodyData !== undefined) {
+    assertMaxLength(JSON.stringify(input.bodyData), MAX_RICH_TEXT_DATA_LENGTH, err, 'bodyData');
+  }
+  if (
+    input.health !== undefined &&
+    input.health !== '' &&
+    !UPDATE_HEALTH_VALUES.has(input.health)
+  ) {
+    throw err(`health must be one of: ${[...UPDATE_HEALTH_VALUES].join(', ')}`);
+  }
 }
 
 // Server-side cap on project description length — shares the app-wide
@@ -723,6 +750,7 @@ export class ProjectService {
   async createProjectUpdate(
     input: ProjectUpdateCreateInput,
   ): Promise<{ project: Project | null; update: ProjectUpdate }> {
+    assertValidProjectUpdate(input);
     return this.prisma.$transaction(async tx => {
       const update = await tx.projectUpdate.create({
         data: {
@@ -763,6 +791,7 @@ export class ProjectService {
   }
 
   async updateProjectUpdate(id: string, input: ProjectUpdateUpdateInput): Promise<ProjectUpdate> {
+    assertValidProjectUpdate(input);
     const data: Record<string, unknown> = { editedAt: new Date() };
     if (input.body !== undefined) {
       data.body = input.body;

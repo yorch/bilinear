@@ -85,6 +85,39 @@ describe('AuthService.refreshTokens — family + reuse detection', () => {
     expect(prisma.authToken.updateMany).not.toHaveBeenCalled();
   });
 
+  it('starts the grace window on the first rotation', async () => {
+    const rawToken = await signValidRefreshToken();
+    prisma.authToken.findFirst.mockResolvedValue(makeTokenRow({ revokedAt: null }));
+    prisma.authToken.update.mockResolvedValue({});
+    prisma.authToken.create.mockResolvedValue({});
+
+    const before = Date.now();
+    await service.refreshTokens(rawToken);
+
+    const data = prisma.authToken.update.mock.calls[0]?.[0]?.data as {
+      lastUsedAt: Date;
+      revokedAt: Date;
+    };
+    expect(data.revokedAt.getTime()).toBeGreaterThanOrEqual(before + 30 * 60 * 1000);
+    expect(data.lastUsedAt).toBeInstanceOf(Date);
+  });
+
+  it('does not extend the grace window when the token is replayed inside it', async () => {
+    const rawToken = await signValidRefreshToken();
+    const graceEnd = new Date(Date.now() + 10 * 60 * 1000);
+    prisma.authToken.findFirst.mockResolvedValue(makeTokenRow({ revokedAt: graceEnd }));
+    prisma.authToken.update.mockResolvedValue({});
+    prisma.authToken.create.mockResolvedValue({});
+
+    await service.refreshTokens(rawToken);
+
+    // The deadline set by the first rotation stands; only lastUsedAt moves.
+    expect(prisma.authToken.update).toHaveBeenCalledWith({
+      data: { lastUsedAt: expect.any(Date), revokedAt: graceEnd },
+      where: { id: TOKEN_ID },
+    });
+  });
+
   it('revokes the whole family when a token is replayed after the grace window', async () => {
     const rawToken = await signValidRefreshToken();
     // revokedAt is in the past → this is a post-grace replay (reuse)
@@ -95,16 +128,17 @@ describe('AuthService.refreshTokens — family + reuse detection', () => {
 
     await expect(service.refreshTokens(rawToken)).rejects.toBeInstanceOf(InvalidTokenError);
 
-    // Every active descendant of the family revoked in one sweep
-    expect(prisma.authToken.updateMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: expect.objectContaining({
-          familyId: FAMILY_ID,
-          revokedAt: null,
-          type: 'refresh',
-        }),
-      }),
-    );
+    // Every live descendant of the family revoked in one sweep — including
+    // the ones still inside their rotation grace window (a future revokedAt),
+    // which refreshTokens would otherwise keep accepting.
+    const sweep = prisma.authToken.updateMany.mock.calls[0]?.[0];
+    expect(sweep?.where).toEqual({
+      familyId: FAMILY_ID,
+      OR: [{ revokedAt: null }, { revokedAt: { gt: expect.any(Date) } }],
+      type: 'refresh',
+    });
+    expect(sweep?.data.revokedAt).toBeInstanceOf(Date);
+    expect(Number(sweep?.data.revokedAt)).toBeLessThanOrEqual(Date.now());
     // No new token issued
     expect(prisma.authToken.create).not.toHaveBeenCalled();
     // The presented token itself isn't re-revoked individually
@@ -218,6 +252,42 @@ describe('AuthService — SSO sessions', () => {
     // Refused before being spent, so nothing was rotated either.
     expect(prisma.authToken.update).not.toHaveBeenCalled();
     expect(prisma.authToken.create).not.toHaveBeenCalled();
+  });
+
+  it('logout revokes tokens still inside their rotation grace window', async () => {
+    prisma.authToken.updateMany.mockResolvedValue({ count: 1 });
+
+    await service.logout(TEST_USER.id);
+    await service.logout(TEST_USER.id, 'raw-refresh-token');
+
+    for (const [args] of prisma.authToken.updateMany.mock.calls) {
+      expect(args.where).toMatchObject({
+        OR: [{ revokedAt: null }, { revokedAt: { gt: expect.any(Date) } }],
+        type: 'refresh',
+        userId: TEST_USER.id,
+      });
+      expect(args.where).not.toHaveProperty('revokedAt');
+      expect((args.data.revokedAt as Date).getTime()).toBeLessThanOrEqual(Date.now());
+    }
+    expect(prisma.authToken.updateMany).toHaveBeenCalledTimes(2);
+    expect(prisma.authToken.updateMany.mock.calls[1]?.[0]?.where).toHaveProperty('tokenHash');
+  });
+
+  it('signing out one session ends its whole token family', async () => {
+    prisma.authToken.updateMany.mockResolvedValue({ count: 2 });
+    prisma.authToken.findFirst.mockResolvedValue({ familyId: FAMILY_ID } as never);
+
+    await service.logout(TEST_USER.id, 'raw-refresh-token');
+
+    expect(prisma.authToken.findFirst.mock.calls[0]?.[0]?.where).toMatchObject({
+      tokenHash: expect.any(String),
+      type: 'refresh',
+      userId: TEST_USER.id,
+    });
+    const where = prisma.authToken.updateMany.mock.calls[0]?.[0]?.where;
+    expect(where).toMatchObject({ familyId: FAMILY_ID, type: 'refresh', userId: TEST_USER.id });
+    // Restricting it to the presented token would leave its predecessor valid.
+    expect(where).not.toHaveProperty('tokenHash');
   });
 
   it('signs out only sessions inside the vouching org', async () => {

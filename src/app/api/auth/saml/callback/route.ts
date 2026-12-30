@@ -4,6 +4,7 @@ import { NextResponse } from 'next/server';
 import { safeRelativePath } from '@/lib/safe-path';
 import { type SamlFailure, ssoLoginPath, ssoTestResultPath } from '@/lib/sso-login';
 import { env } from '@/server/lib/env';
+import { MAX_SAML_CALLBACK_BODY_BYTES } from '@/server/lib/limits';
 import { childLogger } from '@/server/lib/logger';
 import { prisma } from '@/server/lib/prisma';
 import { bindRequestContext, withRequestContext } from '@/server/lib/request-context';
@@ -11,8 +12,11 @@ import {
   ACCESS_TOKEN_MAX_AGE,
   getClientIp,
   REFRESH_TOKEN_MAX_AGE,
+  rateLimitKeyIp,
+  readBodyCapped,
   setSessionCookie,
 } from '@/server/lib/request-security';
+import { checkFixedWindow } from '@/server/middleware/rate-limit';
 import { AuditLogService } from '@/server/services/audit-log.service';
 import { AuthService } from '@/server/services/auth.service';
 import { SamlAccessDeniedError, SamlParseError, SamlService } from '@/server/services/saml.service';
@@ -41,6 +45,15 @@ const authService = new AuthService(prisma, new UserService(prisma));
  * permission `initiate` gave an owner (`SamlService.allowTestRun`).
  */
 
+/**
+ * Per-IP cap on callback posts (fixed one-minute window). They come from the
+ * users' browsers, so one IP can be a whole office signing in on Monday morning.
+ * The body cap is what bounds the cost of each.
+ */
+const CALLBACK_PER_MINUTE = 300;
+/** Cap on the bucket every caller shares when client IPs are unknown. */
+const CALLBACK_PER_MINUTE_UNKNOWN_IP = 3000;
+
 const REFERENCE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 
 /** What a visitor quotes to an admin, who finds it in the log. */
@@ -68,8 +81,33 @@ async function handlePost(req: NextRequest) {
   let samlResponse: string | null = null;
   let relayState: string | null = null;
 
+  // Unauthenticated and reachable by anyone, so throttled like `initiate`
+  // before any body is read: each accepted post costs a base64 decode, an XML
+  // parse and a signature check. With no trusted client IP everyone shares one
+  // bucket with a larger limit, so the limiter never switches off.
+  const { ip, known } = rateLimitKeyIp(req);
+  const { exceeded } = await checkFixedWindow(
+    `rl:saml-callback:${ip}`,
+    known ? CALLBACK_PER_MINUTE : CALLBACK_PER_MINUTE_UNKNOWN_IP,
+    60,
+  );
+  if (exceeded) {
+    return refuse('rate limited');
+  }
+
   try {
-    const formData = await req.formData();
+    // `req.formData()` buffers the whole post before anything can be checked,
+    // and a chunked body declares no length to reject on — so read it under a
+    // hard cap first. No real assertion comes near the cap, so this one answer
+    // is a bare 413 rather than a trip back to /login.
+    const body = await readBodyCapped(req, MAX_SAML_CALLBACK_BODY_BYTES);
+    if (!body) {
+      log.warn('SAML callback body over the size cap');
+      return NextResponse.json({ error: 'Payload too large' }, { status: 413 });
+    }
+    const formData = await new Response(new Uint8Array(body), {
+      headers: { 'Content-Type': req.headers.get('content-type') ?? '' },
+    }).formData();
     samlResponse = formData.get('SAMLResponse') as string | null;
     relayState =
       (formData.get('RelayState') as string | null) ?? req.cookies.get('saml_relay')?.value ?? null;
